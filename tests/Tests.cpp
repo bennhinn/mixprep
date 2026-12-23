@@ -247,6 +247,25 @@ struct ScanTests : juce::UnitTest
             expectEquals (codes (scan().files[0]), String(), String (length) + " samples");
         }
 
+        beginTest ("The waveform overview covers every sample");
+        fresh();
+        for (int length : { 5, 800, 801, 65536 * 2 + 123 })
+        {
+            // Silence with one high sample first, one low sample last, and one in the middle.
+            const auto middle = length / 2;
+            write ("Bass.wav", 2, length, [=] (int ch, int i) { return i == 0 ? 0.5f : i == length - 1 ? -0.25f : i == middle && ch == 1 ? 0.75f : 0.0f; });
+            const auto facts = scan().files[0].audio;
+            const auto& o = facts.overview;
+            const auto near = [] (float x, double y) { return std::abs (x - y) < 0.001; };
+            expectEquals ((int) o.size(), juce::jmin (length, AudioFacts::overviewSize));
+            expect (near (o.front().getEnd(), 0.5) && near (o.back().getStart(), -0.25));
+            expect (near (o[(size_t) ((juce::int64) middle * (int) o.size() / length)].getEnd(), 0.75), String (length));
+            int busy = 0;
+            for (auto& column : o)
+                busy += ! column.isEmpty() || ! near (column.getStart(), 0);
+            expectEquals (busy, 3);
+        }
+
         beginTest ("Duplicates and rates; different lengths are fine");
         fresh();
         write ("Kick.wav", 1, n, sine (50, 0.4));
@@ -756,6 +775,19 @@ struct ScanTests : juce::UnitTest
                      { "01 Drums/01_Boom.wav", "Zzz.wav" }, { "01 Drums/02_Snare.wav", "Snare.wav" }, { "02 Bass/03_Bass.wav", "Bass.wav" },
                      { "03 Keys/04_Guitar.wav", "Gtr.wav" }, { "04 Vocals/05_Vocal.wav", "Vox.wav" }, { "05 Unsorted/06_Kick.wav", "Kick.wav" } })
                 expect (dir.getChildFile (source).hasIdenticalContentTo (out.getChildFile (exported)), exported);
+
+            // A guess can be confirmed, once, and that is kept too.
+            {
+                auto g = scan();
+                g.files[2].name.confidence = Confidence::guess;
+                const auto guessed = g;
+                expectEquals (moveStems (g, { 2 }, "Bass"), 2);
+                expect (g.files[2].name.confidence == Confidence::sure && list (g) == list (guessed));
+                expectEquals (moveStems (g, { 2 }, "Bass"), -1);
+                auto later = guessed;
+                expect (applyEdits (later, editsToJson (g)) && later.files[2].name.confidence == Confidence::sure);
+                expect (editsToJson (g) != editsToJson (guessed));
+            }
 
             // Kept for next time, also when files came and went.
             const auto edits = editsToJson (s);

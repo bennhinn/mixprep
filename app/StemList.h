@@ -2,7 +2,7 @@
 #include "Look.h"
 #include "SessionScanner.h"
 
-/** The table of stems, with a heading row for every group. It shows the session and asks for
+/** The clips, with a clay block beside them for every group. It shows the session and asks for
     changes through its callbacks, but never changes the session itself. */
 class StemList final : public juce::Component,
                        public juce::DragAndDropContainer,
@@ -16,6 +16,8 @@ public:
     /** The session has to outlive the list, or be replaced with nullptr first.
         Shows it with these files selected, without scrolling away. */
     void setSession (const mixprep::Session*, const std::vector<int>& selectedFiles = {});
+    /** Shows only the stems that need a look. */
+    void setOnlyToCheck (bool);
     void setEditable (bool);
     void scrollToTop();
 
@@ -25,6 +27,11 @@ public:
     void startRenaming();
     void finishRenaming (bool keep);
     void showGroupMenu();
+
+    static bool needsCheck (const mixprep::StemFile&);
+    static look::GroupColour colourOf (const mixprep::StemFile&);
+    /** The name on the group's block. */
+    static juce::String headingOf (const mixprep::StemFile&);
 
     std::function<void()> onSelectionChange;
     std::function<void (int file, const juce::String& name)> onRename;
@@ -36,8 +43,14 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
-    struct Row { int file = -1; juce::String heading, group; juce::Colour colour; int count = 0; };
-    struct Columns { juce::Rectangle<int> number, name, original, format, length, notes; };
+    struct Row { int file; int first, count; };     // first and count: the rows of its group
+    struct Columns { juce::Rectangle<int> group, row, number, name, clip; };
+    struct Drop
+    {
+        int row = -1;       // next to this row, in its group
+        bool after = false;
+        bool operator== (const Drop& o) const { return row == o.row && after == o.after; }
+    };
 
     int getNumRows() override  { return (int) rows.size(); }
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
@@ -45,6 +58,7 @@ private:
     void listBoxItemClicked (int, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override;
     void returnKeyPressed (int) override;
+    void listWasScrolled() override;
     juce::var getDragSourceDescription (const juce::SparseSet<int>&) override;
     bool mayDragToExternalWindows() const override  { return false; }
     juce::String getTooltipForRow (int) override;
@@ -57,7 +71,7 @@ private:
     void itemDropped (const SourceDetails&) override;
 
     const mixprep::StemFile* stemAt (int row) const;
-    void setDropRow (int);
+    void setDrop (Drop);
     static Columns columnsFor (juce::Rectangle<int>);
 
     const mixprep::Session* session = nullptr;
@@ -65,6 +79,6 @@ private:
     juce::ListBox list;
     juce::TextEditor nameEditor;
     int renaming = -1;      // file index
-    int dropRow = -1;       // a drop goes in front of this row
-    bool editable = true;
+    Drop drop;
+    bool editable = true, onlyToCheck = false, takingDragImage = false;
 };

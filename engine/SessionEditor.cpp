@@ -79,6 +79,16 @@ int moveStems (Session& session, std::vector<int> indices, const String& group, 
     if (group.isNotEmpty() && ! session.groups.contains (group))
         return -1;
 
+    int confirmed = -1;
+    if (before < 0 && group.isNotEmpty())
+        for (auto i : indices)
+            if (juce::isPositiveAndBelow (i, (int) files.size()) && files[(size_t) i].audio.readable
+                && files[(size_t) i].name.group == group && files[(size_t) i].name.confidence == Confidence::guess)
+            {
+                files[(size_t) i].name.confidence = Confidence::sure;
+                confirmed = confirmed < 0 ? i : confirmed;
+            }
+
     std::vector<bool> moving (files.size(), false);
     for (auto i : indices)
         if (juce::isPositiveAndBelow (i, (int) files.size()) && files[(size_t) i].audio.readable
@@ -106,7 +116,7 @@ int moveStems (Session& session, std::vector<int> indices, const String& group, 
         }
     }
     if (moved.empty())
-        return -1;
+        return confirmed;
     for (auto& s : moved)
         if (s.name.group != group)
             setGroup (s, group);
@@ -141,6 +151,7 @@ String editsToJson (const Session& session)
             o->setProperty ("file", s.relativePath);
             o->setProperty ("name", s.name.cleanName);
             o->setProperty ("group", s.name.group);
+            o->setProperty ("sure", s.name.confidence == Confidence::sure);
             stems.add (juce::var (o));
         }
     auto* root = new juce::DynamicObject();
@@ -167,6 +178,8 @@ bool applyEdits (Session& session, const String& json)
         const auto group = entry["group"].toString();
         if (group != it->name.group && (group.isEmpty() || session.groups.contains (group)))
             setGroup (*it, group);
+        if ((bool) entry["sure"] && group.isNotEmpty() && group == it->name.group)
+            it->name.confidence = Confidence::sure;
         if (const auto name = legalName (entry["name"].toString()); name.isNotEmpty())
             it->name.cleanName = name;
         known.push_back (*it);

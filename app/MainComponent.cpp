@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Report.h"
 
 using namespace mixprep;
 using juce::File;
@@ -7,25 +8,56 @@ using juce::String;
 MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
 {
     title.setText ("MixPrep", juce::dontSendNotification);
-    title.setFont (look::font (22.0f, true));
-    summary.setFont (look::font (15.0f));
-    summary.setColour (juce::Label::textColourId, look::dim);
-    details.setFont (look::font (14.0f));
-    details.setJustificationType (juce::Justification::topLeft);
+    title.setFont (look::font (32.0f, true));
+    title.setMinimumHorizontalScale (0.75f);
+    stemName.setFont (look::font (26.0f, true));
+    stemInfo.setFont (look::font (14.0f));
+    stemInfo.setColour (juce::Label::textColourId, look::soft);
+    notes.setFont (look::font (15.0f));
+    notes.setMinimumHorizontalScale (1.0f);
     target.setFont (look::font (14.0f));
-    target.setColour (juce::Label::textColourId, look::dim);
-    status.setFont (look::font (15.0f));
-    for (auto* l : { &title, &summary, &details, &target, &status })
+    target.setMinimumHorizontalScale (0.9f);
+    status.setFont (look::font (14.0f));
+    status.setJustificationType (juce::Justification::centredTop);
+    status.setMinimumHorizontalScale (1.0f);
+    for (auto* l : { &stemInfo, &notes })
+        l->setJustificationType (juce::Justification::topLeft);
+    for (auto* l : std::initializer_list<juce::Label*> { &title, &stemName, &stemInfo, &notes, &target, &status })
+    {
+        l->setBorderSize ({});
         addAndMakeVisible (l);
+    }
 
-    exportButton.setColour (juce::TextButton::buttonColourId, look::accent.darker (0.25f));
-    exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-    for (auto* b : { &openButton, &targetButton, &exportButton, &showButton, &stopButton, &renameButton, &groupButton, &undoButton, &resetButton })
+    for (auto* b : { &exportButton, &confirmButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::coral : look::mint);
+        b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::coralInk : look::text);
+    }
+    for (auto* b : { &openButton, &allButton, &checkButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+                     &targetButton, &showButton, &exportButton, &stopButton })
+    {
+        b->setMouseClickGrabsKeyboardFocus (false);
+        b->setPaintingIsUnclipped (true);       // shadows fade out beyond the button
         addAndMakeVisible (b);
+    }
+    for (auto* b : { &allButton, &checkButton })
+    {
+        b->getProperties().set ("tab", true);
+        b->setRadioGroupId (1);
+        b->setClickingTogglesState (true);
+        b->onClick = [this] { stems.setOnlyToCheck (checkButton.getToggleState()); };
+    }
+    allButton.setToggleState (true, juce::dontSendNotification);
+    checkButton.setTooltip ("Stems with a note, or where MixPrep isn't sure of the group");
     openButton.onClick = [this] { chooseStems(); };
     targetButton.onClick = [this] { chooseDestination(); };
     exportButton.onClick = [this] { startExport(); };
-    showButton.onClick = [this] { lastExport.startAsProcess(); };
+    showButton.onClick = [this] { (lastExport.isDirectory() ? lastExport : destination).startAsProcess(); };
+    confirmButton.onClick = [this]
+    {
+        if (const auto files = stems.getSelectedFiles(); files.size() == 1)
+            moveStems (files, session->files[(size_t) files[0]].name.group, -1);
+    };
     renameButton.onClick = [this] { stems.startRenaming(); };
     groupButton.onClick = [this] { stems.showGroupMenu(); };
     undoButton.onClick = [this] { swapSession (undoSteps, redoSteps); };
@@ -34,16 +66,18 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     groupButton.setTooltip ("Or right-click, or drag stems to another group");
     undoButton.setTooltip ("Ctrl+Z, and Ctrl+Y to redo");
     resetButton.setTooltip ("Goes back to the names, groups and order that MixPrep suggests for this folder");
+    showButton.setTooltip ("Opens the export folder");
     stopButton.onClick = [this]
     {
         worker.signalThreadShouldExit();
-        setStatus ("Stopping after this file...", look::dim);
+        setStatus ("Stopping after this file...", look::soft);
     };
 
     const auto addToggle = [this] (juce::ToggleButton& t, const char* key, bool initially, const String& tip)
     {
         t.setToggleState (settings.getBoolValue (key, initially), juce::dontSendNotification);
         t.setTooltip (tip);
+        t.setMouseClickGrabsKeyboardFocus (false);
         t.onClick = [this, &t, key] { settings.setValue (key, t.getToggleState()); };
         addAndMakeVisible (t);
     };
@@ -60,7 +94,11 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     progressBar.setPercentageDisplay (false);
 
     setWantsKeyboardFocus (true);
-    setSize (1120, 740);
+    setOpaque (true);
+    auto size = juce::Rectangle<int> (1280, 860);
+    if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        size = size.getIntersection (display->userBounds.toNearestInt().withZeroOrigin().withTrimmedBottom (40));
+    setSize (size.getWidth(), size.getHeight());
     updateControls();
 }
 
@@ -122,7 +160,7 @@ void MainComponent::openFolder (const File& folder)
             if (safe == nullptr)
                 return;
             if (stopped)
-                safe->setStatus ("Stopped.", look::dim);
+                safe->setStatus ("Stopped.", look::soft);
             else if (result->files.empty())
                 safe->setStatus ("There are no audio files in " + result->folder.getFileName() + ".", look::warning);
             else
@@ -144,36 +182,37 @@ void MainComponent::showSession (Session&& s)
     const bool restored = editsFile().existsAsFile() && applyEdits (*session, editsFile().loadFileAsString())
                             && editsToJson (*session) != editsToJson (*suggested);
     hasEdits = restored;
-    stems.setSession (session.get());
+    allButton.setToggleState (true, juce::dontSendNotification);
+    stems.setOnlyToCheck (false);
+    stems.setSession (session.get(), { 0 });
+    openButton.setButtonText ("Open another folder");
     destination = suggestExportFolder (*session);
-    updateSummary();
+    updateCounts();
 
     if (! session->issues.empty())
         setStatus (session->issues.front().message, look::warning);
     else if (restored)
         setStatus ("Your earlier changes to this folder are back. Reset removes them.", look::text);
     else
-        setStatus ("Ready to export. Your original files are never changed.", look::dim);
+        setStatus ("Ready to export.\nYour original files are never changed.", look::soft);
     updateDetails();
 }
 
-void MainComponent::updateSummary()
+void MainComponent::updateCounts()
 {
-    int flagged = 0, unusable = 0, unsure = 0, fakeStereo = 0;
+    int toCheck = 0, usable = 0, fakeStereo = 0;
     for (auto& f : session->files)
     {
-        flagged += f.audio.readable && ! f.issues.empty();
-        unusable += ! f.audio.readable;
-        unsure += f.audio.readable && f.name.confidence != Confidence::sure;
+        toCheck += StemList::needsCheck (f);
+        usable += f.audio.readable;
         fakeStereo += f.audio.stereo == StereoKind::identical;
     }
-    juce::StringArray parts { String ((int) session->files.size()) + (session->files.size() == 1 ? " stem" : " stems") };
-    if (flagged > 0)    parts.add (String (flagged) + " with notes");
-    if (unsure > 0)     parts.add (String (unsure) + " to check for the right group");
-    if (unusable > 0)   parts.add (String (unusable) + " can't be used");
-    summary.setText (session->folder.getFileName() + ":  " + parts.joinIntoString (", "), juce::dontSendNotification);
-    monoToggle.setButtonText ("Fake stereo to mono (" + String (fakeStereo) + ")");
-
+    title.setText (session->folder.getFileName(), juce::dontSendNotification);
+    title.setTooltip (session->folder.getFullPathName());
+    allButton.setButtonText ("All " + String ((int) session->files.size()));
+    checkButton.setButtonText ("To check " + String (toCheck));
+    exportButton.setButtonText ("Export " + String (usable) + (usable == 1 ? " stem" : " stems"));
+    monoToggle.setButtonText ("Fake stereo to mono" + (fakeStereo > 0 ? " (" + String (fakeStereo) + ")" : String()));
 }
 
 //==============================================================================
@@ -204,11 +243,24 @@ void MainComponent::moveStems (const std::vector<int>& files, const String& grou
     auto previous = *session;
     if (mixprep::moveStems (*session, files, group, before) < 0)
         return;
-    std::vector<int> selection;
+    edited (std::move (previous), indicesOf (paths));
+}
+
+juce::StringArray MainComponent::selectedPaths() const
+{
+    juce::StringArray paths;
+    for (auto f : stems.getSelectedFiles())
+        paths.add (session->files[(size_t) f].relativePath);
+    return paths;
+}
+
+std::vector<int> MainComponent::indicesOf (const juce::StringArray& paths) const
+{
+    std::vector<int> indices;
     for (int i = 0; i < (int) session->files.size(); ++i)
         if (paths.contains (session->files[(size_t) i].relativePath))
-            selection.push_back (i);
-    edited (std::move (previous), selection);
+            indices.push_back (i);
+    return indices;
 }
 
 void MainComponent::edited (Session previous, const std::vector<int>& selection)
@@ -223,11 +275,12 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
     stems.finishRenaming (true);
     if (busy || ! hasSession() || from.empty())
         return;
+    const auto paths = selectedPaths();
     stems.setSession (nullptr);
     to.push_back (std::move (*session));
     *session = std::move (from.back());
     from.pop_back();
-    sessionChanged ({});
+    sessionChanged (indicesOf (paths));
 }
 
 void MainComponent::resetEdits()
@@ -235,9 +288,10 @@ void MainComponent::resetEdits()
     stems.finishRenaming (false);
     if (busy || ! hasSession() || ! hasEdits)
         return;
+    const auto paths = selectedPaths();
     auto previous = *session;
     *session = *suggested;
-    edited (std::move (previous), {});
+    edited (std::move (previous), indicesOf (paths));
     setStatus ("Back to the suggested names, groups and order. Undo brings your changes back.", look::text);
 }
 
@@ -250,12 +304,12 @@ void MainComponent::sessionChanged (const std::vector<int>& selection)
     const bool saved = hasEdits ? file.getParentDirectory().createDirectory() && file.replaceWithText (edits)
                                 : file.deleteFile();
     if (saved)
-        setStatus ("Ready to export. Your original files are never changed.", look::dim);
+        setStatus ("Ready to export.\nYour original files are never changed.", look::soft);
     else
         setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::warning);
 
     stems.setSession (session.get(), selection);
-    updateSummary();
+    updateCounts();
     updateDetails();
     updateControls();
 }
@@ -309,7 +363,7 @@ void MainComponent::showExportResult (const ExportResult& r)
 {
     if (r.error.isNotEmpty())
     {
-        setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::dim : look::error);
+        setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::soft : look::error);
         return;
     }
 
@@ -376,151 +430,227 @@ void MainComponent::setStatus (const String& text, juce::Colour colour)
 
 void MainComponent::updateDetails()
 {
-    juce::StringArray lines;
-    auto colour = look::dim;
     const auto selected = stems.getSelectedFiles();
-    if (selected.size() == 1)
-    {
-        const auto* s = &session->files[(size_t) selected[0]];
-        for (auto& i : s->issues)
-            lines.add (i.message);
-        if (s->audio.readable && s->name.confidence == Confidence::guess)
-            lines.add ("The group is a guess");
-        if (s->audio.readable && s->name.confidence == Confidence::unsorted)
-            lines.add ("No known instrument in the name");
-        if (! lines.isEmpty())
-            colour = look::text;
-        lines.insert (0, s->relativePath + (lines.isEmpty() ? ":  no problems found" : ":"));
-    }
-    else if (hasSession())
-        lines.add (selected.empty() ? String ("Double-click a name to change it. Drag stems to reorder them or move them to another group.")
-                                    : String ((int) selected.size()) + " stems selected");
-    details.setColour (juce::Label::textColourId, colour);
-    details.setText (lines.joinIntoString ("  -  ").replace (":  -  ", ":  "), juce::dontSendNotification);
-
+    const auto* s = selected.size() == 1 ? &session->files[(size_t) selected[0]] : nullptr;
     int usable = 0;
     for (auto f : selected)
         usable += session->files[(size_t) f].audio.readable;
+
+    String name, info, text;
+    const bool guess = s != nullptr && s->audio.readable && s->name.confidence == Confidence::guess;
+    if (s != nullptr)
+    {
+        juce::StringArray lines;
+        for (auto& i : s->issues)
+            lines.add (i.message + (i.message.endsWithChar ('.') ? "" : "."));
+        if (guess)
+            lines.add ("MixPrep put this in " + s->name.group + ", but isn't sure.");
+        if (s->audio.readable && s->name.confidence == Confidence::unsorted)
+            lines.add ("There's no instrument in the name that MixPrep knows.");
+        name = s->audio.readable ? s->name.cleanName : s->file.getFileName();
+        info = "From " + s->relativePath;
+        if (s->audio.readable)
+            info << "\n" << formatTime (s->audio.seconds()) << ", " << formatRate (s->audio.sampleRate) << ", " << s->audio.bitDepth
+                 << (s->audio.isFloat ? "-bit float, " : "-bit, ")
+                 << (s->audio.channels == 1 ? String ("mono") : s->audio.channels == 2 ? String ("stereo") : String (s->audio.channels) + " channels");
+        text = lines.isEmpty() ? String ("No problems found.") : lines.joinIntoString ("\n");
+    }
+    else if (hasSession())
+    {
+        name = selected.empty() ? String ("Pick a stem") : String ((int) selected.size()) + " stems";
+        text = selected.empty() ? "Click one to see its details. Double-click a name to change it, and drag stems to reorder them or move them to another group."
+                                : "Drag them to another place, or change their group.";
+    }
+    stemName.setText (name, juce::dontSendNotification);
+    stemName.setTooltip (name);
+    stemInfo.setText (info, juce::dontSendNotification);
+    stemInfo.setTooltip (s != nullptr ? s->relativePath : String());
+    notes.setText (text, juce::dontSendNotification);
+    notes.setTooltip (s != nullptr && ! s->issues.empty() ? text : String());
+    confirmButton.setButtonText (guess ? "Yes, " + s->name.group + " is right" : String());
+    confirmButton.setVisible (guess);
+    confirmButton.setEnabled (! busy);
     renameButton.setEnabled (! busy && usable == 1 && selected.size() == 1);
     groupButton.setEnabled (! busy && usable > 0);
+    resized();
+    repaint();
 }
 
 void MainComponent::updateControls()
 {
     const bool loaded = hasSession();
-    for (auto* c : std::initializer_list<juce::Component*> { &stems, &summary, &details, &target, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle,
-                                                                    &renameButton, &groupButton, &undoButton, &resetButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &stems, &allButton, &checkButton, &undoButton, &resetButton, &stemName, &stemInfo, &notes,
+                                                             &renameButton, &groupButton, &target, &targetButton, &showButton, &songToggle, &monoToggle, &muteToggle })
         c->setVisible (loaded);
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! undoSteps.empty());
     resetButton.setEnabled (! busy && hasEdits);
     stems.setEditable (! busy);
-    updateDetails();
 
     progressBar.setVisible (busy);
     stopButton.setVisible (busy);
-    showButton.setVisible (! busy && lastExport.isDirectory());
-    target.setText ("Exports to:  " + destination.getFullPathName() + (destination.isDirectory() ? "   (replaces the last export)" : ""),
-                    juce::dontSendNotification);
-    resized();
-    repaint();
+    openButton.setVisible (loaded || ! busy);
+    exportButton.setVisible (loaded && ! busy);
+    showButton.setEnabled (! busy && (lastExport.isDirectory() || destination.isDirectory()));
+    target.setText ("Exports to " + destination.getFileName(), juce::dontSendNotification);
+    target.setTooltip (destination.getFullPathName() + (destination.isDirectory() ? "\nReplaces the last export" : ""));
+    updateDetails();
 }
 
 //==============================================================================
 void MainComponent::resized()
 {
-    auto area = getLocalBounds().reduced (20, 16);
-    auto top = area.removeFromTop (36);
-    title.setBounds (top.removeFromLeft (120));
+    glass.clear();
+    logo = tabs = wave = {};
+    auto area = getLocalBounds().reduced (24, 20);
 
     if (! hasSession())
     {
-        auto bottom = area.removeFromBottom (36);
-        if (busy)
-        {
-            stopButton.setBounds (bottom.removeFromRight (90));
-            bottom.removeFromRight (12);
-            progressBar.setBounds (bottom.removeFromRight (220).withSizeKeepingCentre (220, 14));
-            bottom.removeFromRight (12);
-        }
-        status.setBounds (bottom);
-        openButton.setBounds (area.withSizeKeepingCentre (200, 38).translated (0, 56));
+        const auto panel = area.withSizeKeepingCentre (juce::jmin (620, area.getWidth()), juce::jmin (400, area.getHeight()));
+        glass.push_back (panel);
+        auto inside = panel.reduced (40, 34);
+        logo = inside.removeFromTop (72).withSizeKeepingCentre (72, 72);
+        inside.removeFromTop (106);             // the two lines of text
+        openButton.setBounds (inside.removeFromTop (66).withSizeKeepingCentre (240, 66));
+        auto working = openButton.getBounds().withSizeKeepingCentre (400, 60);
+        stopButton.setBounds (working.removeFromRight (100));
+        progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
+        inside.removeFromTop (14);
+        status.setBounds (inside);
         return;
     }
 
-    openButton.setBounds (top.removeFromRight (170));
-    top.removeFromRight (12);
-    summary.setBounds (top);
-    area.removeFromTop (12);
+    // Buttons are larger than they look, because they hold their own shadow.
+    auto top = area.removeFromTop (52);
+    logo = top.removeFromLeft (52);
+    top.removeFromLeft (16);
+    openButton.setBounds (top.removeFromRight (198).expanded (6, 4));
+    top.removeFromRight (14);
+    resetButton.setBounds (top.removeFromRight (84).expanded (6, 0));
+    top.removeFromRight (10);
+    undoButton.setBounds (top.removeFromRight (84).expanded (6, 0));
+    top.removeFromRight (14);
+    const auto titleWidth = (int) std::ceil (juce::GlyphArrangement::getStringWidth (title.getFont(), title.getText())) + 6;
+    title.setBounds (top.removeFromLeft (juce::jmin (titleWidth, top.getWidth() - 236)));
+    top.removeFromLeft (16);
+    tabs = top.removeFromLeft (220).withSizeKeepingCentre (220, 46);
+    auto inTabs = tabs.reduced (0, 0);
+    allButton.setBounds (inTabs.removeFromLeft (88).withTrimmedBottom (-2));
+    checkButton.setBounds (inTabs.withTrimmedBottom (-2));
 
-    auto bottom = area.removeFromBottom (38);
-    exportButton.setBounds (bottom.removeFromRight (130));
-    bottom.removeFromRight (12);
-    if (stopButton.isVisible())
+    area.removeFromTop (16);
+    auto right = area.removeFromRight (344);
+    area.removeFromRight (18);
+    glass.push_back (area);
+    stems.setBounds (area.reduced (10, 12));
+
+    auto bottom = right.removeFromBottom (juce::jlimit (316, 346, right.getHeight() - 220));
+    right.removeFromBottom (16);
+    glass.push_back (right);
+    glass.push_back (bottom);
+
+    bottom = bottom.reduced (20, 12);
+    for (auto* t : { &songToggle, &monoToggle, &muteToggle })
+        t->setBounds (bottom.removeFromTop (36));
+    bottom.removeFromTop (6);
+    target.setBounds (bottom.removeFromTop (22).reduced (4, 0));
+    const auto pair = [] (juce::Rectangle<int> row, juce::Button& a, juce::Button& b, float share)
     {
-        stopButton.setBounds (bottom.removeFromRight (90));
-        bottom.removeFromRight (12);
-        progressBar.setBounds (bottom.removeFromRight (200).withSizeKeepingCentre (200, 14));
-        bottom.removeFromRight (12);
-    }
-    else if (showButton.isVisible())
-    {
-        showButton.setBounds (bottom.removeFromRight (180));
-        bottom.removeFromRight (12);
-    }
+        a.setBounds (row.removeFromLeft (row.proportionOfWidth (share)).withTrimmedRight (5).expanded (6, 0));
+        b.setBounds (row.withTrimmedLeft (5).expanded (6, 0));
+    };
+    const bool tight = bottom.getHeight() < 180;
+    pair (bottom.removeFromTop (tight ? 46 : 50), showButton, targetButton, 0.5f);
+    const auto action = bottom.removeFromTop (tight ? 64 : 70);
+    exportButton.setBounds (action.expanded (6, 0));
+    auto working = action;
+    stopButton.setBounds (working.removeFromRight (96).withSizeKeepingCentre (96, 56));
+    progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 36));
+    bottom.removeFromTop (4);
     status.setBounds (bottom);
 
-    area.removeFromBottom (8);
-    auto options = area.removeFromBottom (30);
-    songToggle.setBounds (options.removeFromLeft (390));
-    monoToggle.setBounds (options.removeFromLeft (230));
-    muteToggle.setBounds (options.removeFromLeft (300));
-
-    auto where = area.removeFromBottom (32);
-    targetButton.setBounds (where.removeFromRight (100).reduced (0, 2));
-    target.setBounds (where);
-
-    area.removeFromBottom (4);
-    auto info = area.removeFromBottom (44);
-    auto edits = info.removeFromRight (4 * 92).removeFromTop (30);
-    for (auto* b : { &renameButton, &groupButton, &undoButton, &resetButton })
-        b->setBounds (edits.removeFromLeft (92).withTrimmedLeft (8));
-    details.setBounds (info);
-    area.removeFromBottom (4);
-    stems.setBounds (area);
+    right = right.reduced (18, 18);
+    // In a low window the question comes first; a double-click still renames.
+    const bool replaceRename = confirmButton.isVisible() && right.getHeight() < 200;
+    renameButton.setVisible (! replaceRename);
+    pair (right.removeFromBottom (54), replaceRename ? confirmButton : renameButton, groupButton, replaceRename ? 0.54f : 0.44f);
+    if (confirmButton.isVisible() && ! replaceRename)
+        confirmButton.setBounds (right.removeFromBottom (54).expanded (6, 0));
+    const int infoHeight = stemInfo.getText().isEmpty() || right.getHeight() < 114 ? 0 : 40, textHeight = 12 + 36 + infoHeight + 10 + 44;
+    if (stems.getSelectedFiles().size() == 1 && right.getHeight() - textHeight >= 44)
+    {
+        wave = right.removeFromTop (juce::jmin (132, right.getHeight() - textHeight));
+        right.removeFromTop (12);
+    }
+    stemName.setBounds (right.removeFromTop (36));
+    stemInfo.setBounds (right.removeFromTop (infoHeight));
+    right.removeFromTop (juce::jmin (10, right.getHeight()));
+    notes.setBounds (right);
 }
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (look::background);
+    // A new size means drawing every soft shape again, so while the size changes they are drawn plainly.
+    if (! scene.isNull() && sceneSize != getLocalBounds() && ! look::quick)
+        look::quick = true;
+    if (look::quick && sceneSize != getLocalBounds())
+        startTimer (120);
+
+    const auto scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor()) * (look::quick ? 0.5f : 1.0f);
+    if (scene.isNull() || ! juce::approximatelyEqual (scale, sceneScale) || sceneGlass != glass || sceneSize != getLocalBounds())
+    {
+        scene = look::scene (getWidth(), getHeight(), scale, glass);
+        sceneScale = scale;
+        sceneGlass = glass;
+        sceneSize = getLocalBounds();
+    }
+    g.drawImageTransformed (scene, juce::AffineTransform::scale (1.0f / scale));
+
+    // The logo: three stems of different lengths, pressed into clay.
+    look::clay (g, logo, (float) logo.getWidth() * 0.35f, look::coral);
+    const auto unit = (float) logo.getWidth() / 52.0f;
+    for (const auto shadow : { true, false })
+    {
+        g.setColour (shadow ? juce::Colours::white.withAlpha (0.6f) : juce::Colour (0xff8f2f1b));
+        for (int i = 0; i < 3; ++i)
+            g.fillRoundedRectangle ((float) logo.getX() + 14.0f * unit, (float) logo.getY() + (15.0f + 8.2f * (float) i + (shadow ? 1.3f : 0.0f)) * unit,
+                                    (i == 0 ? 24.0f : i == 1 ? 15.0f : 20.0f) * unit, 5.5f * unit, 2.7f * unit);
+    }
 
     if (! hasSession())
     {
-        const auto zone = getLocalBounds().reduced (20, 16).withTrimmedTop (48).withTrimmedBottom (48).toFloat();
-        g.setColour (dragging ? look::accent.withAlpha (0.12f) : look::panel);
-        g.fillRoundedRectangle (zone, 10.0f);
-
-        juce::Path outline, dashed;
-        outline.addRoundedRectangle (zone.reduced (1.0f), 10.0f);
-        const float dashes[] = { 7.0f, 6.0f };
-        juce::PathStrokeType (1.5f).createDashedStroke (dashed, outline, dashes, 2);
-        g.setColour (dragging ? look::accent : look::dim.withAlpha (0.6f));
-        g.fillPath (dashed);
-
-        g.setColour (look::text);
-        g.setFont (look::font (26.0f, true));
-        const auto middle = zone.toNearestInt();
-        g.drawText ("Drop a folder of stems here", middle.withSizeKeepingCentre (middle.getWidth(), 40).translated (0, -40), juce::Justification::centred);
-        g.setColour (look::dim);
+        auto text = glass.front().reduced (24, 0).withY (logo.getBottom() + 18).withHeight (46);
+        g.setFont (look::font (32.0f, true));
+        look::embossedText (g, dragging ? "Let go to open it" : "Drop a folder of stems here", text, juce::Justification::centred);
         g.setFont (look::font (16.0f));
-        g.drawText ("Your original files are never changed", middle.withSizeKeepingCentre (middle.getWidth(), 24).translated (0, -4), juce::Justification::centred);
+        g.setColour (look::soft);
+        g.drawText ("Your original files are never changed", text.translated (0, 40).withHeight (26), juce::Justification::centred);
+        return;
     }
-    else if (dragging)
+
+    look::well (g, tabs, 23.0f, juce::Colour (0x59ffffff));
+    if (const auto selected = stems.getSelectedFiles(); ! wave.isEmpty() && selected.size() == 1)
     {
-        g.setColour (look::accent);
-        g.drawRect (getLocalBounds(), 3);
+        const auto& s = session->files[(size_t) selected[0]];
+        look::clip (g, wave, 22.0f, StemList::colourOf (s), s.audio.overview, "big" + String::toHexString ((juce::int64) s.audio.audioHash));
     }
+}
+
+void MainComponent::timerCallback()
+{
+    stopTimer();
+    look::quick = false;
+    repaint();
+}
+
+void MainComponent::paintOverChildren (juce::Graphics& g)
+{
+    if (! dragging)
+        return;
+    g.setColour (look::coral);
+    for (auto& panel : hasSession() ? std::vector<juce::Rectangle<int>> { getLocalBounds().reduced (4) } : glass)
+        g.drawRoundedRectangle (panel.toFloat().reduced (2.0f), look::glassRadius - 2.0f, 4.0f);
 }
 
 //==============================================================================

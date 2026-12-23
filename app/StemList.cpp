@@ -1,16 +1,15 @@
 #include "StemList.h"
 #include "Report.h"
-#include "SongFile.h"
 
 using namespace mixprep;
 using juce::String;
 
-static constexpr int headerHeight = 28;
+static constexpr int rowHeight = 40;
 
 StemList::StemList()
 {
     list.setModel (this);
-    list.setRowHeight (28);
+    list.setRowHeight (rowHeight);
     list.setTitle ("Stems");
     list.setMultipleSelectionEnabled (true);
     addAndMakeVisible (list);
@@ -18,7 +17,7 @@ StemList::StemList()
     nameEditor.setTitle ("New name");
     nameEditor.setFont (look::font (15.0f));
     nameEditor.setInputRestrictions (100);
-    nameEditor.setIndents (4, 3);
+    nameEditor.setIndents (10, 5);
     nameEditor.onReturnKey = [this] { finishRenaming (true); };
     nameEditor.onEscapeKey = [this] { finishRenaming (false); };
     nameEditor.onFocusLost = [this] { finishRenaming (true); };
@@ -38,24 +37,19 @@ void StemList::setSession (const Session* newSession, const std::vector<int>& se
     session = newSession;
     rows.clear();
     juce::SparseSet<int> selection;
-    size_t headingRow = 0;
 
     for (int i = 0; session != nullptr && i < (int) session->files.size(); ++i)
     {
         const auto& s = session->files[(size_t) i];
-        const auto heading = ! s.audio.readable ? String ("Can't be used")
-                             : s.name.group.isEmpty() ? String ("Unsorted") : s.name.group;
-        const auto colour = ! s.audio.readable ? look::error
-                                               : juce::Colour::fromString ("ff" + groupColour (session->groups.indexOf (s.name.group)).substring (1));
-        if (rows.empty() || rows[headingRow].heading != heading)
-        {
-            headingRow = rows.size();
-            rows.push_back ({ -1, heading, s.name.group, colour, 0 });
-        }
-        ++rows[headingRow].count;
+        if (onlyToCheck && ! needsCheck (s))
+            continue;
+        const auto row = (int) rows.size();
+        const bool sameGroup = row > 0 && headingOf (*stemAt (row - 1)) == headingOf (s);
+        rows.push_back ({ i, sameGroup ? rows.back().first : row, 0 });
+        for (auto j = (size_t) rows.back().first; j < rows.size(); ++j)
+            rows[j].count = row + 1 - rows[j].first;
         if (std::find (selectedFiles.begin(), selectedFiles.end(), i) != selectedFiles.end())
-            selection.addRange ({ (int) rows.size(), (int) rows.size() + 1 });
-        rows.push_back ({ i, {}, s.name.group, colour, 0 });
+            selection.addRange ({ row, row + 1 });
     }
     list.updateContent();
     list.setSelectedRows (selection, juce::dontSendNotification);
@@ -63,6 +57,32 @@ void StemList::setSession (const Session* newSession, const std::vector<int>& se
         list.scrollToEnsureRowIsOnscreen (selection[0]);
     list.repaint();
     repaint();
+}
+
+void StemList::setOnlyToCheck (bool only)
+{
+    if (onlyToCheck == only)
+        return;
+    finishRenaming (true);
+    const auto selected = getSelectedFiles();
+    onlyToCheck = only;
+    setSession (session, selected);
+    if (getSelectedFiles().empty())
+        scrollToTop();
+    if (onSelectionChange)
+        onSelectionChange();
+}
+
+bool StemList::needsCheck (const StemFile& s)
+{
+    return ! s.issues.empty() || ! s.audio.readable || s.name.confidence != Confidence::sure;
+}
+
+look::GroupColour StemList::colourOf (const StemFile& s)  { return look::groupColour (s.name.group, s.audio.readable); }
+
+String StemList::headingOf (const StemFile& s)
+{
+    return ! s.audio.readable ? String ("Can't use") : s.name.group.isEmpty() ? String ("Unsorted") : s.name.group;
 }
 
 void StemList::setEditable (bool shouldBe)
@@ -79,7 +99,7 @@ void StemList::scrollToTop()
 
 const StemFile* StemList::stemAt (int row) const
 {
-    return session != nullptr && juce::isPositiveAndBelow (row, (int) rows.size()) && rows[(size_t) row].file >= 0
+    return session != nullptr && juce::isPositiveAndBelow (row, (int) rows.size())
              ? &session->files[(size_t) rows[(size_t) row].file] : nullptr;
 }
 
@@ -104,7 +124,7 @@ void StemList::startRenaming()
     const auto row = (int) (std::find_if (rows.begin(), rows.end(), [&] (auto& r) { return r.file == files[0]; }) - rows.begin());
     list.scrollToEnsureRowIsOnscreen (row);
     const auto height = list.getRowHeight();
-    nameEditor.setBounds (columnsFor ({ 0, row * height, list.getVisibleRowWidth(), height }).name.expanded (5, 0).reduced (0, 2));
+    nameEditor.setBounds (columnsFor ({ 0, row * height, list.getVisibleRowWidth(), height }).name.expanded (12, 0).reduced (0, 4));
     nameEditor.setText (session->files[(size_t) files[0]].name.cleanName, false);
     nameEditor.setVisible (true);
     nameEditor.toFront (false);
@@ -182,7 +202,12 @@ juce::var StemList::getDragSourceDescription (const juce::SparseSet<int>& select
         return {};
     for (int i = 0; i < selected.size(); ++i)
         if (auto* s = stemAt (selected[i]); s != nullptr && s->audio.readable)
+        {
+            // The list takes a picture of the rows next, and that shouldn't show pieces of their blocks.
+            takingDragImage = true;
+            juce::MessageManager::callAsync ([safe = SafePointer<StemList> (this)] { if (safe != nullptr) safe->takingDragImage = false; });
             return "stems";
+        }
     return {};
 }
 
@@ -199,144 +224,165 @@ void StemList::itemDragMove (const SourceDetails& d)
     const auto p = list.getLocalPoint (this, d.localPosition);
     list.getViewport()->autoScroll (p.x, p.y, 24, 12);
 
+    if (rows.empty())
+        return;
+    const auto y = juce::jmax (0, p.y + list.getViewport()->getViewPositionY());
+    Drop next { juce::jmin (y / rowHeight, (int) rows.size() - 1), y % rowHeight >= rowHeight / 2 || y / rowHeight >= (int) rows.size() };
+
     // Stems that can't be used stay at the end, so nothing goes below or between them.
-    auto last = (int) rows.size();
-    for (int i = 0; i < (int) rows.size(); ++i)
-        if (auto* s = stemAt (i); s != nullptr && ! s->audio.readable)
-        {
-            last = i - 1;
-            break;
-        }
-    setDropRow (juce::jlimit (1, juce::jmax (1, last), list.getInsertionIndexForPosition (p.x, juce::jmax (0, p.y))));
+    while (next.row >= 0 && ! stemAt (next.row)->audio.readable)
+        next = { next.row - 1, true };
+    setDrop (next);
 }
 
-void StemList::itemDragExit (const SourceDetails&)  { setDropRow (-1); }
+void StemList::itemDragExit (const SourceDetails&)  { setDrop ({}); }
 
 void StemList::itemDropped (const SourceDetails&)
 {
-    const auto row = dropRow;
-    setDropRow (-1);
-    if (row < 1 || row > (int) rows.size() || ! onMove)
-        return;
-
-    // The row above decides the group, so a stem dropped under a heading or a stem joins that group.
-    const auto& above = rows[(size_t) row - 1];
-    int before = above.file + 1;
-    if (above.file < 0)
-        before = rows[(size_t) row].file;       // a heading always has a stem below it
-    onMove (getSelectedFiles(), above.group, before);
+    const auto where = drop;
+    setDrop ({});
+    if (auto* s = stemAt (where.row); s != nullptr && onMove)
+        onMove (getSelectedFiles(), s->name.group, rows[(size_t) where.row].file + (where.after ? 1 : 0));
 }
 
-void StemList::setDropRow (int row)
+void StemList::setDrop (Drop d)
 {
-    if (std::exchange (dropRow, row) != row)
+    if (! (std::exchange (drop, d) == d))
         repaint();
 }
 
 void StemList::paintOverChildren (juce::Graphics& g)
 {
-    if (dropRow < 0)
+    if (stemAt (drop.row) == nullptr)
         return;
-    const auto above = list.getRowPosition (dropRow - 1, true).translated (list.getX(), list.getY());
-    if (! list.getBounds().expanded (0, 2).contains (above.getBottomLeft()))
+    const auto row = list.getRowPosition (drop.row, true).translated (list.getX(), list.getY());
+    const auto y = drop.after ? row.getBottom() : row.getY();
+    if (y < 0 || y > getHeight())
         return;
-    g.setColour (rows[(size_t) dropRow - 1].colour.brighter (0.3f));
-    g.fillRect (above.getX(), above.getBottom() - 2, above.getWidth(), 3);
+    const auto c = columnsFor (row);
+    const juce::Rectangle<int> line (c.row.getX(), juce::jlimit (0, getHeight() - 6, y - 3), c.row.getWidth(), 6);
+    g.setColour (look::key);
+    g.fillRoundedRectangle (line.expanded (2, 1).toFloat(), 4.0f);
+    g.setColour (colourOf (*stemAt (drop.row)).ink);
+    g.fillRoundedRectangle (line.toFloat(), 3.0f);
 }
 
 StemList::Columns StemList::columnsFor (juce::Rectangle<int> area)
 {
-    area.reduce (12, 0);
     Columns c;
-    c.number = area.removeFromLeft (38);
-    c.name = area.removeFromLeft (area.proportionOfWidth (0.27f));
-    c.original = area.removeFromLeft (area.proportionOfWidth (0.34f));
-    c.format = area.removeFromLeft (150);
-    c.length = area.removeFromLeft (52);
-    c.notes = area.withTrimmedLeft (14);
+    area.removeFromLeft (4);
+    c.group = area.removeFromLeft (92);
+    area.removeFromLeft (8);
+    c.row = area.withTrimmedRight (4);
+    area = c.row.reduced (5, 0);
+    area.removeFromLeft (10);
+    c.number = area.removeFromLeft (30);
+    c.name = area.removeFromLeft (juce::jlimit (150, 280, area.proportionOfWidth (0.31f)));
+    area.removeFromLeft (12);
+    c.clip = area;
     return c;
 }
 
 void StemList::resized()
 {
-    list.setBounds (getLocalBounds().withTrimmedTop (headerHeight));
+    list.setBounds (getLocalBounds());
 }
 
 void StemList::paint (juce::Graphics& g)
 {
-    g.fillAll (look::panel);
-    const auto header = getLocalBounds().removeFromTop (headerHeight);
-    g.setColour (look::line);
-    g.fillRect (header.withTop (header.getBottom() - 1));
-
-    const auto c = columnsFor (header.withWidth (list.getVisibleRowWidth()));
-    g.setColour (look::dim);
-    g.setFont (look::font (13.0f));
-    const auto left = juce::Justification::centredLeft;
-    g.drawText ("#", c.number, left);
-    g.drawText ("New name", c.name, left);
-    g.drawText ("Original file", c.original, left);
-    g.drawText ("Format", c.format, left);
-    g.drawText ("Length", c.length, juce::Justification::centredRight);
-    g.drawText ("Notes", c.notes, left);
+    if (session == nullptr || ! rows.empty())
+        return;
+    g.setFont (look::font (24.0f, true));
+    look::embossedText (g, "Nothing left to check", getLocalBounds(), juce::Justification::centred);
 }
 
-static juce::Colour colourOf (Severity s)
+/** The few words that fit on a clip. The whole message is beside the list. */
+static String shortNote (const StemFile& s)
 {
-    return s == Severity::error ? look::error : s == Severity::warning ? look::warning : look::accent;
+    static const std::map<String, String> notes {
+        { "silent", "Silent" }, { "clipping", "Clipped" }, { "over_zero", "Over 0 dB" }, { "dc_offset", "DC offset" },
+        { "fake_stereo", "Both sides the same" }, { "one_sided", "One side silent" }, { "duplicate", "Duplicate" },
+        { "invalid_samples", "Damaged audio" }, { "unreadable", "Can't be read" } };
+
+    String note;
+    if (! s.issues.empty())
+    {
+        const auto& i = s.issues.front();
+        const auto found = notes.find (i.code);
+        note = i.code == "sample_rate" ? mixprep::formatRate (s.audio.sampleRate) + " file" : found != notes.end() ? found->second : i.message;
+        if (s.issues.size() > 1)
+            note << "  +" << (int) s.issues.size() - 1;
+    }
+    else if (s.audio.readable && s.name.confidence == Confidence::guess)
+        note = s.name.group + "?";
+    else if (s.audio.readable && s.name.confidence == Confidence::unsorted)
+        note = "Which group?";
+    return note;
 }
 
 void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int height, bool selected)
 {
-    if (! juce::isPositiveAndBelow (index, (int) rows.size()))
+    auto* s = stemAt (index);
+    if (s == nullptr)
         return;
     const auto& row = rows[(size_t) index];
-    const juce::Rectangle<int> area (width, height);
+    const auto c = columnsFor ({ width, height });
     const auto left = juce::Justification::centredLeft;
+    const auto colours = colourOf (*s);
 
-    if (row.file < 0)
+    // Every row draws its own slice of the group's block.
+    const auto drawBlock = [&] (int ofRow)
     {
-        g.setColour (row.colour.withAlpha (0.16f));
-        g.fillRect (area);
-        g.setColour (row.colour);
-        g.fillRect (area.withWidth (4));
-        g.setColour (look::text);
-        g.setFont (look::font (15.0f, true));
-        g.drawText (row.heading + "  (" + String (row.count) + ")", area.withTrimmedLeft (12), left);
-        return;
+        const auto& r = rows[(size_t) ofRow];
+        const auto area = c.group.withY ((r.first - index) * height).withHeight (r.count * height).reduced (0, 4);
+        look::clay (g, area, 18.0f, colourOf (*stemAt (ofRow)).clay, false, 0.6f);
+        return area;
+    };
+    if (! takingDragImage)
+    {
+        if (index > 0 && index == row.first)
+            drawBlock (index - 1);              // its shadow falls on this row
+        const auto block = drawBlock (index);
+
+        // The name stays in the part of the block that is on the screen.
+        const auto view = list.getViewport()->getViewArea().translated (0, -index * height);
+        const auto seen = block.getIntersection (block.withY (view.getY()).withHeight (view.getHeight()));
+        const auto label = seen.getHeight() >= 32 ? seen : seen.getY() > block.getY() ? block.withTop (block.getBottom() - 32) : block.withHeight (32);
+        g.setFont (look::font (16.0f, true));
+        look::embossedText (g, headingOf (*s), label.reduced (5, 0), juce::Justification::centred, colours.ink, 0.5f, row.count > 1 ? 2 : 1, 0.7f);
     }
 
     if (selected)
-        g.fillAll (look::accent.withAlpha (0.22f));
-    g.setColour (row.colour);
-    g.fillRect (area.withWidth (4));
+    {
+        g.setColour (look::key.withAlpha (0.85f));
+        g.fillRoundedRectangle (c.row.reduced (0, 1).toFloat(), (float) height / 2 - 1.0f);
+    }
 
-    const auto& s = *stemAt (index);
-    const auto c = columnsFor (area);
     g.setFont (look::font (15.0f));
-    if (s.audio.readable)
+    g.setColour (look::soft);
+    if (s->audio.readable)
+        g.drawText (s->proposedFileName.upToFirstOccurrenceOf ("_", false, false), c.number, left);
+    look::embossedText (g, s->audio.readable ? s->name.cleanName : s->file.getFileName(), c.name, left);
+
+    const auto clip = c.clip.withSizeKeepingCentre (c.clip.getWidth(), 30);
+    look::clip (g, clip, 15.0f, colours, s->audio.overview, String::toHexString ((juce::int64) s->audio.audioHash));
+
+    if (const auto note = shortNote (*s); note.isNotEmpty())
     {
-        g.setColour (look::dim);
-        g.drawText (s.proposedFileName.upToFirstOccurrenceOf ("_", false, false), c.number, left);
+        const auto font = look::font (13.0f);
+        g.setFont (font);
+        const auto w = juce::jmin (clip.getWidth() - 8, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, note)) + 24);
+        const auto tag = clip.withTrimmedRight (4).removeFromRight (w).reduced (0, 4);
+        g.setColour (look::soft.withAlpha (0.3f));
+        g.fillRoundedRectangle (tag.toFloat().translated (0, 1.0f), 11.0f);
+        g.setColour (look::key);
+        g.fillRoundedRectangle (tag.toFloat(), 11.0f);
         g.setColour (look::text);
-        g.drawText (s.name.cleanName + (s.name.confidence == Confidence::guess ? "  ?" : ""), c.name.withTrimmedRight (10), left);
-    }
-    g.setColour (look::dim);
-    g.setFont (look::font (14.0f));
-    g.drawText (s.relativePath, c.original.withTrimmedRight (10), left);
-    if (s.audio.readable)
-    {
-        const auto channels = s.audio.channels == 1 ? String ("mono") : s.audio.channels == 2 ? String ("stereo") : String (s.audio.channels) + " ch";
-        g.drawText (formatRate (s.audio.sampleRate) + "  " + String (s.audio.bitDepth) + (s.audio.isFloat ? "f  " : "  ") + channels, c.format, left);
-        g.drawText (formatTime (s.audio.seconds()), c.length, juce::Justification::centredRight);
-    }
-    if (! s.issues.empty())
-    {
-        g.setColour (colourOf (s.issues.front().severity));
-        const auto more = (int) s.issues.size() - 1;
-        g.drawText ((more > 0 ? "(+" + String (more) + ") " : String()) + s.issues.front().message, c.notes, left);
+        g.drawText (note, tag.reduced (10, 0), juce::Justification::centred);
     }
 }
+
+void StemList::listWasScrolled()  { list.repaint(); }       // for the names on the blocks
 
 void StemList::selectedRowsChanged (int)
 {
@@ -355,8 +401,6 @@ String StemList::getTooltipForRow (int index)
 
 String StemList::getNameForRow (int index)
 {
-    if (! juce::isPositiveAndBelow (index, (int) rows.size()))
-        return {};
     auto* s = stemAt (index);
-    return s == nullptr ? rows[(size_t) index].heading : s->name.cleanName + ", from " + s->relativePath;
+    return s == nullptr ? String() : headingOf (*s) + ": " + s->name.cleanName + ", from " + s->relativePath;
 }

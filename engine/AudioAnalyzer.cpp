@@ -85,6 +85,9 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
     const auto numChannels = (size_t) facts.channels;
     juce::AudioBuffer<float> buffer (facts.channels, blockSize);
 
+    const auto columns = juce::jmin ((juce::int64) AudioFacts::overviewSize, facts.lengthInSamples);
+    std::vector<juce::Range<float>> overview ((size_t) columns);
+    std::vector<bool> started ((size_t) columns, false);
     std::vector<double> sums (numChannels, 0.0);
     std::vector<float> channelPeaks (numChannels, 0.0f);
     std::vector<ClipDetector> clips (numChannels);
@@ -132,6 +135,22 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
             }
         }
 
+        for (auto column = pos * columns / facts.lengthInSamples; column < columns; ++column)
+        {
+            // Rounded up, so every sample belongs to exactly one column.
+            const auto edge = [&] (juce::int64 c) { return (c * facts.lengthInSamples + columns - 1) / columns; };
+            const auto from = juce::jmax (edge (column), pos), to = juce::jmin (edge (column + 1), pos + n);
+            if (from >= pos + n)
+                break;
+            for (int ch = 0; from < to && ch < facts.channels; ++ch)
+            {
+                const auto range = juce::FloatVectorOperations::findMinAndMax (buffer.getReadPointer (ch, (int) (from - pos)), (int) (to - from));
+                auto& all = overview[(size_t) column];
+                all = started[(size_t) column] ? all.getUnionWith (range) : range;
+                started[(size_t) column] = true;
+            }
+        }
+
         if (numChannels == 2)
         {
             auto* l = buffer.getReadPointer (0);
@@ -148,6 +167,7 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
 
     facts.readable = true;
     facts.audioHash = hash;
+    facts.overview = std::move (overview);
     for (size_t ch = 0; ch < numChannels; ++ch)
     {
         facts.peak = juce::jmax (facts.peak, channelPeaks[ch]);

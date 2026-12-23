@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.6.1 LANGUAGES C CXX)
+project(MixPrep VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,8 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_binary_data(MixPrepRules NAMESPACE MixPrepData SOURCES rules/default.json)
+juce_add_binary_data(MixPrepFonts NAMESPACE MixPrepFonts HEADER_NAME MixPrepFonts.h
+    SOURCES app/fonts/Nunito-Bold.ttf app/fonts/Nunito-Black.ttf)
 
 # The engine has no UI code, so the app and a later plugin can share it.
 set(ENGINE_SOURCES
@@ -58,7 +60,7 @@ target_include_directories(MixPrepApp PRIVATE engine app)
 target_compile_definitions(MixPrepApp PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(MixPrepApp
-    PRIVATE MixPrepRules juce::juce_audio_formats juce::juce_gui_basics
+    PRIVATE MixPrepRules MixPrepFonts juce::juce_audio_formats juce::juce_gui_basics
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 enable_testing()

@@ -33,6 +33,11 @@ struct AudioFacts
     StereoKind stereo = StereoKind::notStereo;
     juce::uint64 audioHash = 0;         // same hash, length and format = same audio
 
+    /** The waveform for drawing: the lowest and highest sample of all channels in up to
+        overviewSize equal stretches of the file. */
+    std::vector<juce::Range<float>> overview;
+    static constexpr int overviewSize = 800;
+
     bool isSilent() const;
     /** Float files can hold peaks above 0 dBFS without damage. */
     bool isOverZero() const  { return isFloat && peak > 1.0f; }

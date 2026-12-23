@@ -11,7 +11,11 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
 - Double-click a name (or press F2) to change it.
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
+- **To check** shows only the stems with a note, and those where the group is a guess.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
+
+The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how
+loud a stem is, and the stems themselves keep their level.
 
 Changes are remembered per folder in your user profile, never in the stems folder. The
 command-line tool doesn't use them.
@@ -92,3 +96,8 @@ The second line makes a folder of generated stems with known problems to scan by
 - `rules/`: the built-in naming rules
 
 JUCE is licensed under AGPLv3 or the commercial JUCE licence. Choose one before distributing.
+
+## Font
+
+The app contains [Nunito](https://github.com/googlefonts/nunito), under the SIL Open Font License
+(`app/fonts/Nunito-OFL.txt`).

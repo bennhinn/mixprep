@@ -16,7 +16,8 @@ void renumber (Session&);
 juce::String renameStem (Session&, int index, const juce::String& newName);
 
 /** Moves stems, in their current order, into a group (empty = unsorted), in front of the stem
-    that is now at the index "before". Without one, stems that are new to the group go to its end.
+    that is now at the index "before". Without one, stems that are new to the group go to its end,
+    and for stems that are in it already, a guessed group is confirmed.
     Returns the first moved stem's new index, or -1 if nothing changed. */
 int moveStems (Session&, std::vector<int> indices, const juce::String& group, int before = -1);
 

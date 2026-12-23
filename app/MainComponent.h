@@ -4,7 +4,8 @@
 #include "StemList.h"
 
 class MainComponent final : public juce::Component,
-                            public juce::FileDragAndDropTarget
+                            public juce::FileDragAndDropTarget,
+                            private juce::Timer
 {
 public:
     explicit MainComponent (juce::PropertiesFile&);
@@ -13,6 +14,7 @@ public:
     void openFolder (const juce::File&);
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void fileDragEnter (const juce::StringArray&, int, int) override;
@@ -21,6 +23,16 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
+    /** Lettering that stands out of the glass a little. */
+    struct Heading final : juce::Label
+    {
+        void paint (juce::Graphics& g) override
+        {
+            g.setFont (getFont());
+            look::embossedText (g, getText(), getLocalBounds(), getJustificationType());
+        }
+    };
+
     /** Runs scans and exports away from the window, so it stays responsive. */
     struct Worker final : juce::Thread
     {
@@ -43,9 +55,12 @@ private:
     void edited (mixprep::Session previous, const std::vector<int>& selection);
     void swapSession (std::vector<mixprep::Session>& from, std::vector<mixprep::Session>& to);
     void resetEdits();
+    juce::StringArray selectedPaths() const;
+    std::vector<int> indicesOf (const juce::StringArray& paths) const;
     void sessionChanged (const std::vector<int>& selection);
     juce::File editsFile() const;
-    void updateSummary();
+    void timerCallback() override;
+    void updateCounts();
     void updateControls();
     void updateDetails();
     void setStatus (const juce::String&, juce::Colour);
@@ -59,16 +74,23 @@ private:
     bool dragging = false, busy = false;
     double progress = 0;
 
-    juce::Label title, summary, details, target, status;
+    Heading title, stemName;
+    juce::Label stemInfo, notes, target, status;
     StemList stems;
-    juce::TextButton openButton { "Choose a folder..." }, targetButton { "Change..." }, exportButton { "Export" },
-                     showButton { "Open export folder" }, stopButton { "Stop" },
-                     renameButton { "Rename" }, groupButton { "Group..." }, undoButton { "Undo" }, resetButton { "Reset" };
-    juce::ToggleButton songToggle { "Song file for Studio One, with folders and buses" },
+    juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, undoButton { "Undo" }, resetButton { "Reset" },
+                     confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
+                     targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" };
+    juce::ToggleButton songToggle { "Song file for Studio One" },
                        monoToggle { "Fake stereo to mono" },
-                       muteToggle { "Silence steady noise between parts" };
+                       muteToggle { "Silence noise between parts" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
+
+    juce::Rectangle<int> logo, tabs, wave;
+    std::vector<juce::Rectangle<int>> glass, sceneGlass;
+    juce::Image scene;
+    juce::Rectangle<int> sceneSize;
+    float sceneScale = 0;
     std::unique_ptr<juce::FileChooser> chooser;
     Worker worker;      // last, so it stops before anything it uses goes away
 
