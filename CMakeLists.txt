@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.5.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ set(ENGINE_SOURCES
     engine/NameParser.cpp
     engine/AudioAnalyzer.cpp
     engine/SessionScanner.cpp
+    engine/SessionEditor.cpp
     engine/GapFinder.cpp
     engine/Exporter.cpp
     engine/SongFile.cpp

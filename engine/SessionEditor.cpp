@@ -1,0 +1,193 @@
+#include "SessionEditor.h"
+#include <algorithm>
+
+namespace mixprep
+{
+using juce::String;
+
+namespace
+{
+    String legalName (const String& text)
+    {
+        String out;
+        for (auto c : text.replaceCharacters ("/\\", "--"))
+            if (c >= 32 && c != 127 && ! String ("<>:\"|?*").containsChar (c))
+                out << String::charToString (c);
+        return out.trim().substring (0, 100).trim();
+    }
+
+    String uniqueName (const Session& session, const StemFile* self, const String& wanted)
+    {
+        auto name = wanted;
+        const auto taken = [&]
+        {
+            return std::any_of (session.files.begin(), session.files.end(), [&] (auto& s)
+                                { return &s != self && s.audio.readable && s.name.cleanName.equalsIgnoreCase (name); });
+        };
+        for (int n = 2; taken(); ++n)
+            name = wanted + " " + String (n);
+        return name;
+    }
+
+    int groupRank (const Session& session, const StemFile& s)
+    {
+        if (! s.audio.readable)
+            return session.groups.size() + 1;
+        const auto g = session.groups.indexOf (s.name.group);
+        return g < 0 ? session.groups.size() : g;
+    }
+
+    void setGroup (StemFile& s, const String& group)
+    {
+        s.name.group = group;
+        s.name.confidence = group.isEmpty() ? Confidence::unsorted : Confidence::sure;
+    }
+}
+
+void renumber (Session& session)
+{
+    const auto usable = std::count_if (session.files.begin(), session.files.end(), [] (auto& s) { return s.audio.readable; });
+    int number = 0;
+    for (auto& s : session.files)
+        if (s.audio.readable)
+        {
+            s.number = ++number;
+            s.proposedFileName = String (number).paddedLeft ('0', usable > 99 ? 3 : 2) + "_" + s.name.cleanName
+                                 + s.file.getFileExtension().toLowerCase();
+        }
+}
+
+String renameStem (Session& session, int index, const String& newName)
+{
+    if (! juce::isPositiveAndBelow (index, (int) session.files.size()))
+        return {};
+    auto& s = session.files[(size_t) index];
+    auto name = legalName (newName);
+    if (! s.audio.readable || name.isEmpty() || name == s.name.cleanName)
+        return {};
+    name = uniqueName (session, &s, name);
+    if (name == s.name.cleanName)
+        return {};
+    s.name.cleanName = name;
+    renumber (session);
+    return name;
+}
+
+int moveStems (Session& session, std::vector<int> indices, const String& group, int before)
+{
+    auto& files = session.files;
+    if (group.isNotEmpty() && ! session.groups.contains (group))
+        return -1;
+
+    std::vector<bool> moving (files.size(), false);
+    for (auto i : indices)
+        if (juce::isPositiveAndBelow (i, (int) files.size()) && files[(size_t) i].audio.readable
+            && (before >= 0 || files[(size_t) i].name.group != group))
+            moving[(size_t) i] = true;
+
+    std::vector<StemFile> moved, rest;
+    size_t place = 0;
+    bool changed = false;
+    std::vector<size_t> movedFrom, restFrom;    // old positions, to see whether anything really changed
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        if (moving[i])
+        {
+            changed = changed || files[i].name.group != group;
+            moved.push_back (files[i]);
+            movedFrom.push_back (i);
+        }
+        else
+        {
+            if (before >= 0 && (int) i < before)
+                ++place;
+            rest.push_back (files[i]);
+            restFrom.push_back (i);
+        }
+    }
+    if (moved.empty())
+        return -1;
+    for (auto& s : moved)
+        if (s.name.group != group)
+            setGroup (s, group);
+
+    // The group's own stretch of the list, or the empty place where it belongs.
+    const auto rank = groupRank (session, moved.front());
+    size_t first = 0;
+    while (first < rest.size() && groupRank (session, rest[first]) < rank)
+        ++first;
+    auto last = first;
+    while (last < rest.size() && groupRank (session, rest[last]) == rank)
+        ++last;
+    place = before < 0 ? last : juce::jlimit (first, last, place);
+
+    restFrom.insert (restFrom.begin() + (std::ptrdiff_t) place, movedFrom.begin(), movedFrom.end());
+    if (! changed && std::is_sorted (restFrom.begin(), restFrom.end()))
+        return -1;
+
+    rest.insert (rest.begin() + (std::ptrdiff_t) place, moved.begin(), moved.end());
+    files = std::move (rest);
+    renumber (session);
+    return (int) place;
+}
+
+String editsToJson (const Session& session)
+{
+    juce::Array<juce::var> stems;
+    for (auto& s : session.files)
+        if (s.audio.readable)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("file", s.relativePath);
+            o->setProperty ("name", s.name.cleanName);
+            o->setProperty ("group", s.name.group);
+            stems.add (juce::var (o));
+        }
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("folder", session.folder.getFullPathName());
+    root->setProperty ("stems", stems);
+    return juce::JSON::toString (juce::var (root));
+}
+
+bool applyEdits (Session& session, const String& json)
+{
+    const auto root = juce::JSON::parse (json);
+    const auto* saved = root["stems"].getArray();
+    if (saved == nullptr)
+        return false;
+
+    auto files = session.files;
+    std::vector<StemFile> known, fresh, unusable;
+    for (auto& entry : *saved)
+    {
+        const auto it = std::find_if (files.begin(), files.end(), [&] (auto& s)
+                                      { return s.audio.readable && s.relativePath == entry["file"].toString(); });
+        if (it == files.end())
+            continue;
+        const auto group = entry["group"].toString();
+        if (group != it->name.group && (group.isEmpty() || session.groups.contains (group)))
+            setGroup (*it, group);
+        if (const auto name = legalName (entry["name"].toString()); name.isNotEmpty())
+            it->name.cleanName = name;
+        known.push_back (*it);
+        files.erase (it);
+    }
+    if (known.empty())
+        return false;
+    for (auto& s : files)
+        (s.audio.readable ? fresh : unusable).push_back (s);
+
+    session.files = std::move (known);
+    for (auto& s : fresh)
+    {
+        s.name.cleanName = uniqueName (session, nullptr, s.name.cleanName);
+        session.files.push_back (s);
+    }
+    session.files.insert (session.files.end(), unusable.begin(), unusable.end());
+    std::stable_sort (session.files.begin(), session.files.end(), [&] (auto& a, auto& b)
+                      { return groupRank (session, a) < groupRank (session, b); });
+    renumber (session);
+    return true;
+}
+
+} // namespace mixprep

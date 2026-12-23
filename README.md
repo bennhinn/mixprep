@@ -8,6 +8,14 @@ Originals are never changed, and every stem keeps its start point and length.
 Open the latest successful run under **Actions**, download **MixPrep-Windows** at the bottom of
 the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into the window.
 
+- Double-click a name (or press F2) to change it.
+- Drag stems to reorder them or move them to another group, or right-click to pick a group.
+  Ctrl-click and Shift-click select several.
+- Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
+
+Changes are remembered per folder in your user profile, never in the stems folder. The
+command-line tool doesn't use them.
+
 ## Build
 
 Needs CMake 3.22+, a C++17 compiler (Xcode on Mac, Visual Studio on Windows) and an

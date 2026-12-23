@@ -1,4 +1,5 @@
 #include "Report.h"
+#include "SessionEditor.h"
 #include <functional>
 #include <iostream>
 #if JUCE_WINDOWS
@@ -682,6 +683,93 @@ struct ScanTests : juce::UnitTest
             expect (out.getChildFile ("MixPrep report.txt").loadFileAsString().contains ("NOT EXPORTED"));
         }
         out.deleteRecursively();
+
+        beginTest ("Editing names, groups and order");
+        freshBoth();
+        write ("Kick.wav", 1, n, sine (50, 0.4));
+        write ("Snare.wav", 1, n, sine (60, 0.4));
+        write ("Bass.wav", 1, n, sine (70, 0.4));
+        write ("Gtr.wav", 1, n, sine (80, 0.4));
+        write ("Vox.wav", 1, n, sine (90, 0.4));
+        write ("Zzz.wav", 1, n, sine (95, 0.4));
+        dir.getChildFile ("Broken.wav").replaceWithText ("nope");
+        {
+            auto s = scan();
+            const auto asScanned = editsToJson (s);
+            const auto list = [] (const Session& x)
+            {
+                juce::StringArray all;
+                for (auto& f : x.files)
+                    all.add (f.audio.readable ? f.proposedFileName.upToLastOccurrenceOf (".", false, false) + "/" + f.name.group : String ("bad"));
+                return all.joinIntoString (" ");
+            };
+            expectEquals (list (s), String ("01_Kick/Drums 02_Snare/Drums 03_Bass/Bass 04_Guitar/Guitars 05_Vocal/Vocals 06_Zzz/ bad"));
+
+            // Names
+            expectEquals (renameStem (s, 0, "  Kick: Main?/2 "), String ("Kick Main-2"));
+            expectEquals (s.files[0].proposedFileName, String ("01_Kick Main-2.wav"));
+            expectEquals (renameStem (s, 1, "kick main-2"), String ("kick main-2 2"));
+            for (auto* useless : { "", "   ", "???", "kick main-2 2" })
+                expect (renameStem (s, 1, useless).isEmpty(), useless);
+            expect (renameStem (s, 6, "Fixed").isEmpty() && renameStem (s, 99, "x").isEmpty() && renameStem (s, -1, "x").isEmpty());
+            expectEquals (renameStem (s, 0, "Kick"), String ("Kick"));
+            expectEquals (renameStem (s, 1, "Snare"), String ("Snare"));
+            expectEquals (editsToJson (s), asScanned);
+
+            // Order, within a group and beyond its edges
+            expectEquals (moveStems (s, { 1 }, "Drums", 0), 0);
+            expectEquals (list (s), String ("01_Snare/Drums 02_Kick/Drums 03_Bass/Bass 04_Guitar/Guitars 05_Vocal/Vocals 06_Zzz/ bad"));
+            expectEquals (moveStems (s, { 0 }, "Drums", 5), 1);
+            expectEquals (editsToJson (s), asScanned);
+            for (auto before : { 0, 1 })
+                expectEquals (moveStems (s, { 0 }, "Drums", before), -1);
+            expectEquals (moveStems (s, { 0, 1 }, "Drums"), -1);
+            expectEquals (moveStems (s, { 0 }, "Nonsense"), -1);
+            expectEquals (moveStems (s, { 6 }, "Drums", 0), -1);
+            expectEquals (editsToJson (s), asScanned);
+
+            // Groups: into one that exists, one that is empty, and out of all of them
+            expectEquals (moveStems (s, { 3, 5 }, "Drums", 1), 1);
+            expectEquals (list (s), String ("01_Kick/Drums 02_Guitar/Drums 03_Zzz/Drums 04_Snare/Drums 05_Bass/Bass 06_Vocal/Vocals bad"));
+            expect (s.files[2].name.confidence == Confidence::sure);
+            expectEquals (moveStems (s, { 1 }, "Keys"), 4);
+            expectEquals (moveStems (s, { 0 }, ""), 5);
+            expectEquals (list (s), String ("01_Zzz/Drums 02_Snare/Drums 03_Bass/Bass 04_Guitar/Keys 05_Vocal/Vocals 06_Kick/ bad"));
+            expect (s.files[5].name.confidence == Confidence::unsorted);
+            renameStem (s, 0, "Boom");
+
+            // The export follows the edits, and the audio stays the same.
+            ExportOptions withSong;
+            withSong.songFile = true;
+            const auto r = exportSession (s, out, withSong);
+            expect (r.succeeded(), r.error);
+            for (auto& [exported, source] : std::vector<std::pair<const char*, const char*>> {
+                     { "01 Drums/01_Boom.wav", "Zzz.wav" }, { "01 Drums/02_Snare.wav", "Snare.wav" }, { "02 Bass/03_Bass.wav", "Bass.wav" },
+                     { "03 Keys/04_Guitar.wav", "Gtr.wav" }, { "04 Vocals/05_Vocal.wav", "Vox.wav" }, { "05 Unsorted/06_Kick.wav", "Kick.wav" } })
+                expect (dir.getChildFile (source).hasIdenticalContentTo (out.getChildFile (exported)), exported);
+
+            // Kept for next time, also when files came and went.
+            const auto edits = editsToJson (s);
+            auto again = scan();
+            expect (applyEdits (again, edits));
+            expectEquals (list (again), list (s));
+            dir.getChildFile ("Bass.wav").deleteFile();
+            write ("Boom.wav", 1, n, sine (75, 0.4));
+            write ("Kick Out.wav", 1, n, sine (55, 0.4));
+            again = scan();
+            expect (applyEdits (again, edits));
+            expectEquals (list (again), String ("01_Boom/Drums 02_Snare/Drums 03_Kick Out/Drums 04_Guitar/Keys 05_Vocal/Vocals 06_Boom 2/FX 07_Kick/ bad"));
+
+            again = scan();
+            const auto untouched = editsToJson (again);
+            for (auto* useless : { "", "{", "[]", "{\"stems\":[]}", "{\"stems\":[{\"file\":\"Gone.wav\"}]}", "{\"stems\":[1,null]}" })
+                expect (! applyEdits (again, useless), useless);
+            expectEquals (editsToJson (again), untouched);
+            expect (applyEdits (again, "{\"stems\":[{\"file\":\"Gtr.wav\",\"name\":\"a/b\",\"group\":\"Nonsense\"}]}"));
+            for (auto& f : again.files)
+                if (f.relativePath == "Gtr.wav")
+                    expect (f.name.cleanName == "a-b" && f.name.group == "Guitars");
+        }
     }
 };
 

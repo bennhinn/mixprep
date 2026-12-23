@@ -1,5 +1,6 @@
 #include "SessionScanner.h"
 #include "Report.h"
+#include "SessionEditor.h"
 #include <algorithm>
 
 namespace mixprep
@@ -202,15 +203,7 @@ Session scanFolder (const File& folder, const NamingRules& rules, const ScanOpti
         return ra != rb ? ra < rb : a.name.cleanName.compareNatural (b.name.cleanName) < 0;
     });
 
-    const auto usable = std::count_if (session.files.begin(), session.files.end(), [] (auto& s) { return s.audio.readable; });
-    int number = 0;
-    for (auto& s : session.files)
-        if (s.audio.readable)
-        {
-            s.number = ++number;
-            s.proposedFileName = String (number).paddedLeft ('0', usable > 99 ? 3 : 2) + "_" + s.name.cleanName
-                                 + s.file.getFileExtension().toLowerCase();
-        }
+    renumber (session);
 
     // Runs last so "same audio as" always points to the earlier track.
     compareFiles (session);

@@ -14,6 +14,17 @@ MixPrepLook::MixPrepLook()
     setColour (juce::ToggleButton::textColourId, look::text);
     setColour (juce::ToggleButton::tickColourId, look::accent);
     setColour (juce::ToggleButton::tickDisabledColourId, look::dim);
+    setColour (juce::TextEditor::backgroundColourId, look::background);
+    setColour (juce::TextEditor::textColourId, look::text);
+    setColour (juce::TextEditor::highlightColourId, look::accent.withAlpha (0.5f));
+    setColour (juce::TextEditor::highlightedTextColourId, look::text);
+    setColour (juce::TextEditor::outlineColourId, look::accent);
+    setColour (juce::TextEditor::focusedOutlineColourId, look::accent);
+    setColour (juce::PopupMenu::backgroundColourId, look::panel);
+    setColour (juce::PopupMenu::textColourId, look::text);
+    setColour (juce::PopupMenu::headerTextColourId, look::dim);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, look::accent.darker (0.25f));
+    setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
     setColour (juce::ScrollBar::thumbColourId, look::dim.withAlpha (0.5f));
     setColour (juce::ProgressBar::backgroundColourId, look::line);
     setColour (juce::ProgressBar::foregroundColourId, look::accent);

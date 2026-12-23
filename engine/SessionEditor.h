@@ -1,0 +1,30 @@
+#pragma once
+#include "SessionScanner.h"
+
+namespace mixprep
+{
+
+// Changes to what a session proposes. None of these touch a file on disk. Every change keeps
+// the stems of a group together and the numbers in track order; stems that can't be
+// exported stay where they are, at the end.
+
+/** Gives every usable stem its track number and file name, from its place in the list. */
+void renumber (Session&);
+
+/** Returns the name the stem ended up with: characters that can't be in a file name are
+    taken out, and a name that is already used gets a number. Empty = nothing changed. */
+juce::String renameStem (Session&, int index, const juce::String& newName);
+
+/** Moves stems, in their current order, into a group (empty = unsorted), in front of the stem
+    that is now at the index "before". Without one, stems that are new to the group go to its end.
+    Returns the first moved stem's new index, or -1 if nothing changed. */
+int moveStems (Session&, std::vector<int> indices, const juce::String& group, int before = -1);
+
+/** The names, groups and order as text, to keep for the next time this folder is opened. */
+juce::String editsToJson (const Session&);
+
+/** Puts saved names, groups and order back. Files that are new since then keep their
+    proposed name and group. Returns false, changing nothing, if the text can't be used. */
+bool applyEdits (Session&, const juce::String& json);
+
+} // namespace mixprep

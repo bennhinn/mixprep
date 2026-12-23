@@ -1,5 +1,6 @@
 #pragma once
 #include "Exporter.h"
+#include "SessionEditor.h"
 #include "StemList.h"
 
 class MainComponent final : public juce::Component,
@@ -17,6 +18,7 @@ public:
     void fileDragEnter (const juce::StringArray&, int, int) override;
     void fileDragExit (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int, int) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     /** Runs scans and exports away from the window, so it stays responsive. */
@@ -36,13 +38,23 @@ private:
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
+    void renameStem (int file, const juce::String& name);
+    void moveStems (const std::vector<int>& files, const juce::String& group, int before);
+    void edited (mixprep::Session previous, const std::vector<int>& selection);
+    void swapSession (std::vector<mixprep::Session>& from, std::vector<mixprep::Session>& to);
+    void resetEdits();
+    void sessionChanged (const std::vector<int>& selection);
+    juce::File editsFile() const;
+    void updateSummary();
     void updateControls();
     void updateDetails();
     void setStatus (const juce::String&, juce::Colour);
     bool hasSession() const  { return session != nullptr; }
 
     juce::PropertiesFile& settings;
-    std::unique_ptr<mixprep::Session> session;
+    std::unique_ptr<mixprep::Session> session, suggested;   // suggested = as scanned, before any edits
+    std::vector<mixprep::Session> undoSteps, redoSteps;
+    bool hasEdits = false;
     juce::File destination, lastExport;
     bool dragging = false, busy = false;
     double progress = 0;
@@ -50,7 +62,8 @@ private:
     juce::Label title, summary, details, target, status;
     StemList stems;
     juce::TextButton openButton { "Choose a folder..." }, targetButton { "Change..." }, exportButton { "Export" },
-                     showButton { "Open export folder" }, stopButton { "Stop" };
+                     showButton { "Open export folder" }, stopButton { "Stop" },
+                     renameButton { "Rename" }, groupButton { "Group..." }, undoButton { "Undo" }, resetButton { "Reset" };
     juce::ToggleButton songToggle { "Song file for Studio One, with folders and buses" },
                        monoToggle { "Fake stereo to mono" },
                        muteToggle { "Silence steady noise between parts" };

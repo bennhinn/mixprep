@@ -20,12 +20,20 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
 
     exportButton.setColour (juce::TextButton::buttonColourId, look::accent.darker (0.25f));
     exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-    for (auto* b : { &openButton, &targetButton, &exportButton, &showButton, &stopButton })
+    for (auto* b : { &openButton, &targetButton, &exportButton, &showButton, &stopButton, &renameButton, &groupButton, &undoButton, &resetButton })
         addAndMakeVisible (b);
     openButton.onClick = [this] { chooseStems(); };
     targetButton.onClick = [this] { chooseDestination(); };
     exportButton.onClick = [this] { startExport(); };
     showButton.onClick = [this] { lastExport.startAsProcess(); };
+    renameButton.onClick = [this] { stems.startRenaming(); };
+    groupButton.onClick = [this] { stems.showGroupMenu(); };
+    undoButton.onClick = [this] { swapSession (undoSteps, redoSteps); };
+    resetButton.onClick = [this] { resetEdits(); };
+    renameButton.setTooltip ("Or double-click a name");
+    groupButton.setTooltip ("Or right-click, or drag stems to another group");
+    undoButton.setTooltip ("Ctrl+Z, and Ctrl+Y to redo");
+    resetButton.setTooltip ("Goes back to the names, groups and order that MixPrep suggests for this folder");
     stopButton.onClick = [this]
     {
         worker.signalThreadShouldExit();
@@ -45,10 +53,13 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     addToggle (muteToggle, "mute", false, "Silences hiss or hum in gaps of 1 second or more. Nothing moves, and it skips a file when it isn't sure.");
 
     stems.onSelectionChange = [this] { updateDetails(); };
+    stems.onRename = [this] (int file, const String& name) { renameStem (file, name); };
+    stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
     addAndMakeVisible (stems);
     addAndMakeVisible (progressBar);
     progressBar.setPercentageDisplay (false);
 
+    setWantsKeyboardFocus (true);
     setSize (1120, 740);
     updateControls();
 }
@@ -96,6 +107,7 @@ void MainComponent::openFolder (const File& folder)
     if (busy)
         return;
 
+    stems.finishRenaming (true);
     lastExport = File();
     ScanOptions options;
     options.onProgress = progressReporter ("Checking");
@@ -126,9 +138,27 @@ void MainComponent::showSession (Session&& s)
 {
     stems.setSession (nullptr);
     session = std::make_unique<Session> (std::move (s));
+    suggested = std::make_unique<Session> (*session);
+    undoSteps.clear();
+    redoSteps.clear();
+    const bool restored = editsFile().existsAsFile() && applyEdits (*session, editsFile().loadFileAsString())
+                            && editsToJson (*session) != editsToJson (*suggested);
+    hasEdits = restored;
     stems.setSession (session.get());
     destination = suggestExportFolder (*session);
+    updateSummary();
 
+    if (! session->issues.empty())
+        setStatus (session->issues.front().message, look::warning);
+    else if (restored)
+        setStatus ("Your earlier changes to this folder are back. Reset removes them.", look::text);
+    else
+        setStatus ("Ready to export. Your original files are never changed.", look::dim);
+    updateDetails();
+}
+
+void MainComponent::updateSummary()
+{
     int flagged = 0, unusable = 0, unsure = 0, fakeStereo = 0;
     for (auto& f : session->files)
     {
@@ -144,11 +174,108 @@ void MainComponent::showSession (Session&& s)
     summary.setText (session->folder.getFileName() + ":  " + parts.joinIntoString (", "), juce::dontSendNotification);
     monoToggle.setButtonText ("Fake stereo to mono (" + String (fakeStereo) + ")");
 
-    if (session->issues.empty())
+}
+
+//==============================================================================
+void MainComponent::renameStem (int file, const String& name)
+{
+    if (busy || ! hasSession())
+        return;
+    auto previous = *session;
+    const auto result = mixprep::renameStem (*session, file, name);
+    if (result.isEmpty())
+        return;
+    edited (std::move (previous), { file });
+    if (result != name.trim())
+        setStatus ("Named \"" + result + "\", because "
+                   + (result.startsWith (name.trim() + " ") ? "that name is already used." : "some characters can't be in a file name."), look::text);
+}
+
+void MainComponent::moveStems (const std::vector<int>& files, const String& group, int before)
+{
+    if (busy || ! hasSession())
+        return;
+
+    // The files that will move, to keep them selected.
+    juce::StringArray paths;
+    for (auto f : files)
+        paths.add (session->files[(size_t) f].relativePath);
+
+    auto previous = *session;
+    if (mixprep::moveStems (*session, files, group, before) < 0)
+        return;
+    std::vector<int> selection;
+    for (int i = 0; i < (int) session->files.size(); ++i)
+        if (paths.contains (session->files[(size_t) i].relativePath))
+            selection.push_back (i);
+    edited (std::move (previous), selection);
+}
+
+void MainComponent::edited (Session previous, const std::vector<int>& selection)
+{
+    undoSteps.push_back (std::move (previous));
+    redoSteps.clear();
+    sessionChanged (selection);
+}
+
+void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session>& to)
+{
+    stems.finishRenaming (true);
+    if (busy || ! hasSession() || from.empty())
+        return;
+    stems.setSession (nullptr);
+    to.push_back (std::move (*session));
+    *session = std::move (from.back());
+    from.pop_back();
+    sessionChanged ({});
+}
+
+void MainComponent::resetEdits()
+{
+    stems.finishRenaming (false);
+    if (busy || ! hasSession() || ! hasEdits)
+        return;
+    auto previous = *session;
+    *session = *suggested;
+    edited (std::move (previous), {});
+    setStatus ("Back to the suggested names, groups and order. Undo brings your changes back.", look::text);
+}
+
+void MainComponent::sessionChanged (const std::vector<int>& selection)
+{
+    const auto edits = editsToJson (*session);
+    hasEdits = edits != editsToJson (*suggested);
+
+    const auto file = editsFile();
+    const bool saved = hasEdits ? file.getParentDirectory().createDirectory() && file.replaceWithText (edits)
+                                : file.deleteFile();
+    if (saved)
         setStatus ("Ready to export. Your original files are never changed.", look::dim);
     else
-        setStatus (session->issues.front().message, look::warning);
+        setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::warning);
+
+    stems.setSession (session.get(), selection);
+    updateSummary();
     updateDetails();
+    updateControls();
+}
+
+File MainComponent::editsFile() const
+{
+    const auto id = String::toHexString (session->folder.getFullPathName().hashCode64());
+    return settings.getFile().getSiblingFile ("Edits").getChildFile (id + ".json");
+}
+
+bool MainComponent::keyPressed (const juce::KeyPress& key)
+{
+    const auto command = juce::ModifierKeys::commandModifier;
+    if (key == juce::KeyPress ('z', command, 0))
+        swapSession (undoSteps, redoSteps);
+    else if (key == juce::KeyPress ('y', command, 0) || key == juce::KeyPress ('z', command | juce::ModifierKeys::shiftModifier, 0))
+        swapSession (redoSteps, undoSteps);
+    else
+        return false;
+    return true;
 }
 
 void MainComponent::startExport()
@@ -156,6 +283,7 @@ void MainComponent::startExport()
     if (busy || ! hasSession())
         return;
 
+    stems.finishRenaming (true);
     ExportOptions options;
     options.songFile = songToggle.getToggleState();
     options.fakeStereoToMono = monoToggle.getToggleState();
@@ -250,8 +378,10 @@ void MainComponent::updateDetails()
 {
     juce::StringArray lines;
     auto colour = look::dim;
-    if (auto* s = stems.getSelected())
+    const auto selected = stems.getSelectedFiles();
+    if (selected.size() == 1)
     {
+        const auto* s = &session->files[(size_t) selected[0]];
         for (auto& i : s->issues)
             lines.add (i.message);
         if (s->audio.readable && s->name.confidence == Confidence::guess)
@@ -263,18 +393,30 @@ void MainComponent::updateDetails()
         lines.insert (0, s->relativePath + (lines.isEmpty() ? ":  no problems found" : ":"));
     }
     else if (hasSession())
-        lines.add ("Click a stem to see all its notes.");
+        lines.add (selected.empty() ? String ("Double-click a name to change it. Drag stems to reorder them or move them to another group.")
+                                    : String ((int) selected.size()) + " stems selected");
     details.setColour (juce::Label::textColourId, colour);
     details.setText (lines.joinIntoString ("  -  ").replace (":  -  ", ":  "), juce::dontSendNotification);
+
+    int usable = 0;
+    for (auto f : selected)
+        usable += session->files[(size_t) f].audio.readable;
+    renameButton.setEnabled (! busy && usable == 1 && selected.size() == 1);
+    groupButton.setEnabled (! busy && usable > 0);
 }
 
 void MainComponent::updateControls()
 {
     const bool loaded = hasSession();
-    for (auto* c : std::initializer_list<juce::Component*> { &stems, &summary, &details, &target, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
+    for (auto* c : std::initializer_list<juce::Component*> { &stems, &summary, &details, &target, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle,
+                                                                    &renameButton, &groupButton, &undoButton, &resetButton })
         c->setVisible (loaded);
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
+    undoButton.setEnabled (! busy && ! undoSteps.empty());
+    resetButton.setEnabled (! busy && hasEdits);
+    stems.setEditable (! busy);
+    updateDetails();
 
     progressBar.setVisible (busy);
     stopButton.setVisible (busy);
@@ -340,7 +482,11 @@ void MainComponent::resized()
     target.setBounds (where);
 
     area.removeFromBottom (4);
-    details.setBounds (area.removeFromBottom (44));
+    auto info = area.removeFromBottom (44);
+    auto edits = info.removeFromRight (4 * 92).removeFromTop (30);
+    for (auto* b : { &renameButton, &groupButton, &undoButton, &resetButton })
+        b->setBounds (edits.removeFromLeft (92).withTrimmedLeft (8));
+    details.setBounds (info);
     area.removeFromBottom (4);
     stems.setBounds (area);
 }
