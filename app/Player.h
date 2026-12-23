@@ -15,6 +15,13 @@ public:
 
     /** Goes on with these stems when it is playing already. Returns what went wrong, or an empty string. */
     juce::String play (const Stems&, bool wholeSong);
+    /** Changes gains, mutes and buses. The same stems go on without a break. */
+    void update (const Stems&);
+    void setBuses (const std::vector<float>& gains, float main)     { mixer.setBuses (gains, main); }
+    void setMono (bool m)               { mixer.setMono (m); }
+    /** Plays at full level again, until it turns out to be too loud. */
+    void forgetTrim();
+    mixprep::SongMixer::Levels takeLevels()     { return mixer.takeLevels(); }
     void pause();
     /** Pauses, lets go of the files and goes back to the start. */
     void reset();

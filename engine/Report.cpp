@@ -140,6 +140,10 @@ String makeExportReport (const Session& session, const ExportResult& result)
         }
         if (f.madeMono)
             line ("Changed: stereo to mono (both sides were the same)");
+        if (! juce::exactlyEqual (f.trim, 0.0f))
+            line ("Changed: trimmed by " + String (f.trim, 1) + " dB, and saved as 32-bit float so nothing is lost");
+        if (f.flippedLeft || f.flippedRight)
+            line (String ("Changed: polarity flipped") + (f.stem->audio.channels != 2 || f.flippedLeft == f.flippedRight ? "" : f.flippedLeft ? " on the left side" : " on the right side"));
         if (! f.muted.empty())
         {
             const auto rate = f.stem->audio.sampleRate;

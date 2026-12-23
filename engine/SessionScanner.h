@@ -2,6 +2,7 @@
 #include "AudioAnalyzer.h"
 #include "NameParser.h"
 #include <functional>
+#include <map>
 
 namespace mixprep
 {
@@ -15,6 +16,28 @@ struct Issue
     juce::String message;
 };
 
+/** What the mixer sets for a stem. Trim comes before the fader, for gain staging. */
+struct MixSettings
+{
+    float trim = 0, fader = 0;      // dB
+    float pan = 0;                  // -1 = left, 1 = right
+    bool flipLeft = false, flipRight = false;       // polarity; a mono stem only uses the left one
+    bool mute = false;
+
+    bool operator== (const MixSettings& o) const
+    {
+        return juce::exactlyEqual (trim, o.trim) && juce::exactlyEqual (fader, o.fader) && juce::exactlyEqual (pan, o.pan)
+               && flipLeft == o.flipLeft && flipRight == o.flipRight && mute == o.mute;
+    }
+};
+
+struct BusSettings
+{
+    float fader = 0;
+    bool mute = false;
+    bool operator== (const BusSettings& o) const  { return juce::exactlyEqual (fader, o.fader) && mute == o.mute; }
+};
+
 struct StemFile
 {
     juce::File file;
@@ -24,6 +47,7 @@ struct StemFile
     juce::String proposedFileName;  // empty when it can't be exported
     AudioFacts audio;
     std::vector<Issue> issues;
+    MixSettings mix;
 };
 
 struct Session
@@ -33,6 +57,8 @@ struct Session
     std::vector<StemFile> files;    // in track order; unreadable files last
     std::vector<Issue> issues;      // about the session as a whole
     double usualSampleRate = 0;   // 0 = no clear majority
+    std::map<juce::String, BusSettings> buses;      // by group
+    float mainFader = 0;
     int otherFiles = 0;             // non-audio files that were skipped
 };
 

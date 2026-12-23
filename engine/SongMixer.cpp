@@ -8,6 +8,22 @@ namespace
     constexpr int bufferSize = 262144;          // more than 5 seconds
     constexpr int bigChunk = 98304, firstChunk = 8192;
     constexpr int fadeLength = 256;
+
+    void measure (SongMixer::Level& level, const juce::AudioBuffer<float>& audio, int num)
+    {
+        double most = 0;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto* data = audio.getReadPointer (ch);
+            double sum = 0;
+            for (int i = 0; i < num; ++i)
+                sum += (double) data[i] * data[i];
+            most = juce::jmax (most, sum);
+            level.peak = juce::jmax (level.peak, audio.getMagnitude (ch, 0, num));
+        }
+        level.energy += most;
+        level.samples += num;
+    }
 }
 
 struct SongMixer::Track
@@ -18,7 +34,10 @@ struct SongMixer::Track
 
     // The rest is protected by the lock.
     bool audible = true, leaving = false, joined = false, unreadable = false;
-    float gain = 0;
+    float wantedLeft = 1, wantedRight = 1, left = 0, right = 0;     // left and right: where the last block ended
+    int bus = 0, index = 0;
+    Level level;
+    bool isSounding() const     { return ! juce::exactlyEqual (left, 0.0f) || ! juce::exactlyEqual (right, 0.0f); }
     juce::int64 length = -1;                    // unknown until the file is open
     juce::AudioBuffer<float> buffer;
     juce::int64 from = 0, to = 0;               // what the buffer holds
@@ -48,6 +67,7 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
         length = 0;
         for (auto& t : tracks)
             t->leaving = true;
+        numStems = 0;
         for (auto& s : stems)
         {
             length = juce::jmax (length, s.seconds);
@@ -59,12 +79,47 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
                 tracks.push_back (track);
             }
             track->audible = s.audible;
+            track->wantedLeft = s.left;
+            track->wantedRight = s.right;
+            track->bus = juce::jmax (0, s.bus);
+            track->index = numStems++;
             track->leaving = false;
         }
     }
     if (! stems.empty())
         startThread();
     notify();
+}
+
+void SongMixer::setBuses (const std::vector<float>& gains, float main)
+{
+    const juce::ScopedLock sl (lock);
+    const auto known = buses.size();
+    if (gains.size() > known)
+        buses.resize (gains.size());
+    for (size_t i = 0; i < gains.size(); ++i)
+    {
+        buses[i].target = gains[i];
+        if (i >= known || fade <= 0)
+            buses[i].gain = gains[i];
+    }
+    mainTarget = main;
+    if (fade <= 0)
+        mainGain = main;
+}
+
+SongMixer::Levels SongMixer::takeLevels()
+{
+    Levels levels;
+    const juce::ScopedLock sl (lock);
+    levels.stems.resize ((size_t) numStems);
+    for (auto& t : tracks)
+        if (! t->leaving)
+            levels.stems[(size_t) t->index] = std::exchange (t->level, {});
+    for (auto& b : buses)
+        levels.buses.push_back (std::exchange (b.level, {}));
+    levels.main = std::exchange (mainLevel, {});
+    return levels;
 }
 
 void SongMixer::start()
@@ -141,7 +196,7 @@ void SongMixer::run()
             // The files that are no longer wanted are closed here, after their fade.
             Tracks gone;
             for (auto it = tracks.begin(); it != tracks.end();)
-                if ((*it)->leaving && (! running || (*it)->gain <= 0))
+                if ((*it)->leaving && (! running || ! (*it)->isSounding()))
                 {
                     gone.push_back (*it);
                     it = tracks.erase (it);
@@ -271,23 +326,56 @@ bool SongMixer::canPlay (juce::int64 from, int num)
 void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool soundOn)
 {
     bool changing = false;
+    const auto moves = [&] (float before, float target)
+    {
+        changing = changing || ! juce::approximatelyEqual (before, target);
+        return before;
+    };
+    for (auto& b : buses)
+    {
+        b.sum.setSize (2, num, false, false, true);
+        b.sum.clear();
+    }
+    single.setSize (2, num, false, false, true);
+
     for (auto& t : tracks)
     {
-        const auto target = t->audible && ! t->leaving && t->joined ? 1.0f : 0.0f;
-        const auto before = std::exchange (t->gain, target);
-        changing = changing || ! juce::approximatelyEqual (before, target);
-        if ((before <= 0 && target <= 0) || t->length < 0 || t->unreadable)
+        const bool on = t->audible && ! t->leaving && t->joined, wasSounding = t->isSounding();
+        const float target[] = { on ? t->wantedLeft : 0.0f, on ? t->wantedRight : 0.0f };
+        const float before[] = { moves (std::exchange (t->left, target[0]), target[0]), moves (std::exchange (t->right, target[1]), target[1]) };
+        if ((! wasSounding && ! t->isSounding()) || t->length < 0 || t->unreadable)
             continue;
+        single.clear();
         const auto first = juce::jmax (position, t->from), last = juce::jmin (position + num, t->to);
         for (auto pos = first; pos < last;)
         {
             const auto at = (int) (pos % bufferSize);
             const auto n = (int) juce::jmin (last - pos, (juce::int64) (bufferSize - at));
-            const auto gainAt = [&] (juce::int64 p) { return before + (target - before) * (float) (p - position) / (float) num; };
+            const auto gainAt = [&] (int ch, juce::int64 p) { return before[ch] + (target[ch] - before[ch]) * (float) (p - position) / (float) num; };
             for (int ch = 0; ch < 2; ++ch)
-                scratch.addFromWithRamp (ch, (int) (pos - position), t->buffer.getReadPointer (ch, at), n, gainAt (pos), gainAt (pos + n));
+                single.addFromWithRamp (ch, (int) (pos - position), t->buffer.getReadPointer (ch, at), n, gainAt (ch, pos), gainAt (ch, pos + n));
             pos += n;
         }
+        measure (t->level, single, num);
+        auto& bus = buses[juce::jmin ((size_t) t->bus, buses.size() - 1)];
+        for (int ch = 0; ch < 2; ++ch)
+            bus.sum.addFrom (ch, 0, single, ch, 0, num);
+    }
+    for (auto& b : buses)
+    {
+        const auto before = moves (std::exchange (b.gain, b.target), b.target);
+        b.sum.applyGainRamp (0, num, before, b.target);
+        measure (b.level, b.sum, num);
+        for (int ch = 0; ch < 2; ++ch)
+            scratch.addFrom (ch, 0, b.sum, ch, 0, num);
+    }
+    scratch.applyGainRamp (0, num, moves (std::exchange (mainGain, mainTarget), mainTarget), mainTarget);
+    measure (mainLevel, scratch, num);
+    if (mono)
+    {
+        scratch.addFrom (0, 0, scratch, 1, 0, num);
+        scratch.applyGain (0, 0, num, 0.5f);
+        scratch.copyFrom (1, 0, scratch, 0, 0, num);
     }
 
     // Too loud together: turn everything down before the first sample that would distort, and leave it there.

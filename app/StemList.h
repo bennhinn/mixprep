@@ -25,12 +25,16 @@ public:
     /** Shows the place in the song, on the selected clips or as a line through all of them. Nowhere: -1. */
     void setPlayhead (double seconds);
 
-    /** Listening to the whole song: every row has a mute and a solo button. They only change
-        what you hear, never the session. */
+    /** Listening to the whole song: every row has a mute and a solo button. Mutes belong to the
+        mix, so they are asked for; solo only changes what you hear. */
     void setWholeSong (bool);
     bool isHeard (const mixprep::StemFile&) const;
-    void forgetMutes();
-    std::function<void()> onHeardChange;
+    bool isSoloed (const mixprep::StemFile& s) const    { return soloed.count (s.relativePath) > 0; }
+    bool isAnySoloed() const                            { return ! soloed.empty(); }
+    void toggleSolo (const std::vector<int>& files);
+    void forgetSolos();
+    std::function<void()> onSoloChange;
+    std::function<void (const std::vector<int>& files)> onMute;
 
     /** Indices into the session's files. */
     std::vector<int> getSelectedFiles() const;
@@ -83,10 +87,9 @@ private:
 
     const mixprep::StemFile* stemAt (int row) const;
     void setDrop (Drop);
+    void mute (const std::vector<int>& files);
     Columns columnsFor (juce::Rectangle<int>) const;
     juce::Rectangle<int> clipFor (const mixprep::StemFile&, juce::Rectangle<int> lane) const;
-    /** Turns one of the two on for all these stems, or off when it is on for all of them. */
-    void toggle (std::set<juce::String>& wanted, std::set<juce::String>& other, const std::vector<int>& files);
 
     const mixprep::Session* session = nullptr;
     std::vector<Row> rows;
@@ -94,7 +97,7 @@ private:
     juce::TextEditor nameEditor;
     int renaming = -1;      // file index
     Drop drop;
-    std::set<juce::String> muted, soloed;       // by path in the stems folder
+    std::set<juce::String> soloed;       // by path in the stems folder
     double playhead = -1, songLength = 0;
     bool wholeSong = false;
     bool editable = true, onlyToCheck = false, takingDragImage = false;

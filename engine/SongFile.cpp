@@ -1,3 +1,4 @@
+#include "Mix.h"
 #include "SongFile.h"
 #include "StoredZip.h"
 
@@ -33,8 +34,8 @@ namespace
         return t;
     }
 
-    /** Volume at 0 dB and pan in the centre, so the producer's balance is untouched. */
-    XmlElement* addChannel (XmlElement& parent, Ids& ids, int audioChannels, const String& role, const String& id, const String& destination)
+    XmlElement* addChannel (XmlElement& parent, Ids& ids, int audioChannels, const String& role, const String& id, const String& destination,
+                            float fader = 0, float pan = 0, bool mute = false)
     {
         auto* c = parent.createNewChildElement ("Channel");
         c->setAttribute ("audioChannels", audioChannels);
@@ -44,7 +45,7 @@ namespace
         c->setAttribute ("solo", "false");
         c->setAttribute ("id", id);
 
-        const auto addValue = [&] (const char* tag, const char* min, const char* max, const char* unit, const char* value)
+        const auto addValue = [&] (const char* tag, const char* min, const char* max, const char* unit, const String& value)
         {
             auto* e = c->createNewChildElement (tag);
             if (max != nullptr)
@@ -57,17 +58,11 @@ namespace
             e->setAttribute ("id", ids.next());
             e->setAttribute ("name", tag);
         };
-        addValue ("Mute", nullptr, nullptr, nullptr, "false");
-        addValue ("Pan", "0", "1", "normalized", "0.5");
-        addValue ("Volume", "0", "2", "linear", "1");
+        addValue ("Mute", nullptr, nullptr, nullptr, mute ? "true" : "false");
+        addValue ("Pan", "0", "1", "normalized", String ((pan + 1.0f) / 2.0f));
+        const auto volume = faderGain (fader);
+        addValue ("Volume", "0", volume > 2.0f ? "3.1623" : "2", "linear", String (volume));
         return c;
-    }
-
-    /** "Drums" becomes "Drum Bus"; names such as "Keys" and "Bass" stay as they are. */
-    String busName (const String& group)
-    {
-        static const juce::StringArray plurals { "Drums", "Guitars", "Synths", "Vocals" };
-        return (plurals.contains (group) ? group.dropLastCharacters (1) : group) + " Bus";
     }
 
     String audioPath (const ExportedFile& f)
@@ -128,7 +123,9 @@ namespace
                     // The bus has to be the folder's own channel. Studio One doesn't pick up
                     // buses written as separate top-level channels, though the format allows it.
                     output = ids.next();
-                    auto* bus = addChannel (*folder, ids, 2, "submix", output, masterId);
+                    const auto found = session.buses.find (group);
+                    const auto busMix = found != session.buses.end() ? found->second : BusSettings();
+                    auto* bus = addChannel (*folder, ids, 2, "submix", output, masterId, busMix.fader, 0, busMix.mute);
                     bus->setAttribute ("name", busName (name));
                     bus->setAttribute ("color", colour);
                 }
@@ -136,7 +133,7 @@ namespace
 
             auto* track = addTrack (*folder, ids, f.stem->name.cleanName, "audio", colour);
             const auto channels = f.madeMono ? 1 : audio.channels;
-            addChannel (*track, ids, channels, "regular", ids.next(), output);
+            addChannel (*track, ids, channels, "regular", ids.next(), output, f.stem->mix.fader, f.stem->mix.pan, f.stem->mix.mute);
 
             auto* lane = lanes->createNewChildElement ("Lanes");
             lane->setAttribute ("track", track->getStringAttribute ("id"));
@@ -162,7 +159,7 @@ namespace
         }
 
         auto* master = addTrack (*structure, ids, "Master", "audio", {});
-        addChannel (*master, ids, 2, "master", masterId, {});
+        addChannel (*master, ids, 2, "master", masterId, {}, session.mainFader);
         project->createNewChildElement ("Scenes");
         return project;
     }

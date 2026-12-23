@@ -2,7 +2,8 @@
 
 # MixPrep
 
-Names, groups, orders and checks a folder of stems, then exports them to a folder of their own.
+Names, groups, orders and checks a folder of stems, sets up a static mix, then exports them to a
+folder of their own.
 Originals are never changed, and every stem keeps its start point and length.
 
 ## Get the Windows app
@@ -17,11 +18,32 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
 - The sun and moon at the top right switch between a light and a dark look.
 - Space plays and pauses. Click in the large waveform to listen from there.
   **Selected** plays the stems you select, and picking others while it plays goes on from the same
-  moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. They only
-  change what you hear: every stem is exported. If the stems are too loud together, playback is
+  moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only
+  changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together, playback is
   turned down, never the files.
 - The opening animation can be skipped with a click or a key, and turned off on the start screen.
-- Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
+- Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions, or puts the mixer back at zero.
+
+### Mixer
+
+**Mixer** (F3) has a strip for every stem, with its group's bus on the left of them. Nothing changes
+the sound until you move it or press **Set levels**.
+
+| Control | What it does | Where it goes |
+| --- | --- | --- |
+| Trim | Gain staging, up to 24 dB either way | the exported file |
+| Ø | Flips polarity, for each side of a stereo stem | the exported file |
+| Pan, fader, mute | The static mix, also for buses and the main output | the song file |
+| Solo, Mono, Compare original | For listening | nowhere |
+
+- **Set levels** trims every stem, or the ones you select, to about -18 dB on average, or lower when
+  its peaks would go over -6 dB. Pauses don't count. To keep the balance, the faders go the other way.
+- **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
+- Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
+- Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.
+- The bar in a meter is the average, the line the peak. The small arrow marks -18 dB.
+
+Without a song file, faders, pan and mutes aren't exported.
 
 The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how
 loud a stem is, and the stems themselves keep their level.
@@ -55,21 +77,22 @@ On Windows you can also drop a folder of stems onto `mixprep.exe`.
 
 Each group gets its own folder, such as `01 Drums` (`--flat` puts everything in one). `--song` also
 writes a `.dawproject` file, which Studio One 6.5+ (Pro), Fender Studio Pro, Cubase 14 and Bitwig can
-open as a song: groups are folder tracks, faders are at 0 dB and every clip starts at zero.
+open as a song: groups are folder tracks, faders are where the mixer has them and every clip starts at zero.
 Each folder plays through its own bus, such as Drum Bus (`--no-buses` leaves those out).
 It holds its own copy of the audio, up to 4 GB. Its tempo is 120, since stems don't carry one.
 
 Exporting again replaces the last export in that folder. New files are finished and checked first.
 Files MixPrep didn't make stay, unless they have the same name as a new one.
 
-Files are copied byte for byte unless you turn on:
+Files are copied byte for byte unless you trim them or flip their polarity in the mixer, or turn on:
 
 - `--mono`: stereo files whose two sides are the same become mono. Some DAWs play a centred
   mono file quieter than the same stereo file, depending on their pan law.
 - `--mute-gaps`: silences steady hiss or hum in gaps of 1 second or more. It keeps 0.2 s before
   and at least 0.5 s after each part, and skips a file when it isn't sure. It doesn't remove headphone bleed.
 
-Changed files are saved as WAV at the same sample rate and bit depth. Every exported file is
+Changed files are saved as WAV at the same sample rate and bit depth, or as 32-bit float when they are
+trimmed, so nothing is lost or clipped. Every exported file is
 read back and compared with its original. `MixPrep report.txt` in the new folder lists it all.
 
 A `?` marks a group that is a guess. Files with no known word go to Unsorted.

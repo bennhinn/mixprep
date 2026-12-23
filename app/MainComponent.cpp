@@ -28,21 +28,47 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &openButton, &allButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &polarityButton, &monoButton, &originalButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
         b->setPaintingIsUnclipped (true);       // shadows fade out beyond the button
         addAndMakeVisible (b);
     }
-    for (auto* b : { &allButton, &checkButton })
+    for (auto* b : { &stemsButton, &mixerButton })
     {
         b->getProperties().set ("tab", true);
         b->setRadioGroupId (1);
         b->setClickingTogglesState (true);
-        b->onClick = [this] { stems.setOnlyToCheck (checkButton.getToggleState()); };
     }
-    allButton.setToggleState (true, juce::dontSendNotification);
+    stemsButton.setToggleState (true, juce::dontSendNotification);
+    mixerButton.onStateChange = [this]
+    {
+        if (mixer.isVisible() != mixing())
+            showView();
+    };
+    mixerButton.setTooltip ("Set levels, polarity, pan and faders (F3)");
+    checkButton.setClickingTogglesState (true);
+    checkButton.onClick = [this] { stems.setOnlyToCheck (checkButton.getToggleState()); };
+    for (auto* b : { &monoButton, &originalButton })
+    {
+        b->setClickingTogglesState (true);
+        b->onClick = [this]
+        {
+            player.setMono (monoButton.getToggleState());
+            mixer.forgetPeak();
+            player.forgetTrim();
+            updateMix();
+        };
+    }
+    monoButton.setTooltip ("Listen in mono, to check that nothing disappears. The export stays the same.");
+    originalButton.setTooltip ("Listen to the stems exactly as they arrived, without your mix");
+    levelsButton.setTooltip ("Trims every stem, or the ones you select, to about -18 dB on average");
+    polarityButton.setTooltip ("Finds stems in the same group that work against each other");
+    levelsButton.onClick = [this] { chooseLevels(); };
+    polarityButton.onClick = [this] { checkPolarity(); };
+    flipButton.onClick = [this] { answerPolarity (true); };
+    leaveButton.onClick = [this] { answerPolarity (false); };
     for (auto* b : { &selectedButton, &songButton })
     {
         b->getProperties().set ("tab", true);
@@ -53,10 +79,11 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     stems.setWholeSong (wholeSong());
     songButton.onStateChange = [this]
     {
-        if (settings.getBoolValue ("wholeSong") == wholeSong())
+        const bool song = songButton.getToggleState();
+        if (settings.getBoolValue ("wholeSong") == song)
             return;
-        settings.setValue ("wholeSong", wholeSong());
-        stems.setWholeSong (wholeSong());
+        settings.setValue ("wholeSong", song);
+        stems.setWholeSong (song);
         updateDetails();
     };
     selectedButton.setTooltip ("Play only the stems you select in the list");
@@ -78,8 +105,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     renameButton.setTooltip ("Or double-click a name");
     groupButton.setTooltip ("Or right-click, or drag stems to another group");
     undoButton.setTooltip ("Ctrl+Z, and Ctrl+Y to redo");
-    resetButton.setTooltip ("Goes back to the names, groups and order that MixPrep suggests for this folder");
-    showButton.setTooltip ("Opens the export folder");
+        showButton.setTooltip ("Opens the export folder");
     stopButton.onClick = [this]
     {
         worker.signalThreadShouldExit();
@@ -109,8 +135,26 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     stems.onSelectionChange = [this] { updateDetails(); };
     stems.onRename = [this] (int file, const String& name) { renameStem (file, name); };
     stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
-    stems.onHeardChange = [this] { updateListening(); };
+    stems.onSoloChange = [this]
+    {
+        mixer.refresh();
+        updateListening();
+    };
+    stems.onMute = [this] (const std::vector<int>& files) { toggleMute (files); };
     addAndMakeVisible (stems);
+
+    mixer.isSoloed = [this] (const StemFile& s) { return stems.isSoloed (s); };
+    mixer.isHeard = [this] (const StemFile& s) { return stems.isHeard (s); };
+    mixer.onSolo = [this] (const std::vector<int>& files) { stems.toggleSolo (files); };
+    mixer.onStart = [this] { beforeChange = std::make_unique<Session> (*session); };
+    mixer.onStep = [this] { updateMix(); };
+    mixer.onEnd = [this]
+    {
+        if (beforeChange != nullptr)
+            mixEdited (std::move (*beforeChange));
+        beforeChange = nullptr;
+    };
+    addChildComponent (mixer);
     addAndMakeVisible (progressBar);
     addAndMakeVisible (themeSwitch);
     themeSwitch.onClick = [this]
@@ -194,6 +238,7 @@ MainComponent::~MainComponent()
 {
     worker.stopThread (-1);
     stems.setSession (nullptr);
+    mixer.setSession (nullptr);
 }
 
 //==============================================================================
@@ -212,6 +257,10 @@ void MainComponent::finish()
 {
     busy = false;
     updateControls();
+    // The button that was clicked may be gone, and the keyboard with it.
+    const auto* peer = getPeer();
+    if (mixing() && splash == nullptr && peer != nullptr && peer->isFocused())
+        mixer.grabKeyboardFocus();
 }
 
 std::function<void (int, int, const String&)> MainComponent::progressReporter (const String& verb)
@@ -281,7 +330,7 @@ void MainComponent::openFolder (const File& folder)
             safe->finish();
             if (! stopped)
                 safe->stems.scrollToTop();      // only works once the list has its size
-            if (safe->isShowing())
+            if (safe->isShowing() && ! safe->mixing())
                 safe->stems.focusList();        // so Space and the arrow keys work right away
         });
     });
@@ -290,7 +339,11 @@ void MainComponent::openFolder (const File& folder)
 void MainComponent::showSession (Session&& s)
 {
     stems.setSession (nullptr);
-    stems.forgetMutes();
+    mixer.setSession (nullptr);
+    stems.forgetSolos();
+    problems.clear();
+    mixer.setHighlighted ({});
+    mixer.forgetPeak();
     session = std::make_unique<Session> (std::move (s));
     suggested = std::make_unique<Session> (*session);
     undoSteps.clear();
@@ -298,9 +351,10 @@ void MainComponent::showSession (Session&& s)
     const bool restored = editsFile().existsAsFile() && applyEdits (*session, editsFile().loadFileAsString())
                             && editsToJson (*session) != editsToJson (*suggested);
     hasEdits = restored;
-    allButton.setToggleState (true, juce::dontSendNotification);
+    checkButton.setToggleState (false, juce::dontSendNotification);
     stems.setOnlyToCheck (false);
     stems.setSession (session.get(), { 0 });
+    mixer.setSession (session.get(), { 0 });
     openButton.setButtonText ("Open another folder");
     destination = suggestExportFolder (*session);
     updateCounts();
@@ -325,7 +379,6 @@ void MainComponent::updateCounts()
     }
     title.setText (session->folder.getFileName(), juce::dontSendNotification);
     title.setTooltip (session->folder.getFullPathName());
-    allButton.setButtonText ("All " + String ((int) session->files.size()));
     checkButton.setButtonText ("To check " + String (toCheck));
     exportButton.setButtonText ("Export " + String (usable) + (usable == 1 ? " stem" : " stems"));
     monoToggle.setButtonText ("Fake stereo to mono" + (fakeStereo > 0 ? " (" + String (fakeStereo) + ")" : String()));
@@ -365,7 +418,7 @@ void MainComponent::moveStems (const std::vector<int>& files, const String& grou
 juce::StringArray MainComponent::selectedPaths() const
 {
     juce::StringArray paths;
-    for (auto f : stems.getSelectedFiles())
+    for (auto f : selectedFiles())
         paths.add (session->files[(size_t) f].relativePath);
     return paths;
 }
@@ -393,6 +446,7 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
         return;
     const auto paths = selectedPaths();
     stems.setSession (nullptr);
+    mixer.setSession (nullptr);
     to.push_back (std::move (*session));
     *session = std::move (from.back());
     from.pop_back();
@@ -402,16 +456,28 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
 void MainComponent::resetEdits()
 {
     stems.finishRenaming (false);
-    if (busy || ! hasSession() || ! hasEdits)
+    if (busy || ! hasSession() || ! resetButton.isEnabled())
         return;
     const auto paths = selectedPaths();
     auto previous = *session;
-    *session = *suggested;
+    if (mixing())
+        clearMix (*session);
+    else
+    {
+        *session = *suggested;
+        session->buses = previous.buses;
+        session->mainFader = previous.mainFader;
+        for (auto& s : session->files)
+            for (auto& p : previous.files)
+                if (p.relativePath == s.relativePath)
+                    s.mix = p.mix;
+    }
     edited (std::move (previous), indicesOf (paths));
-    setStatus ("Back to the suggested names, groups and order. Undo brings your changes back.", look::Tone::text);
+    setStatus (mixing() ? "Everything in the mixer is back at zero. Undo brings your mix back."
+                        : "Back to the suggested names, groups and order. Undo brings your changes back.", look::Tone::text);
 }
 
-void MainComponent::sessionChanged (const std::vector<int>& selection)
+void MainComponent::saveEdits()
 {
     const auto edits = editsToJson (*session);
     hasEdits = edits != editsToJson (*suggested);
@@ -423,8 +489,14 @@ void MainComponent::sessionChanged (const std::vector<int>& selection)
         setStatus ("Ready to export.\nYour original files are never changed.", look::Tone::soft);
     else
         setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::Tone::warning);
+}
 
+void MainComponent::sessionChanged (const std::vector<int>& selection)
+{
+    saveEdits();
+    player.forgetTrim();
     stems.setSession (session.get(), selection);
+    mixer.setSession (session.get(), selection);
     updateCounts();
     updateDetails();
     updateControls();
@@ -443,6 +515,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         swapSession (undoSteps, redoSteps);
     else if (key == juce::KeyPress ('y', command, 0) || key == juce::KeyPress ('z', command | juce::ModifierKeys::shiftModifier, 0))
         swapSession (redoSteps, undoSteps);
+    else if (key == juce::KeyPress::F3Key && hasSession())
+        (mixing() ? stemsButton : mixerButton).setToggleState (true, juce::sendNotificationSync);
     else if (key == juce::KeyPress::spaceKey && hasSession())
         togglePlayback();
     else
@@ -473,13 +547,207 @@ void MainComponent::togglePlayback()
 
 void MainComponent::play()
 {
-    Player::Stems wanted;
-    for (auto* s : stemsToPlay())
-        wanted.push_back ({ s->file, s->audio.seconds(), ! wholeSong() || stems.isHeard (*s) });
+    const auto wanted = playerStems();
     if (wanted.empty())
         return player.pause();
+    updateMix();
     if (const auto error = player.play (wanted, wholeSong()); error.isNotEmpty())
         setStatus ("Can't play this. " + error + ".", look::Tone::warning);
+}
+
+/** In the order of the list, which is also the order of the mixer's strips. */
+Player::Stems MainComponent::playerStems() const
+{
+    const bool original = originalButton.getToggleState();
+    Player::Stems wanted;
+    for (auto* s : stemsToPlay())
+    {
+        const auto gains = original ? SideGains() : gainsOf (*s);
+        const bool heard = ! wholeSong() || (stems.isAnySoloed() ? stems.isSoloed (*s) : original || ! s->mix.mute);
+        wanted.push_back ({ s->file, s->audio.seconds(), heard, gains.left, gains.right, busOf (*session, *s) });
+    }
+    return wanted;
+}
+
+/** Playback follows what the mixer says. */
+void MainComponent::updateMix()
+{
+    if (! hasSession())
+        return;
+    const bool original = originalButton.getToggleState();
+    std::vector<float> buses ((size_t) session->groups.size() + 1, 1.0f);
+    for (auto& [group, bus] : session->buses)
+        if (! original)
+        {
+            const auto g = session->groups.indexOf (group);
+            const bool muted = bus.mute && wholeSong() && ! stems.isAnySoloed();
+            buses[(size_t) (g < 0 ? session->groups.size() : g)] = muted ? 0.0f : faderGain (bus.fader);
+        }
+    player.setBuses (buses, original ? 1.0f : faderGain (session->mainFader));
+    player.update (playerStems());
+}
+
+void MainComponent::mixEdited (Session previous)
+{
+    if (editsToJson (previous) == editsToJson (*session))
+        return;
+    undoSteps.push_back (std::move (previous));
+    redoSteps.clear();
+    auto open = std::exchange (problems, {});       // the polarity question stays while the mix is changed
+    saveEdits();
+    problems = std::move (open);
+    if (! problems.empty())
+        showPolarityProblem();
+    player.forgetTrim();
+    mixer.forgetPeak();
+    mixer.refresh();
+    stems.repaint();
+    undoButton.setEnabled (! busy);
+    resetButton.setEnabled (! busy && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
+    updateMix();
+}
+
+void MainComponent::toggleMute (const std::vector<int>& files)
+{
+    if (busy || ! hasSession())
+        return;
+    auto previous = *session;
+    const bool allOn = std::all_of (files.begin(), files.end(), [this] (int f) { return session->files[(size_t) f].mix.mute; });
+    for (auto f : files)
+        session->files[(size_t) f].mix.mute = ! allOn && session->files[(size_t) f].audio.readable;
+    mixEdited (std::move (previous));
+}
+
+/** Changes between the list and the mixer. The selection and the playback go along. */
+void MainComponent::showView()
+{
+    stems.finishRenaming (true);
+    const auto selection = mixer.isVisible() ? mixer.getSelectedFiles() : stems.getSelectedFiles();
+    if (! mixing())
+    {
+        monoButton.setToggleState (false, juce::dontSendNotification);
+        originalButton.setToggleState (false, juce::dontSendNotification);
+        player.setMono (false);
+        problems.clear();
+        mixer.setHighlighted ({});
+    }
+    stems.setSession (session.get(), selection);
+    mixer.setSession (session.get(), selection);
+    mixer.setVisible (mixing());
+    updateControls();
+    if (isShowing())
+    {
+        if (mixing())
+            mixer.grabKeyboardFocus();
+        else
+            stems.focusList();
+    }
+    if (mixing() && ! selection.empty())
+        mixer.scrollTo (selection.front());
+}
+
+//==============================================================================
+void MainComponent::chooseLevels()
+{
+    juce::PopupMenu menu;
+    const auto count = (int) mixer.getSelectedFiles().size();
+    menu.addSectionHeader (count > 1 ? "Set " + String (count) + " selected stems to about -18 dB" : String ("Set every stem to about -18 dB"));
+    menu.addItem ("Keep the balance: faders go the other way", [this] { setLevels (true); });
+    menu.addItem ("Leave the faders where they are", [this] { setLevels (false); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (levelsButton).withDeletionCheck (*this));
+}
+
+void MainComponent::setLevels (bool keepBalance)
+{
+    if (busy || ! hasSession())
+        return;
+    auto files = mixer.getSelectedFiles();
+    if (files.size() < 2)
+    {
+        files.clear();
+        for (int i = 0; i < (int) session->files.size(); ++i)
+            files.push_back (i);
+    }
+    auto previous = *session;
+    const auto r = mixprep::setLevels (*session, files, keepBalance);
+    mixEdited (std::move (previous));
+
+    String text;
+    const auto reached = r.set - r.heldBack;
+    text << reached << (reached == 1 ? " stem averages" : " stems average") << " about -18 dB now.";
+    if (r.heldBack > 0)
+        text << " " << r.heldBack << (r.heldBack == 1 ? " has" : " have") << " sharp peaks and " << (r.heldBack == 1 ? "stays" : "stay") << " lower.";
+    if (keepBalance)
+        text << (r.lowered > 0 ? " Same balance, " + String (r.lowered, 1) + " dB quieter." : String (" Same balance."));
+    setStatus (text, look::Tone::good);
+}
+
+void MainComponent::checkPolarity()
+{
+    if (busy || ! hasSession())
+        return;
+    problems.clear();
+    mixer.setHighlighted ({});
+    start ("Checking polarity...", [safe = SafePointer<MainComponent> (this), this, checked = session.get(), report = progressReporter ("Checking polarity")]
+    {
+        auto found = std::make_shared<std::vector<PolarityProblem>> (findPolarityProblems (*checked, report, [this] { return worker.threadShouldExit(); }));
+        const bool stopped = worker.threadShouldExit();
+        juce::MessageManager::callAsync ([safe, found, stopped]
+        {
+            if (safe == nullptr)
+                return;
+            safe->finish();
+            safe->problems = std::move (*found);
+            if (stopped)
+                safe->setStatus ("Stopped.", look::Tone::soft);     // also forgets what was found so far
+            else if (safe->problems.empty())
+                safe->setStatus ("No stems in the same group work against each other.", look::Tone::good);
+            else
+                safe->showPolarityProblem();
+        });
+    });
+}
+
+void MainComponent::showPolarityProblem()
+{
+    juce::StringArray marked;
+    if (! problems.empty())
+    {
+        const auto& p = problems.front();
+        const auto stem = indicesOf (p.stem), other = indicesOf (p.other);
+        if (stem.empty() || other.empty())
+        {
+            problems.erase (problems.begin());
+            return showPolarityProblem();
+        }
+        marked.add (p.stem);
+        const auto name = session->files[(size_t) stem[0]].name.cleanName, against = session->files[(size_t) other[0]].name.cleanName;
+        askingPolarity = true;
+        setStatus (name + " works against " + against + ": together they can lose up to " + String (juce::jmin (30.0, p.loss), 1) + " dB. Flip " + name + "?"
+                   + (problems.size() > 1 ? "  (" + String ((int) problems.size() - 1) + " more)" : String()), look::Tone::warning);
+        mixer.scrollTo (stem[0]);
+    }
+    mixer.setHighlighted (marked);
+    resized();
+}
+
+void MainComponent::answerPolarity (bool flip)
+{
+    if (busy || problems.empty())
+        return;
+    const auto stem = indicesOf (problems.front().stem);
+    problems.erase (problems.begin());
+    if (flip && ! stem.empty())
+    {
+        auto previous = *session;
+        auto& m = session->files[(size_t) stem[0]].mix;
+        m.flipLeft = ! m.flipLeft;
+        m.flipRight = session->files[(size_t) stem[0]].audio.channels == 2 && ! m.flipRight;
+        mixEdited (std::move (previous));
+    }
+    if (problems.empty())
+        setStatus ("That was the last one. Your ears decide: the polarity button on a strip turns it back.", look::Tone::good);
+    showPolarityProblem();
 }
 
 /** One waveform for several stems: the loudest of them everywhere. */
@@ -526,6 +794,14 @@ void MainComponent::updateListening()
 void MainComponent::updatePlayback()
 {
     playButton.setPlaying (player.isPlaying());
+    if (player.isPlaying())
+    {
+        meterFall.stopTimer();
+        if (const auto levels = player.takeLevels(); mixing() && levels.main.samples > 0)
+            mixer.setLevels (levels);
+    }
+    else if (mixing() && ! meterFall.isTimerRunning())
+        meterFall.startTimerHz (30);
     const auto now = juce::jmin (player.getPosition(), listenLength);
     wave.setPlayhead (listenLength > 0 ? now / listenLength : 0.0);
     stems.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
@@ -568,18 +844,26 @@ void MainComponent::showExportResult (const ExportResult& r)
     }
 
     lastExport = r.folder;
-    int mono = 0, muted = 0;
+    int mono = 0, muted = 0, trimmed = 0, flipped = 0;
+    bool mixLeftOut = r.songFile == File() && (! juce::exactlyEqual (session->mainFader, 0.0f) || ! session->buses.empty());
     for (auto& f : r.files)
     {
         mono += f.madeMono;
+        trimmed += ! juce::exactlyEqual (f.trim, 0.0f);
+        flipped += f.flippedLeft || f.flippedRight;
+        mixLeftOut = mixLeftOut || (r.songFile == File() && (! juce::exactlyEqual (f.stem->mix.fader, 0.0f) || ! juce::exactlyEqual (f.stem->mix.pan, 0.0f) || f.stem->mix.mute));
         muted += ! f.muted.empty();
     }
     const auto failed = r.numFailed();
     String text;
     text << "Exported " << (int) r.files.size() - failed << " of " << (int) r.files.size() << " stems";
+    if (trimmed > 0)            text << ", " << trimmed << " trimmed";
+    if (flipped > 0)            text << ", " << flipped << " with polarity flipped";
     if (mono > 0)               text << ", " << mono << " made mono";
     if (muted > 0)              text << ", " << muted << " with noise silenced";
     text << ".";
+    if (mixLeftOut && r.songFileError.isEmpty())
+        text << " Faders, pan and mutes need the song file, which is turned off.";
     if (r.replacedPrevious)     text << " The last export was replaced.";
     if (failed > 0)             text << " See \"MixPrep report.txt\" for the ones that failed.";
     if (r.songFileError.isNotEmpty())
@@ -623,6 +907,13 @@ void MainComponent::chooseDestination()
 
 void MainComponent::setStatus (const String& text, look::Tone tone)
 {
+    // The polarity question shares this line, so its buttons go away together with it.
+    if (! problems.empty() && ! std::exchange (askingPolarity, false))
+    {
+        problems.clear();
+        mixer.setHighlighted ({});
+        resized();
+    }
     statusTone = tone;
     status.setColour (juce::Label::textColourId, look::colourFor (tone));
     status.setText (text, juce::dontSendNotification);
@@ -631,7 +922,7 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
 
 void MainComponent::updateDetails()
 {
-    const auto selected = stems.getSelectedFiles();
+    const auto selected = selectedFiles();
     const auto* s = selected.size() == 1 ? &session->files[(size_t) selected[0]] : nullptr;
     int usable = 0;
     for (auto f : selected)
@@ -671,7 +962,7 @@ void MainComponent::updateDetails()
     notes.setText (text, juce::dontSendNotification);
     notes.setTooltip (s != nullptr && ! s->issues.empty() ? text : String());
     confirmButton.setButtonText (guess ? "Yes, " + s->name.group + " is right" : String());
-    confirmButton.setVisible (guess);
+    confirmButton.setVisible (guess && ! mixing());
     confirmButton.setEnabled (! busy);
     renameButton.setEnabled (! busy && usable == 1 && selected.size() == 1);
     groupButton.setEnabled (! busy && usable > 0);
@@ -682,13 +973,23 @@ void MainComponent::updateDetails()
 void MainComponent::updateControls()
 {
     const bool loaded = hasSession();
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &stems, &allButton, &checkButton, &undoButton, &resetButton, &stemName, &stemInfo, &notes,
-                                                             &renameButton, &groupButton, &target, &targetButton, &showButton, &songToggle, &monoToggle, &muteToggle })
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &stemsButton, &mixerButton, &undoButton, &resetButton })
         c->setVisible (loaded);
+    for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
+                                                             &showButton, &songToggle, &monoToggle, &muteToggle })
+        c->setVisible (loaded && ! mixing());
+    for (auto* b : { &levelsButton, &polarityButton, &monoButton, &originalButton })
+    {
+        b->setVisible (mixing());
+        b->setEnabled (! busy);
+    }
+    mixer.setVisible (mixing());
+    mixer.setEditable (! busy);
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! undoSteps.empty());
-    resetButton.setEnabled (! busy && hasEdits);
+    resetButton.setEnabled (! busy && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
+    resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups and order that MixPrep suggests for this folder");
     stems.setEditable (! busy);
 
     progressBar.setVisible (busy);
@@ -708,9 +1009,14 @@ void MainComponent::resized()
     glass.clear();
     logo = tabs = listenTabs = {};
     const bool canListen = ! stemsToPlay().empty();
-    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &playTime, &selectedButton, &songButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &playTime })
         c->setVisible (canListen);
+    for (auto* b : { &selectedButton, &songButton })
+        b->setVisible (canListen && ! mixing());
     playTime.setVisible (false);
+    flipButton.setVisible (false);
+    leaveButton.setVisible (false);
+    status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
     auto area = getLocalBounds().reduced (24, 20);
     themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
 
@@ -748,12 +1054,16 @@ void MainComponent::resized()
     undoButton.setBounds (top.removeFromRight (84).expanded (6, 0));
     top.removeFromRight (14);
     const auto titleWidth = (int) std::ceil (juce::GlyphArrangement::getStringWidth (title.getFont(), title.getText())) + 6;
-    title.setBounds (top.removeFromLeft (juce::jmin (titleWidth, top.getWidth() - 236)));
+    title.setBounds (top.removeFromLeft (juce::jmin (titleWidth, top.getWidth() - (mixing() ? 186 : 312))));
     top.removeFromLeft (16);
-    tabs = top.removeFromLeft (220).withSizeKeepingCentre (220, 46);
-    auto inTabs = tabs.reduced (0, 0);
-    allButton.setBounds (inTabs.removeFromLeft (88).withTrimmedBottom (-2));
-    checkButton.setBounds (inTabs.withTrimmedBottom (-2));
+    tabs = top.removeFromLeft (170).withSizeKeepingCentre (170, 46);
+    auto inTabs = tabs;
+    stemsButton.setBounds (inTabs.removeFromLeft (85).withTrimmedBottom (-2));
+    mixerButton.setBounds (inTabs.withTrimmedBottom (-2));
+    top.removeFromLeft (10);
+    checkButton.setBounds (top.removeFromLeft (116).expanded (6, 0));
+    if (mixing())
+        return layOutMixer (area);
 
     area.removeFromTop (16);
     auto right = area.removeFromRight (344);
@@ -828,6 +1138,53 @@ void MainComponent::resized()
     stemInfo.setBounds (right.removeFromTop (infoHeight));
     right.removeFromTop (juce::jlimit (0, 10, right.getHeight() - 24));
     notes.setBounds (right);
+}
+
+void MainComponent::layOutMixer (juce::Rectangle<int> area)
+{
+    repaint();      // buttons that go away leave their shadows otherwise
+    area.removeFromTop (8);
+    auto tools = area.removeFromTop (52);
+    const auto place = [&tools] (juce::Button& b, int width)
+    {
+        b.setBounds (tools.removeFromLeft (width).expanded (6, 0));
+        tools.removeFromLeft (10);
+    };
+    place (levelsButton, 116);
+    place (polarityButton, 144);
+    place (monoButton, 76);
+    place (originalButton, 164);
+    exportButton.setBounds (tools.removeFromRight (juce::jmin (190, tools.getWidth())).expanded (6, 0));
+    auto working = exportButton.getBounds().withLeft (juce::jmax (tools.getX(), exportButton.getRight() - 340));
+    stopButton.setBounds (working.removeFromRight (96));
+    progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
+
+    const bool tight = getHeight() < 740;
+    auto message = area.removeFromBottom (tight ? 34 : 40);
+    if (! problems.empty() && ! busy)
+    {
+        for (auto* b : { &leaveButton, &flipButton })
+        {
+            b->setVisible (true);
+            b->setBounds (message.removeFromRight (96).withSizeKeepingCentre (108, 50));
+            message.removeFromRight (8);
+        }
+    }
+    status.setBounds (message.reduced (4, 0));
+
+    auto listen = area.removeFromBottom (tight ? 48 : 60).withTrimmedBottom (tight ? 0 : 4);
+    playButton.setBounds (listen.removeFromLeft (listen.getHeight()));
+    listen.removeFromLeft (12);
+    playTime.setBounds (listen.removeFromRight (92).withSizeKeepingCentre (92, 22));
+    playTime.setVisible (playButton.isVisible());
+    wave.setBounds (listen.withTrimmedRight (12).reduced (0, 4));
+
+    area.removeFromTop (tight ? 4 : 8);
+    area.removeFromBottom (tight ? 8 : 14);
+    auto strips = area;
+    glass.push_back (strips.removeFromRight (MixerView::mainWidth));
+    glass.push_back (strips.withTrimmedRight (16));
+    mixer.setBounds (area.withTrimmedLeft (12).withTrimmedTop (10).withTrimmedBottom (8));
 }
 
 void MainComponent::paint (juce::Graphics& g)

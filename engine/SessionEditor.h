@@ -21,8 +21,8 @@ juce::String renameStem (Session&, int index, const juce::String& newName);
     Returns the first moved stem's new index, or -1 if nothing changed. */
 int moveStems (Session&, std::vector<int> indices, const juce::String& group, int before = -1);
 
-/** The names, groups and order as text, to keep for the next time this folder is opened. */
-juce::String editsToJson (const Session&);
+/** The names, groups, order and mix as text, to keep for the next time this folder is opened. */
+juce::String editsToJson (const Session&, bool withMix = true);
 
 /** Puts saved names, groups and order back. Files that are new since then keep their
     proposed name and group. Returns false, changing nothing, if the text can't be used. */

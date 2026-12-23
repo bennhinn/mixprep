@@ -1,8 +1,10 @@
 #include "Exporter.h"
+#include "Mix.h"
 #include "Report.h"
 #include "SongFile.h"
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace mixprep
 {
@@ -44,6 +46,27 @@ namespace
         const auto step = (double) (1ll << (32 - bitDepth));
         return (int) ((int64) std::llround (raw / step * gain) * (int64) step);
     }
+
+    /** Trim and polarity for one channel. Trimmed audio is written as float, so it can't clip or lose detail. */
+    struct Level
+    {
+        Level (const ExportedFile& job, int channel, bool sourceIsFloat)
+            : trimmed (! juce::exactlyEqual (job.trim, 0.0f)), isFloat (sourceIsFloat),
+              flipped (channel == 1 ? job.flippedRight : job.flippedLeft), gain (faderGain (job.trim) * (flipped ? -1.0f : 1.0f)) {}
+
+        int apply (int raw) const
+        {
+            if (trimmed)
+                return asBits ((isFloat ? asFloat (raw) : (float) ((double) raw / 2147483648.0)) * gain + 0.0f);
+            if (! flipped)
+                return raw;
+            if (isFloat)
+                return asBits (-asFloat (raw) + 0.0f);
+            return raw == std::numeric_limits<int>::min() ? std::numeric_limits<int>::max() : -raw;     // full scale has no exact opposite
+        }
+        bool trimmed, isFloat, flipped;
+        float gain;
+    };
 
     /** Gain at a position inside a gap: a short fade at each edge, silence between.
         A gap that touches the start or end of the file needs no fade there. */
@@ -103,7 +126,7 @@ namespace
         const auto bits = (int) reader.bitsPerSample;
         const auto length = reader.lengthInSamples;
         const auto fade = (int64) (reader.sampleRate * fadeSeconds);
-        const bool isFloat = reader.usesFloatingPointData;
+        const bool isFloat = reader.usesFloatingPointData, trimmed = ! juce::exactlyEqual (job.trim, 0.0f);
 
         std::unordered_map<String, String> metadata;
         for (auto& key : reader.metadataValues.getAllKeys())
@@ -112,9 +135,9 @@ namespace
         auto options = juce::AudioFormatWriterOptions()
                            .withSampleRate (reader.sampleRate)
                            .withNumChannels (outChannels)
-                           .withBitsPerSample (bits)
+                           .withBitsPerSample (trimmed ? 32 : bits)
                            .withMetadataValues (metadata)
-                           .withSampleFormat (isFloat ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                           .withSampleFormat (isFloat || trimmed ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
                                                       : juce::AudioFormatWriterOptions::SampleFormat::integral);
         if (outChannels > 2)
             options = options.withChannelLayout (reader.getChannelLayout());
@@ -147,6 +170,14 @@ namespace
                 }
             });
 
+            if (job.changesLevel())
+                for (int c = 0; c < outChannels; ++c)
+                {
+                    const Level level (job, c, isFloat);
+                    auto& data = block.data[(size_t) c];
+                    std::transform (data.begin(), data.begin() + n, data.begin(), [&] (int raw) { return level.apply (raw); });
+                }
+
             std::vector<const int*> out (block.pointers.begin(), block.pointers.begin() + outChannels);
             out.push_back (nullptr);
             if (! writer->write (out.data(), n) || fileStatus->getStatus().failed())
@@ -155,16 +186,17 @@ namespace
         return {};
     }
 
-    /** Reads the new file back: same length and rate, every sample outside the gaps unchanged. */
+    /** Reads the new file back: same length and rate, every sample outside the gaps as it should be. */
     String checkProcessed (juce::AudioFormatReader& source, const File& written, const ExportedFile& job)
     {
         juce::WavAudioFormat wav;
         Reader result (wav.createReaderFor (written.createInputStream().release(), true));
         const auto outChannels = job.madeMono ? 1 : (int) source.numChannels;
+        const bool trimmed = ! juce::exactlyEqual (job.trim, 0.0f);
 
         if (result == nullptr || result->lengthInSamples != source.lengthInSamples
-            || (int) result->numChannels != outChannels || result->bitsPerSample != source.bitsPerSample
-            || result->usesFloatingPointData != source.usesFloatingPointData
+            || (int) result->numChannels != outChannels || result->bitsPerSample != (trimmed ? 32u : source.bitsPerSample)
+            || result->usesFloatingPointData != (trimmed || source.usesFloatingPointData)
             || ! juce::approximatelyEqual (result->sampleRate, source.sampleRate))
             return "The new file didn't match the original's length or format";
 
@@ -183,8 +215,15 @@ namespace
                         std::fill (channel.begin() + first, channel.begin() + last, 0);
             });
             for (size_t c = 0; c < (size_t) outChannels; ++c)
-                if (! std::equal (after.data[c].begin(), after.data[c].begin() + n, before.data[c].begin()))
+            {
+                const Level level (job, (int) c, source.usesFloatingPointData);
+                auto& expected = before.data[c];
+                if (job.changesLevel())
+                    std::transform (expected.begin(), expected.begin() + n, expected.begin(), [&] (int raw) { return level.apply (raw); });
+                const auto same = [&] (int a, int b) { return a == b || (trimmed && juce::exactlyEqual (asFloat (a), asFloat (b))); };   // -0 is 0
+                if (! std::equal (after.data[c].begin(), after.data[c].begin() + n, expected.begin(), same))
                     return "The audio changed where it shouldn't have";
+            }
         }
         return {};
     }
@@ -312,10 +351,15 @@ namespace
         job.stem = &stem;
         job.fileName = subfolder + stem.proposedFileName;
 
-        const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical;
+        const bool silent = stem.audio.isSilent();
+        const bool flipLeft = stem.mix.flipLeft && ! silent, flipRight = stem.audio.channels == 2 && stem.mix.flipRight && ! silent;
+        const auto trim = silent ? 0.0f : stem.mix.trim;
+        const bool wantsLevel = flipLeft || flipRight || ! juce::exactlyEqual (trim, 0.0f);
+        // With one side upside down, the two aren't the same any more.
+        const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical && flipLeft == flipRight;
         const bool wantsMute = options.muteGaps && ! stem.audio.isSilent();
 
-        if (wantsMono || wantsMute)
+        if (wantsMono || wantsMute || wantsLevel)
         {
             const Reader reader (formats.createReaderFor (stem.file));
             if (reader == nullptr || reader->lengthInSamples != stem.audio.lengthInSamples)
@@ -335,6 +379,9 @@ namespace
                 job.muted = *gaps;
             }
             job.madeMono = wantsMono;
+            job.trim = trim;
+            job.flippedLeft = flipLeft;
+            job.flippedRight = flipRight;
 
             if (! job.isExactCopy())
             {
@@ -352,6 +399,8 @@ namespace
                 job.note = String ((int) reader->bitsPerSample) + "-bit files can't be processed, so this is an exact copy";
                 job.madeMono = false;
                 job.muted.clear();
+                job.trim = 0;
+                job.flippedLeft = job.flippedRight = false;
             }
         }
 
@@ -393,7 +442,9 @@ ExportResult exportSession (const Session& session, const File& destination, con
         {
             ++total;
             // A FLAC or MP3 can grow when it is saved as WAV.
-            bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * s.audio.channels * s.audio.bitDepth / 8);
+            // Trimmed files are 32-bit.
+            const auto bits = juce::exactlyEqual (s.mix.trim, 0.0f) ? s.audio.bitDepth : 32;
+            bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * s.audio.channels * bits / 8);
         }
     if (total == 0)
     {

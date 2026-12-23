@@ -1,5 +1,7 @@
 #include "SessionEditor.h"
+#include "Mix.h"
 #include <algorithm>
+#include <cmath>
 
 namespace mixprep
 {
@@ -42,6 +44,39 @@ namespace
         s.name.group = group;
         s.name.confidence = group.isEmpty() ? Confidence::unsorted : Confidence::sure;
     }
+}
+
+// Only what isn't at its usual place is written.
+static juce::var mixToVar (const MixSettings& m)
+{
+    auto* o = new juce::DynamicObject();
+    const MixSettings usual;
+    if (! juce::exactlyEqual (m.trim, usual.trim))      o->setProperty ("trim", m.trim);
+    if (! juce::exactlyEqual (m.fader, usual.fader))    o->setProperty ("fader", m.fader);
+    if (! juce::exactlyEqual (m.pan, usual.pan))        o->setProperty ("pan", m.pan);
+    if (m.flipLeft)     o->setProperty ("flipLeft", true);
+    if (m.flipRight)    o->setProperty ("flipRight", true);
+    if (m.mute)         o->setProperty ("mute", true);
+    return juce::var (o);
+}
+
+/** Anything that isn't a sensible number is left out. */
+static float numberFrom (const juce::var& v, float lowest, float highest)
+{
+    const auto x = (double) v;
+    return std::isfinite (x) ? (float) juce::jlimit ((double) lowest, (double) highest, x) : 0.0f;
+}
+
+static MixSettings mixFromVar (const juce::var& v)
+{
+    MixSettings m;
+    m.trim = numberFrom (v["trim"], -mostTrim, mostTrim);
+    m.fader = numberFrom (v["fader"], faderOff, faderTop);
+    m.pan = numberFrom (v["pan"], -1.0f, 1.0f);
+    m.flipLeft = v["flipLeft"];
+    m.flipRight = v["flipRight"];
+    m.mute = v["mute"];
+    return m;
 }
 
 void renumber (Session& session)
@@ -141,7 +176,7 @@ int moveStems (Session& session, std::vector<int> indices, const String& group, 
     return (int) place;
 }
 
-String editsToJson (const Session& session)
+String editsToJson (const Session& session, bool withMix)
 {
     juce::Array<juce::var> stems;
     for (auto& s : session.files)
@@ -152,11 +187,30 @@ String editsToJson (const Session& session)
             o->setProperty ("name", s.name.cleanName);
             o->setProperty ("group", s.name.group);
             o->setProperty ("sure", s.name.confidence == Confidence::sure);
+            if (withMix && ! (s.mix == MixSettings()))
+                o->setProperty ("mix", mixToVar (s.mix));
             stems.add (juce::var (o));
         }
     auto* root = new juce::DynamicObject();
     root->setProperty ("folder", session.folder.getFullPathName());
     root->setProperty ("stems", stems);
+    if (withMix)
+    {
+        auto* buses = new juce::DynamicObject();
+        const juce::var held (buses);
+        for (auto& [group, bus] : session.buses)
+            if (! (bus == BusSettings()))
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("fader", bus.fader);
+                o->setProperty ("mute", bus.mute);
+                buses->setProperty (group.isEmpty() ? juce::Identifier ("(unsorted)") : juce::Identifier (group), juce::var (o));
+            }
+        if (buses->getProperties().size() > 0)
+            root->setProperty ("buses", held);
+        if (! juce::exactlyEqual (session.mainFader, 0.0f))
+            root->setProperty ("mainFader", session.mainFader);
+    }
     return juce::JSON::toString (juce::var (root));
 }
 
@@ -182,6 +236,7 @@ bool applyEdits (Session& session, const String& json)
             it->name.confidence = Confidence::sure;
         if (const auto name = legalName (entry["name"].toString()); name.isNotEmpty())
             it->name.cleanName = name;
+        it->mix = mixFromVar (entry["mix"]);
         known.push_back (*it);
         files.erase (it);
     }
@@ -189,6 +244,16 @@ bool applyEdits (Session& session, const String& json)
         return false;
     for (auto& s : files)
         (s.audio.readable ? fresh : unusable).push_back (s);
+
+    session.buses.clear();
+    if (auto* buses = root["buses"].getDynamicObject())
+        for (auto& b : buses->getProperties())
+        {
+            const auto group = b.name.toString() == "(unsorted)" ? String() : b.name.toString();
+            if (group.isEmpty() || session.groups.contains (group))
+                session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"] };
+        }
+    session.mainFader = numberFrom (root["mainFader"], faderOff, faderTop);
 
     session.files = std::move (known);
     for (auto& s : fresh)

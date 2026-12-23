@@ -124,35 +124,26 @@ void StemList::setWholeSong (bool shouldBe)
     list.repaint();
 }
 
-bool StemList::isHeard (const StemFile& s) const
-{
-    return soloed.empty() ? muted.count (s.relativePath) == 0 : soloed.count (s.relativePath) > 0;
-}
+bool StemList::isHeard (const StemFile& s) const  { return soloed.empty() ? ! s.mix.mute : isSoloed (s); }
 
-void StemList::forgetMutes()
-{
-    muted.clear();
-    soloed.clear();
-}
+void StemList::forgetSolos()  { soloed.clear(); }
 
-void StemList::toggle (std::set<String>& wanted, std::set<String>& other, const std::vector<int>& files)
+/** Solo for all these stems, or for none of them when they all have it. */
+void StemList::toggleSolo (const std::vector<int>& files)
 {
     std::vector<String> paths;
     for (auto f : files)
         if (session->files[(size_t) f].audio.readable)
             paths.push_back (session->files[(size_t) f].relativePath);
-    const bool allOn = std::all_of (paths.begin(), paths.end(), [&] (auto& p) { return wanted.count (p) > 0; });
+    const bool allOn = std::all_of (paths.begin(), paths.end(), [&] (auto& p) { return soloed.count (p) > 0; });
     for (auto& p : paths)
-    {
-        other.erase (p);
         if (allOn)
-            wanted.erase (p);
+            soloed.erase (p);
         else
-            wanted.insert (p);
-    }
+            soloed.insert (p);
     list.repaint();
-    if (onHeardChange && ! paths.empty())
-        onHeardChange();
+    if (onSoloChange)
+        onSoloChange();
 }
 
 const StemFile* StemList::stemAt (int row) const
@@ -236,6 +227,12 @@ void StemList::showGroupMenu()
     menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition().withDeletionCheck (*this));
 }
 
+void StemList::mute (const std::vector<int>& files)
+{
+    if (editable && onMute && ! files.empty())
+        onMute (files);
+}
+
 void StemList::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
     if (stemAt (row) == nullptr)
@@ -244,9 +241,9 @@ void StemList::listBoxItemClicked (int row, const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
         showGroupMenu();
     else if (wholeSong && c.mute.expanded (2, 6).contains (e.getPosition()))
-        toggle (muted, soloed, { rows[(size_t) row].file });
+        mute ({ rows[(size_t) row].file });
     else if (wholeSong && c.solo.expanded (2, 6).contains (e.getPosition()))
-        toggle (soloed, muted, { rows[(size_t) row].file });
+        toggleSolo ({ rows[(size_t) row].file });
 }
 
 void StemList::listBoxItemDoubleClicked (int, const juce::MouseEvent& e)
@@ -264,9 +261,9 @@ bool StemList::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::F2Key)
         startRenaming();
     else if (wholeSong && letter == 'm')
-        toggle (muted, soloed, getSelectedFiles());
+        mute (getSelectedFiles());
     else if (wholeSong && letter == 's')
-        toggle (soloed, muted, getSelectedFiles());
+        toggleSolo (getSelectedFiles());
     else
         return false;
     return true;
@@ -469,7 +466,7 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
         for (const bool solo : { false, true })
         {
             const auto area = solo ? c.solo : c.mute;
-            const bool on = (solo ? soloed : muted).count (s->relativePath) > 0;
+            const bool on = solo ? isSoloed (*s) : s->mix.mute;
             look::clay (g, area, 10.0f, on ? (solo ? look::sun : look::coral) : look::theme().key, false, 0.3f);
             g.setFont (look::font (14.0f, true));
             g.setColour (on ? look::ink : look::theme().text.withAlpha (0.8f));
@@ -511,8 +508,8 @@ String StemList::getTooltipForRow (int index)
 {
     const auto mouse = list.getMouseXYRelative().x;
     if (const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight }); wholeSong && mouse >= c.mute.getX() - 2 && mouse < c.solo.getRight() + 2)
-        return mouse < c.solo.getX() - 2 ? "Mute (M). Only for listening: the export stays the same."
-                                         : "Solo (S). Only for listening: the export stays the same.";
+        return mouse < c.solo.getX() - 2 ? "Mute (M). Also muted in the song file."
+                                         : "Solo (S). Only for listening.";
 
     juce::StringArray lines;
     if (auto* s = stemAt (index))

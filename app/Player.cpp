@@ -64,6 +64,19 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
     return {};
 }
 
+void Player::update (const Stems& stems)
+{
+    if (playing)
+        mixer.setStems (stems);
+}
+
+void Player::forgetTrim()
+{
+    mixer.setTrim (1.0f);
+    songTrim = 1.0f;
+    reportTrim();
+}
+
 void Player::pause()
 {
     if (! playing)

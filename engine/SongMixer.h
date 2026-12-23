@@ -19,6 +19,22 @@ public:
         juce::File file;
         double seconds = 0;
         bool audible = true;
+        float left = 1, right = 1;      // gains; negative turns the polarity around
+        int bus = 0;
+    };
+
+    /** What went through since the last time this was asked. */
+    struct Level
+    {
+        float peak = 0;                 // 1 = full scale
+        double energy = 0;              // of the louder side
+        int samples = 0;
+        double average() const          { return samples > 0 ? energy / samples : 0.0; }     // squared
+    };
+    struct Levels
+    {
+        std::vector<Level> stems, buses;    // stems in the order they were given
+        Level main;                         // before the playback is turned down
     };
 
     SongMixer();
@@ -26,6 +42,11 @@ public:
 
     /** Files that were there already keep playing without a break. */
     void setStems (const std::vector<Stem>&);
+    /** Every bus has a gain, and so has everything together. */
+    void setBuses (const std::vector<float>& gains, float main);
+    /** Both sides together in the middle, only for listening. */
+    void setMono (bool m)               { mono = m; }
+    Levels takeLevels();
 
     void start();
     void stop();                        // fades out quickly
@@ -61,13 +82,23 @@ private:
     Tracks tracks;
     juce::int64 position = 0, seekTo = -1;
     double rate = 0, length = 0;
+    struct Bus
+    {
+        float target = 1, gain = 1;
+        juce::AudioBuffer<float> sum;
+        Level level;
+    };
+    std::vector<Bus> buses { Bus() };
+    float mainTarget = 1, mainGain = 1;
+    Level mainLevel;
+    int numStems = 0;
     float fade = 0, volume = 1;                 // where the last block ended
     bool together = true;                       // wait until every file is ready
 
-    std::atomic<bool> running { false }, finished { false };
+    std::atomic<bool> running { false }, finished { false }, mono { false };
     std::atomic<float> trim { 1.0f };
     std::atomic<int> activity { 0 };
-    juce::AudioBuffer<float> chunk, scratch;
+    juce::AudioBuffer<float> chunk, scratch, single;
 };
 
 } // namespace mixprep

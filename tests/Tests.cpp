@@ -1,3 +1,4 @@
+#include "Mix.h"
 #include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
@@ -444,6 +445,78 @@ struct ScanTests : juce::UnitTest
             expectWithinAbsoluteError (loud.getPosition(), before, 0.0001);
         }
         fresh();
+
+        beginTest ("Playback follows the mix, and measures it");
+        fresh();
+        {
+            const int rate = 48000;
+            write ("A.wav", 1, 200000, [] (int, int) { return 0.25f; }, rate, 32);
+            write ("B.wav", 2, 200000, [] (int c, int) { return c ? 0.1f : 0.3f; }, rate, 32);
+            StemFile a, b;
+            a.audio.channels = 1;
+            b.audio.channels = 2;
+            a.mix.pan = -1.0f;
+            b.mix.trim = -6.0f;
+            b.mix.fader = -6.0f;
+            b.mix.flipRight = true;
+            const auto ga = gainsOf (a), gb = gainsOf (b);
+            expectWithinAbsoluteError (ga.left, std::sqrt (2.0f), 1.0e-5f);
+            expectWithinAbsoluteError (ga.right, 0.0f, 1.0e-5f);
+            expect (gb.right < 0 && std::abs (gb.left + gb.right) < 1.0e-6f);
+            StemFile middle;
+            middle.audio.channels = 1;
+            middle.mix.flipLeft = true;
+            expect (juce::exactlyEqual (gainsOf (middle).left, -1.0f) && juce::exactlyEqual (gainsOf (middle).right, -1.0f));
+
+            SongMixer mixer;
+            juce::AudioBuffer<float> block (2, 512);
+            const auto render = [&] (int blocks)
+            {
+                for (int tries = 0; blocks > 0 && tries < 20000; ++tries)
+                {
+                    const auto at = mixer.getPosition();
+                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    if (mixer.getPosition() > at)
+                        --blocks;
+                    else
+                        juce::Thread::sleep (1);
+                }
+            };
+            mixer.prepareToPlay (512, rate);
+            std::vector<SongMixer::Stem> stems { { dir.getChildFile ("A.wav"), 200000.0 / rate, true, ga.left, ga.right, 0 },
+                                                 { dir.getChildFile ("B.wav"), 200000.0 / rate, true, gb.left, gb.right, 2 } };
+            mixer.setBuses ({ 0.5f, 1.0f, 2.0f }, 0.8f);
+            mixer.setStems (stems);
+            mixer.start();
+            render (4);
+            mixer.takeLevels();
+            render (4);
+            const auto left = 0.8f * (0.5f * 0.25f * ga.left + 2.0f * 0.3f * gb.left), right = 0.8f * 2.0f * 0.1f * gb.right;
+            expectWithinAbsoluteError (block.getSample (0, 100), left, 1.0e-5f);
+            expectWithinAbsoluteError (block.getSample (1, 100), right, 1.0e-5f);
+            const auto levels = mixer.takeLevels();
+            expect (levels.stems.size() == 2 && levels.buses.size() == 3);
+            expectWithinAbsoluteError (levels.stems[0].peak, 0.25f * ga.left, 1.0e-5f);
+            expectWithinAbsoluteError (std::sqrt (levels.stems[1].average()), 0.3 * gb.left, 1.0e-5);
+            expectWithinAbsoluteError (levels.buses[2].peak, 2.0f * 0.3f * gb.left, 1.0e-5f);
+            expectWithinAbsoluteError (levels.main.peak, left, 1.0e-5f);
+            expect (levels.buses[1].peak <= 0 && mixer.takeLevels().main.samples == 0);
+
+            // A change glides instead of jumping, also through zero when the polarity flips.
+            stems[0].left = -ga.left;
+            mixer.setStems (stems);
+            const auto before = block.getSample (0, 511);
+            render (1);
+            auto last = before, most = 0.0f;
+            for (int i = 0; i < 512; ++i)
+                most = juce::jmax (most, std::abs (block.getSample (0, i) - std::exchange (last, block.getSample (0, i))));
+            expect (most < 0.002f);
+            render (1);
+            expectWithinAbsoluteError (block.getSample (0, 100), 0.8f * (0.5f * -0.25f * ga.left + 2.0f * 0.3f * gb.left), 1.0e-5f);
+            mixer.setMono (true);
+            render (1);
+            expect (juce::exactlyEqual (block.getSample (0, 9), block.getSample (1, 9)));
+        }
 
         beginTest ("The waveform overview covers every sample");
         fresh();
@@ -909,6 +982,143 @@ struct ScanTests : juce::UnitTest
             expect (out.getChildFile ("MixPrep report.txt").loadFileAsString().contains ("NOT EXPORTED"));
         }
         out.deleteRecursively();
+
+        beginTest ("The mix goes into the export: trim and polarity in the audio, the rest in the song");
+        for (int bits : { 16, 24, 32 })
+        {
+            freshBoth();
+            write ("Kick.wav", 1, n, sine (50, 0.9), 44100, bits);
+            write ("Snare.wav", 2, n, noise(), 44100, bits);
+            write ("Bass.wav", 2, n, noise(), 44100, bits);
+            write ("Gtr.wav", 2, n, sine (200, 0.4), 44100, bits);
+            write ("Vox.wav", 1, n, sine (90, 0.4), 44100, bits);
+            auto s = scan();
+            const auto find = [&] (const String& path) -> StemFile& { return *std::find_if (s.files.begin(), s.files.end(), [&] (auto& f) { return f.relativePath == path; }); };
+            find ("Kick.wav").mix.trim = 6.0f;          // would clip in an integer file
+            find ("Snare.wav").mix.flipRight = true;
+            find ("Gtr.wav").mix.flipLeft = true;       // no longer the same on both sides
+            auto& vox = find ("Vox.wav").mix;
+            vox.pan = -0.5f;
+            vox.fader = -6.0f;
+            vox.mute = true;
+            s.buses["Drums"] = { -3.0f, false };
+            s.buses["Vocals"] = { faderOff, true };
+            s.mainFader = 8.0f;
+            ExportOptions options;
+            options.songFile = options.fakeStereoToMono = true;
+            const auto r = exportSession (s, out, options);
+            expect (r.succeeded(), r.error);
+            for (auto& f : r.files)
+            {
+                const auto path = f.stem->relativePath;
+                const auto written = out.getChildFile (f.fileName);
+                const auto before = raw (f.stem->file), after = raw (written);
+                expect (f.isExactCopy() == (path == "Bass.wav" || path == "Vox.wav"), path);
+                expect (! f.madeMono && after.size() == before.size() && after[0].size() == before[0].size(), path);
+                int wrong = 0;
+                for (size_t c = 0; c < before.size(); ++c)
+                    for (size_t i = 0; i < before[c].size(); ++i)
+                    {
+                        const auto value = [] (int x, bool isFloat) { float y; std::memcpy (&y, &x, 4); return isFloat ? (double) y : x / 2147483648.0; };
+                        const auto was = value (before[c][i], bits == 32), is = value (after[c][i], bits == 32 || path == "Kick.wav");
+                        const bool flipped = (path == "Snare.wav" && c == 1) || (path == "Gtr.wav" && c == 0);
+                        const auto wanted = path == "Kick.wav" ? was * std::pow (10.0, 0.3) : flipped ? -was : was;
+                        wrong += std::abs (is - wanted) > (path == "Kick.wav" ? 1.0e-6 : 1.0e-9);
+                    }
+                expectEquals (wrong, 0, path + " " + String (bits));
+            }
+            const auto report = out.getChildFile ("MixPrep report.txt").loadFileAsString();
+            expect (report.contains ("trimmed by 6.0 dB") && report.contains ("polarity flipped on the right side"));
+
+            juce::ZipFile zip (r.songFile);
+            std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("project.xml")));
+            const auto xml = juce::parseXML (in->readEntireStreamAsString());
+            std::map<String, String> channels;
+            const std::function<void (const juce::XmlElement&, const String&)> collect = [&] (const juce::XmlElement& e, const String& parent)
+            {
+                for (auto* c : e.getChildIterator())
+                    if (c->hasTagName ("Channel"))
+                    {
+                        const auto get = [&] (const char* tag) { return c->getChildByName (tag)->getDoubleAttribute ("value"); };
+                        channels[c->getStringAttribute ("name", parent)] = String (get ("Volume"), 3) + " " + String (get ("Pan"), 2) + " " + c->getChildByName ("Mute")->getStringAttribute ("value");
+                    }
+                    else
+                        collect (*c, c->getStringAttribute ("name"));
+            };
+            collect (*xml->getChildByName ("Structure"), {});
+            expectEquals (channels["Kick"], String ("1.000 0.50 false"));      // the trim is in the file already
+            expectEquals (channels["Vocal"], String ("0.501 0.25 true"));
+            expectEquals (channels["Drum Bus"], String ("0.708 0.50 false"));
+            expectEquals (channels["Vocal Bus"], String ("0.000 0.50 true"));
+            expectEquals (channels["Master"], String ("2.512 0.50 false"));
+
+            // Saved and put back
+            auto again = scan();
+            const auto neutral = editsToJson (again);
+            expect (isNeutral (again) && ! isNeutral (s) && editsToJson (s) != neutral && editsToJson (s, false) == neutral);
+            expect (applyEdits (again, editsToJson (s)));
+            expectEquals (editsToJson (again), editsToJson (s));
+            expect (applyEdits (again, neutral) && isNeutral (again));
+            expect (applyEdits (again, editsToJson (s).replace ("6.0", "1e999").replace ("8.0", "\"x\"")));
+            for (auto& f : again.files)
+                expect (std::abs (f.mix.trim) <= mostTrim && f.mix.fader <= faderTop && std::isfinite (f.mix.fader));
+            clearMix (s);
+            expect (isNeutral (s));
+        }
+
+        beginTest ("Setting levels");
+        freshBoth();
+        write ("Kick.wav", 1, n, sine (50, 0.9));
+        write ("Bass.wav", 2, n * 3, [&] (int, int i) { return i < n ? 0.02f * std::sin ((float) i * 0.05f) : 0.0f; });
+        write ("Gtr.wav", 1, n, [] (int, int i) { return i % 4410 < 30 ? 0.8f * std::sin ((float) i * 0.8f) : 0.0f; });
+        write ("Vox.wav", 1, n, [] (int, int) { return 0.0f; });
+        {
+            auto s = scan();
+            // A sine is 3 dB below its peak, and pauses don't count.
+            expectWithinAbsoluteError (s.files[0].audio.average, 20.0f * std::log10 (0.9f) - 3.01f, 0.1f);
+            expectWithinAbsoluteError (s.files[1].audio.average, 20.0f * std::log10 (0.02f) - 3.01f, 0.6f);
+            const auto r = setLevels (s, { 0, 1, 2, 3, 99 }, true);
+            expect (r.set == 3 && r.heldBack == 1);
+            expectWithinAbsoluteError (s.files[0].audio.average + s.files[0].mix.trim, targetAverage, 0.11f);
+            expectWithinAbsoluteError (s.files[1].mix.trim, targetAverage - s.files[1].audio.average, 0.11f);
+            expect (juce::Decibels::gainToDecibels (s.files[2].audio.peak) + s.files[2].mix.trim <= highestPeak + 0.01f);
+            expect (juce::exactlyEqual (s.files[3].mix.trim, 0.0f));
+            for (int i : { 0, 1, 2 })
+                expectWithinAbsoluteError (s.files[(size_t) i].mix.trim + s.files[(size_t) i].mix.fader, -r.lowered, 0.06f);
+            expect (r.lowered > 10.0f && s.files[0].mix.fader <= 0.0f);
+            const auto first = s.files[0].mix;
+            setLevels (s, { 0 }, true);
+            expect (first == s.files[0].mix);           // doing it twice changes nothing
+        }
+
+        beginTest ("Finding stems that work against each other");
+        freshBoth();
+        {
+            const auto hit = [] (int i) { const auto t = (float) (i % 11025); return std::exp (-t / 2000.0f) * std::sin (t * 0.012f); };
+            const auto other = [] (int i) { const auto t = (float) ((i + 3000) % 14000); return std::exp (-t / 2500.0f) * std::sin (t * 0.031f); };
+            write ("Kick In.wav", 1, 88200, [&] (int, int i) { return 0.6f * hit (i); }, 44100);
+            write ("Kick Out.wav", 1, 96000, [&] (int, int i) { return -0.3f * hit ((int) (i * 44100.0 / 48000.0)); }, 48000);
+            write ("Snare Top.wav", 1, 88200, [&] (int, int i) { return 0.6f * other (i); }, 44100);
+            write ("Snare Bottom.wav", 2, 88200, [&] (int, int i) { return -0.4f * other (i); }, 44100);
+            write ("Overhead.wav", 2, 88200, [&] (int, int i) { return 0.2f * hit (i) + 0.2f * other (i); }, 44100);
+            write ("Bass.wav", 1, 88200, [&] (int, int i) { return -0.6f * hit (i); }, 44100);      // another group
+            auto s = scan();
+            const auto found = findPolarityProblems (s);
+            expectEquals ((int) found.size(), 2);
+            juce::StringArray names;
+            for (auto& p : found)
+            {
+                names.add (p.stem);
+                expect (p.loss > 3.0 && std::isfinite (p.loss));
+            }
+            names.sort (false);
+            expectEquals (names.joinIntoString (", "), String ("Kick Out.wav, Snare Bottom.wav"));
+            for (auto& f : s.files)
+                if (names.contains (f.relativePath))
+                    f.mix.flipLeft = f.mix.flipRight = true;
+            expect (findPolarityProblems (s).empty());
+            expect (findPolarityProblems (s, {}, [] { return true; }).empty());
+        }
 
         beginTest ("Editing names, groups and order");
         freshBoth();

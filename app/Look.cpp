@@ -434,8 +434,9 @@ void MixPrepLook::applyTheme()
     setColour (juce::ListBox::outlineColourId, clear);
     setColour (juce::Label::textColourId, look::theme().text);
     setColour (juce::TextButton::buttonColourId, look::theme().key);
+    setColour (juce::TextButton::buttonOnColourId, look::mint);
+    setColour (juce::TextButton::textColourOnId, look::ink);
     setColour (juce::TextButton::textColourOffId, look::theme().text);
-    setColour (juce::TextButton::textColourOnId, look::theme().text);
     setColour (juce::ToggleButton::textColourId, look::theme().text);
     setColour (juce::TextEditor::backgroundColourId, clear);
     setColour (juce::TextEditor::textColourId, look::theme().text);
@@ -498,7 +499,7 @@ void MixPrepLook::drawButtonText (Graphics& g, juce::TextButton& b, bool, bool d
     const auto area = clayArea (b).reduced (b.getProperties().contains ("tab") ? 0 : 6, 0).translated (0, down ? 1 : 0);
     g.setFont (look::font (area.getHeight() >= 50 ? 21.0f : 15.0f, true));
     look::embossedText (g, b.getButtonText(), area, juce::Justification::centred,
-                        b.findColour (juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f), 0.5f);
+                        b.findColour (b.getToggleState() && ! b.getProperties().contains ("tab") ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f), 0.5f);
 }
 
 void MixPrepLook::drawToggleButton (Graphics& g, juce::ToggleButton& b, bool, bool)

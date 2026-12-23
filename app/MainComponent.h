@@ -1,5 +1,6 @@
 #pragma once
 #include "Exporter.h"
+#include "MixerView.h"
 #include "Player.h"
 #include "SessionEditor.h"
 #include "Splash.h"
@@ -58,7 +59,20 @@ private:
     void updatePlayback();
     void updateListening();
     std::vector<const mixprep::StemFile*> stemsToPlay() const;      // all, or the selected ones
-    bool wholeSong() const  { return songButton.getToggleState(); }
+    bool mixing() const     { return hasSession() && mixerButton.getToggleState(); }
+    bool wholeSong() const  { return mixing() || songButton.getToggleState(); }
+    std::vector<int> selectedFiles() const  { return mixing() ? mixer.getSelectedFiles() : stems.getSelectedFiles(); }
+    Player::Stems playerStems() const;
+    void updateMix();
+    void showView();
+    void mixEdited (mixprep::Session previous);
+    void toggleMute (const std::vector<int>& files);
+    void chooseLevels();
+    void setLevels (bool keepBalance);
+    void checkPolarity();
+    void showPolarityProblem();
+    void answerPolarity (bool flip);
+    void layOutMixer (juce::Rectangle<int>);
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
@@ -70,6 +84,7 @@ private:
     juce::StringArray selectedPaths() const;
     std::vector<int> indicesOf (const juce::StringArray& paths) const;
     void sessionChanged (const std::vector<int>& selection);
+    void saveEdits();
     juce::File editsFile() const;
     void timerCallback() override;
     void updateCounts();
@@ -92,15 +107,22 @@ private:
     Heading title, stemName;
     juce::Label stemInfo, notes, playTime, target, status;
     StemList stems;
+    MixerView mixer;
+    std::unique_ptr<mixprep::Session> beforeChange;     // while a knob or fader moves
+    std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
+    bool askingPolarity = false;
+    juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
     WaveView wave;
     PlayButton playButton;
     ThemeSwitch themeSwitch;
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
     Player player;
-    juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
+    juce::TextButton openButton { "Choose a folder" }, stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
-                     targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" };
+                     targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
+                     levelsButton { "Set levels" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" },
+                     flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ToggleButton songToggle { "Song file for Studio One" },
                        monoToggle { "Fake stereo to mono" },
                        muteToggle { "Silence noise between parts" },
