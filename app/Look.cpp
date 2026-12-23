@@ -1,6 +1,8 @@
 #include "Look.h"
+#include "ThemeSwitch.h"
 #include "WaveView.h"
 #include "MixPrepFonts.h"
+#include <cmath>
 
 using juce::Colour;
 using juce::Graphics;
@@ -14,6 +16,46 @@ bool quick = false;
 
 namespace
 {
+    const Theme lightTheme
+    {
+        false,
+        Colour (0xfff9d5c4), Colour (0xff3a2630), Colour (0xff5e4450),
+        Colour (0xfffff3ee),
+        Colour (0xfffff3ee),
+        Colour (0xd9fff3ee), Colour (0x59ffffff),
+        Colour (0x80fffaf7), Colour (0xf2ffffff),
+        Colour (0x4a963c28), Colour (0x59ffffff), Colour (0x40783c32),
+        Colour (0x70782d1e), Colour (0x99ffffff),
+        Colour (0xff7a4100), Colour (0xff9c2116), Colour (0xff1c5a2b),
+        0.75f,
+        { Colour (0xffff9f86), Colour (0xff7fd8cf), Colour (0xffffd06b), Colour (0xfff0abe4) }
+    };
+
+    const Theme darkTheme
+    {
+        true,
+        Colour (0xff2b1c27), Colour (0xfffff0ee), Colour (0xffdfc6cd),
+        Colour (0xff6a4558),
+        Colour (0xff4a3040),
+        Colour (0x30ffe1e1), Colour (0x24ffe1e1),
+        Colour (0x8c3a2434), Colour (0x4dffe1e1),
+        Colour (0x800c020a), Colour (0x80140811), Colour (0x990f050c),
+        Colour (0xb3080006), Colour (0x1fffe1e1),
+        Colour (0xffffd08a), Colour (0xffffb3a6), Colour (0xffb5e8b0),
+        0.42f,
+        { Colour (0xffb14a33), Colour (0xff1d7a73), Colour (0xffa56a14), Colour (0xff8a3f83) }
+    };
+
+    const Theme* current = &lightTheme;
+
+    /** Soft shapes that have been drawn before, for the current theme. */
+    struct Drawn
+    {
+        std::map<juce::String, Image> images;
+        size_t bytes = 0;
+        void clear()  { images.clear(); bytes = 0; }
+    } drawn;
+
     juce::Typeface::Ptr nunito (bool heavy)
     {
         static const auto bold  = juce::Typeface::createSystemTypefaceFor (MixPrepFonts::NunitoBold_ttf, MixPrepFonts::NunitoBold_ttfSize);
@@ -51,12 +93,10 @@ namespace
     template <typename Draw>
     void cached (Graphics& g, const juce::String& key, Rectangle<int> area, int margin, Draw&& draw)
     {
-        static std::map<juce::String, Image> images;
-        static size_t bytes = 0;
         const auto scale = scaleOf (g);
         const auto full = key + "/" + juce::String (area.getWidth()) + "/" + juce::String (area.getHeight()) + "/" + juce::String (scale, 2);
-        auto found = images.find (full);
-        if (found == images.end())
+        auto found = drawn.images.find (full);
+        if (found == drawn.images.end())
         {
             if (quick)
             {
@@ -71,13 +111,10 @@ namespace
                 draw (ig, area.withPosition (margin, margin).toFloat());
             }
             const auto size = (size_t) image.getWidth() * (size_t) image.getHeight() * 4;
-            if (bytes + size > 96 * 1024 * 1024)        // resizing the window makes many sizes that are never needed again
-            {
-                images.clear();
-                bytes = 0;
-            }
-            bytes += size;
-            found = images.emplace (full, juce::NativeImageType().convert (image)).first;
+            if (drawn.bytes + size > 160 * 1024 * 1024)     // resizing the window makes many sizes that are never needed again
+                drawn.clear();
+            drawn.bytes += size;
+            found = drawn.images.emplace (full, juce::NativeImageType().convert (image)).first;
         }
         g.setOpacity (1.0f);
         g.drawImageTransformed (found->second, juce::AffineTransform::scale (1.0f / scale).translated ((float) (area.getX() - margin), (float) (area.getY() - margin)));
@@ -91,7 +128,7 @@ namespace
         g.fillPath (p);
         const auto d = r.getWidth();
         const auto light = r.getPosition() + juce::Point<float> (d * 0.3f, d * 0.28f);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.38f), light, juce::Colours::white.withAlpha (0.0f), light.translated (d * 0.42f, 0), true));
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (current->gloss * 0.5f), light, juce::Colours::white.withAlpha (0.0f), light.translated (d * 0.42f, 0), true));
         g.fillPath (p);
         juce::ColourGradient shade (Colour (0x00500a1e), light, Colour (0x55500a1e), light.translated (d * 0.86f, 0), true);
         shade.addColour (0.62, Colour (0x00500a1e));
@@ -101,12 +138,33 @@ namespace
 
     void backdrop (Graphics& g, float w, float h)
     {
-        g.fillAll (base);
-        orb (g, { -150, -190, 560, 560 }, Colour (0xffff9f86));
-        orb (g, { w - 480, 200, 620, 620 }, Colour (0xff7fd8cf));
-        orb (g, { 250, h - 280, 430, 430 }, Colour (0xffffd06b));
-        orb (g, { w - 540, -80, 210, 210 }, Colour (0xfff0abe4));
+        g.fillAll (current->base);
+        orb (g, { -150, -190, 560, 560 }, current->orbs[0]);
+        orb (g, { w - 480, 200, 620, 620 }, current->orbs[1]);
+        orb (g, { 250, h - 280, 430, 430 }, current->orbs[2]);
+        orb (g, { w - 540, -80, 210, 210 }, current->orbs[3]);
     }
+}
+
+const Theme& theme()  { return *current; }
+
+void setDark (bool shouldBe)
+{
+    current = shouldBe ? &darkTheme : &lightTheme;
+    drawn.clear();
+}
+
+Colour colourFor (Tone tone)
+{
+    switch (tone)
+    {
+        case Tone::soft:     return current->soft;
+        case Tone::warning:  return current->warning;
+        case Tone::error:    return current->error;
+        case Tone::good:     return current->good;
+        case Tone::text:     break;
+    }
+    return current->text;
 }
 
 juce::Font font (float height, bool heavy)
@@ -143,7 +201,7 @@ void clay (Graphics& g, Rectangle<int> area, float radius, Colour colour, bool p
         const auto shape = rounded (r, radius);
         const auto up = pressed ? 0.3f : lift;
         if (! quick)
-            juce::DropShadow (Colour (0x4a963c28), juce::jmax (2, juce::roundToInt (13 * up)), { 0, juce::roundToInt (6 * up) }).drawForPath (ig, shape);
+            juce::DropShadow (current->shadow, juce::jmax (2, juce::roundToInt (13 * up)), { 0, juce::roundToInt (6 * up) }).drawForPath (ig, shape);
         ig.setColour (colour);
         ig.fillPath (shape);
         if (quick)
@@ -155,7 +213,7 @@ void clay (Graphics& g, Rectangle<int> area, float radius, Colour colour, bool p
             return;
         }
         innerShadow (ig, shape, Colour (0x4d3c0a14), juce::roundToInt (8 * depth), { 0, juce::roundToInt (-5 * depth) });
-        innerShadow (ig, shape, juce::Colours::white.withAlpha (0.75f), juce::roundToInt (6 * depth), { 0, juce::roundToInt (4 * depth) });
+        innerShadow (ig, shape, juce::Colours::white.withAlpha (current->gloss), juce::roundToInt (6 * depth), { 0, juce::roundToInt (4 * depth) });
     });
 }
 
@@ -166,24 +224,26 @@ void well (Graphics& g, Rectangle<int> area, float radius, Colour colour)
     cached (g, "well" + colour.toString() + juce::String (radius), area, 2, [&] (Graphics& ig, Rectangle<float> r)
     {
         const auto shape = rounded (r, radius);
-        ig.setColour (juce::Colours::white.withAlpha (0.6f));
+        ig.setColour (current->shine);
         ig.fillPath (shape, juce::AffineTransform::translation (0, 1.2f));
         ig.setColour (colour);
         ig.fillPath (shape);
         if (! quick)
-            innerShadow (ig, shape, Colour (0x70782d1e), 7, { 0, 3 });
+            innerShadow (ig, shape, current->dent, 7, { 0, 3 });
     });
 }
 
 void embossedText (Graphics& g, const juce::String& string, Rectangle<int> area, juce::Justification where, Colour colour, float highlight, int maxLines, float minimumScale)
 {
-    g.setColour (juce::Colours::white.withAlpha (highlight * colour.getFloatAlpha()));
+    // Light letters get a dark line under them instead of a light one.
+    const auto under = colour.getPerceivedBrightness() > 0.6f ? Colour (0xff0a0008) : juce::Colours::white;
+    g.setColour (under.withAlpha (highlight * colour.getFloatAlpha()));
     g.drawFittedText (string, area.translated (0, 1), where, maxLines, minimumScale);
     g.setColour (colour);
     g.drawFittedText (string, area, where, maxLines, minimumScale);
 }
 
-static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overview, Rectangle<float> area, Colour ink)
+static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overview, Rectangle<float> area, Colour colour)
 {
     if (overview.empty() || area.getWidth() < 1.0f)
         return;
@@ -216,7 +276,7 @@ static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overvi
 
     g.setColour (juce::Colours::white.withAlpha (0.7f));
     g.fillPath (p, juce::AffineTransform::translation (0.6f, 1.4f));
-    g.setColour (ink.withAlpha (0.85f));
+    g.setColour (colour.withAlpha (0.85f));
     g.fillPath (p);
 }
 
@@ -239,7 +299,7 @@ void playhead (Graphics& g, Rectangle<float> area, float radius, double where)
     const auto half = juce::jmin (2.0f, area.getHeight() / 20.0f);
     const auto x = area.getX() + 2.5f + (float) juce::jlimit (0.0, 1.0, where) * (area.getWidth() - 5.0f);
     const auto line = Rectangle<float> (x - half, area.getY(), 2.0f * half, area.getHeight());
-    g.setColour (text.withAlpha (0.55f));
+    g.setColour (ink.withAlpha (0.55f));
     g.fillRoundedRectangle (line.expanded (1.0f, 0.0f), half + 1.0f);
     g.setColour (juce::Colours::white);
     g.fillRoundedRectangle (line.reduced (0.0f, 1.0f), half);
@@ -281,7 +341,7 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
         const auto frosted = blurred (3.4f, [&] (Graphics& sg) { backdrop (sg, w, h); });
         place (blurred (1.8f, [&] (Graphics& sg)
         {
-            sg.setColour (Colour (0x4a963c28));
+            sg.setColour (current->shadow);
             for (auto& panel : glass)
                 sg.fillPath (rounded (panel.toFloat().translated (0, 14.0f), glassRadius));
         }));
@@ -294,10 +354,10 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
                 Graphics::ScopedSaveState state (g);
                 g.reduceClipRegion (shape);
                 place (frosted);
-                g.setColour (Colour (0x80fffaf7));
+                g.setColour (current->glass);
                 g.fillPath (shape);
             }
-            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.95f), r.getTopLeft(), juce::Colours::white.withAlpha (0.45f), r.getBottomRight(), false));
+            g.setGradientFill (juce::ColourGradient (current->edge, r.getTopLeft(), current->edge.withMultipliedAlpha (0.45f), r.getBottomRight(), false));
             g.strokePath (rounded (r.reduced (0.75f), glassRadius), juce::PathStrokeType (1.5f));
         }
     }
@@ -306,28 +366,28 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
 } // namespace look
 
 //==============================================================================
-MixPrepLook::MixPrepLook()
+void MixPrepLook::applyTheme()
 {
     const auto clear = juce::Colours::transparentBlack;
-    setColour (juce::ResizableWindow::backgroundColourId, look::base);
+    setColour (juce::ResizableWindow::backgroundColourId, look::theme().base);
     setColour (juce::ListBox::backgroundColourId, clear);
     setColour (juce::ListBox::outlineColourId, clear);
-    setColour (juce::Label::textColourId, look::text);
-    setColour (juce::TextButton::buttonColourId, look::key);
-    setColour (juce::TextButton::textColourOffId, look::text);
-    setColour (juce::TextButton::textColourOnId, look::text);
-    setColour (juce::ToggleButton::textColourId, look::text);
+    setColour (juce::Label::textColourId, look::theme().text);
+    setColour (juce::TextButton::buttonColourId, look::theme().key);
+    setColour (juce::TextButton::textColourOffId, look::theme().text);
+    setColour (juce::TextButton::textColourOnId, look::theme().text);
+    setColour (juce::ToggleButton::textColourId, look::theme().text);
     setColour (juce::TextEditor::backgroundColourId, clear);
-    setColour (juce::TextEditor::textColourId, look::text);
-    setColour (juce::TextEditor::highlightColourId, look::mint.withAlpha (0.6f));
-    setColour (juce::TextEditor::highlightedTextColourId, look::text);
-    setColour (juce::CaretComponent::caretColourId, look::text);
-    setColour (juce::PopupMenu::backgroundColourId, look::key);
-    setColour (juce::PopupMenu::textColourId, look::text);
-    setColour (juce::PopupMenu::headerTextColourId, look::soft);
+    setColour (juce::TextEditor::textColourId, look::theme().text);
+    setColour (juce::TextEditor::highlightColourId, look::mint);
+    setColour (juce::TextEditor::highlightedTextColourId, look::ink);
+    setColour (juce::CaretComponent::caretColourId, look::theme().text);
+    setColour (juce::PopupMenu::backgroundColourId, look::theme().menu);
+    setColour (juce::PopupMenu::textColourId, look::theme().text);
+    setColour (juce::PopupMenu::headerTextColourId, look::theme().soft);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, look::mint);
-    setColour (juce::PopupMenu::highlightedTextColourId, look::text);
-    setColour (juce::ScrollBar::thumbColourId, look::soft.withAlpha (0.45f));
+    setColour (juce::PopupMenu::highlightedTextColourId, look::ink);
+    setColour (juce::ScrollBar::thumbColourId, look::theme().soft.withAlpha (0.45f));
 }
 
 juce::Typeface::Ptr MixPrepLook::getTypefaceForFont (const juce::Font& f)
@@ -339,7 +399,7 @@ juce::Typeface::Ptr MixPrepLook::getTypefaceForFont (const juce::Font& f)
 
 static void drawFocus (Graphics& g, Rectangle<int> area)
 {
-    g.setColour (look::text);
+    g.setColour (look::theme().text);
     g.drawRoundedRectangle (area.toFloat().expanded (2.0f), (float) area.getHeight() / 2 + 2.0f, 2.0f);
 }
 
@@ -353,10 +413,10 @@ void MixPrepLook::drawButtonBackground (Graphics& g, juce::Button& b, const Colo
     if (b.getProperties().contains ("tab"))
     {
         if (b.getToggleState())
-            look::clay (g, area, radius, look::key, down, 0.5f);
+            look::clay (g, area, radius, look::theme().key, down, 0.5f);
         else if (over)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.35f));
+            g.setColour (look::theme().hover);
             g.fillRoundedRectangle (area.toFloat(), radius);
         }
     }
@@ -365,7 +425,7 @@ void MixPrepLook::drawButtonBackground (Graphics& g, juce::Button& b, const Colo
         juce::Graphics::ScopedSaveState state (g);
         if (! b.isEnabled())
             g.beginTransparencyLayer (0.45f);
-        look::clay (g, area, radius, over && ! down ? colour.interpolatedWith (juce::Colours::white, 0.25f) : colour, down);
+        look::clay (g, area, radius, over && ! down ? colour.interpolatedWith (juce::Colours::white, look::theme().dark ? 0.12f : 0.25f) : colour, down);
         if (! b.isEnabled())
             g.endTransparencyLayer();
     }
@@ -389,9 +449,9 @@ void MixPrepLook::drawToggleButton (Graphics& g, juce::ToggleButton& b, bool, bo
     juce::Graphics::ScopedSaveState state (g);
     if (! b.isEnabled())
         g.setOpacity (0.5f);
-    look::well (g, track, 14.0f, on ? look::mint : Colour (0x40783c32));
-    look::clay (g, Rectangle<int> (22, 22).withPosition (on ? track.getRight() - 25 : track.getX() + 3, track.getY() + 3), 11.0f, look::key, false, 0.4f);
-    g.setColour (look::text.withAlpha (b.isEnabled() ? 1.0f : 0.5f));
+    look::well (g, track, 14.0f, on ? look::mint : look::theme().off);
+    look::clay (g, Rectangle<int> (22, 22).withPosition (on ? track.getRight() - 25 : track.getX() + 3, track.getY() + 3), 11.0f, look::cream, false, 0.4f);
+    g.setColour (look::theme().text.withAlpha (b.isEnabled() ? 1.0f : 0.5f));
     g.setFont (look::font (15.0f));
     g.drawFittedText (b.getButtonText(), area.withTrimmedLeft (4), juce::Justification::centredLeft, 1, 0.85f);
     if (b.hasKeyboardFocus (false))
@@ -401,7 +461,7 @@ void MixPrepLook::drawToggleButton (Graphics& g, juce::ToggleButton& b, bool, bo
 void MixPrepLook::drawProgressBar (Graphics& g, juce::ProgressBar& bar, int, int, double progress, const juce::String&)
 {
     const auto area = bar.getLocalBounds().reduced (6, 4);
-    look::well (g, area, (float) area.getHeight() / 2, Colour (0x59ffffff));
+    look::well (g, area, (float) area.getHeight() / 2, look::theme().groove);
     const auto inside = area.reduced (4);
     const auto full = juce::jmax (inside.getHeight(), juce::roundToInt (inside.getWidth() * juce::jlimit (0.0, 1.0, progress)));
     look::clay (g, inside.withWidth (full), (float) inside.getHeight() / 2, look::coral, false, 0.3f);
@@ -409,15 +469,15 @@ void MixPrepLook::drawProgressBar (Graphics& g, juce::ProgressBar& bar, int, int
 
 void MixPrepLook::drawPopupMenuBackground (Graphics& g, int width, int height)
 {
-    g.fillAll (look::key);
-    g.setColour (look::soft.withAlpha (0.35f));
+    g.fillAll (look::theme().menu);
+    g.setColour (look::theme().soft.withAlpha (0.35f));
     g.drawRect (0, 0, width, height);
 }
 
 static juce::TextLayout tooltipLayout (const juce::String& text)
 {
     juce::AttributedString s;
-    s.append (text, look::font (14.0f), look::text);
+    s.append (text, look::font (14.0f), look::theme().text);
     juce::TextLayout layout;
     layout.createLayout (s, 360.0f);
     return layout;
@@ -440,14 +500,14 @@ void MixPrepLook::drawTooltip (Graphics& g, const juce::String& text, int width,
 void MixPrepLook::fillTextEditorBackground (Graphics& g, int width, int height, juce::TextEditor& e)
 {
     if (! e.isReadOnly())
-        look::well (g, { width, height }, (float) height / 2, look::key);
+        look::well (g, { width, height }, (float) height / 2, look::theme().key);
 }
 
 void MixPrepLook::drawTextEditorOutline (Graphics& g, int width, int height, juce::TextEditor& e)
 {
     if (e.isReadOnly())
         return;
-    g.setColour (look::text);
+    g.setColour (look::theme().text);
     g.drawRoundedRectangle (Rectangle<int> (width, height).toFloat().reduced (1.0f), (float) height / 2, 2.0f);
 }
 
@@ -455,7 +515,7 @@ void PlayButton::paintButton (Graphics& g, bool over, bool down)
 {
     const auto area = getLocalBounds();
     const auto size = (float) area.getWidth();
-    look::clay (g, area, size / 2, over && ! down ? juce::Colours::white : look::key, down);
+    look::clay (g, area, size / 2, over && ! down ? look::theme().key.interpolatedWith (juce::Colours::white, 0.3f) : look::theme().key, down);
     if (hasKeyboardFocus (false))
         drawFocus (g, area);
 
@@ -472,8 +532,53 @@ void PlayButton::paintButton (Graphics& g, bool over, bool down)
         sign = sign.createPathWithRoundedCorners (3.0f);
     }
     const auto place = juce::AffineTransform::scale (unit).translated (area.toFloat().getCentre().translated (0, down ? 1.0f : 0.0f));
-    g.setColour (juce::Colours::white);
+    g.setColour (look::theme().dark ? Colour (0xb00a0008) : juce::Colours::white);
     g.fillPath (sign, place.translated (0, 1.4f));
-    g.setColour (look::text);
+    g.setColour (look::theme().text);
     g.fillPath (sign, place);
+}
+
+void ThemeSwitch::paintButton (Graphics& g, bool over, bool)
+{
+    const auto area = getLocalBounds();
+    const auto h = area.getHeight();
+    const auto& t = look::theme();
+    const bool on = getToggleState();
+    look::well (g, area, (float) h / 2, t.dark ? t.off : t.groove);
+    if (hasKeyboardFocus (false))
+        drawFocus (g, area);
+
+    const auto sun = area.withWidth (h), moon = area.withLeft (area.getRight() - h);
+    const auto knob = (on ? moon : sun).reduced (3);
+    look::clay (g, knob, (float) knob.getHeight() / 2, over ? juce::Colours::white : look::cream, false, 0.4f);
+
+    for (const bool isMoon : { false, true })
+    {
+        const auto centre = (isMoon ? moon : sun).toFloat().getCentre();
+        const auto unit = (float) h / 32.0f;
+        Path p;
+        if (isMoon)
+        {
+            // A circle with a bite out of it, at the top right. The arcs meet where the two circles cross.
+            const auto r = 7.4f * unit, bite = 6.2f * unit, d = 4.2f * unit;
+            const auto pi = juce::MathConstants<float>::pi, towards = pi * 0.27f;
+            const auto a = std::acos ((r * r + d * d - bite * bite) / (2 * r * d));
+            const auto b = std::acos ((bite * bite + d * d - r * r) / (2 * bite * d));
+            p.addCentredArc (0, 0, r, r, 0, towards + a, towards + 2 * pi - a, true);
+            p.addCentredArc (d * std::sin (towards), -d * std::cos (towards), bite, bite, 0, towards + pi + b, towards + pi - b, false);
+            p.closeSubPath();
+        }
+        else
+        {
+            p.addEllipse (Rectangle<float> (7.6f * unit, 7.6f * unit).withCentre ({}));
+            for (int i = 0; i < 8; ++i)
+            {
+                Path ray;
+                ray.addRoundedRectangle (-0.9f * unit, -8.2f * unit, 1.8f * unit, 2.8f * unit, 0.9f * unit);
+                p.addPath (ray, juce::AffineTransform::rotation (juce::MathConstants<float>::pi * (float) i / 4.0f));
+            }
+        }
+        g.setColour (isMoon == on ? look::ink : t.soft.withAlpha (0.7f));
+        g.fillPath (p, juce::AffineTransform::translation (centre));
+    }
 }

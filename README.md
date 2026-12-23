@@ -12,6 +12,7 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
+- The sun and moon at the top right switch between a light and a dark look.
 - Space plays the selected stem and pauses it. Click in the large waveform to listen from there.
   Picking another stem while it plays goes on from the same moment.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.

@@ -277,7 +277,7 @@ void StemList::paintOverChildren (juce::Graphics& g)
         return;
     const auto c = columnsFor (row);
     const juce::Rectangle<int> line (c.row.getX(), juce::jlimit (0, getHeight() - 6, y - 3), c.row.getWidth(), 6);
-    g.setColour (look::key);
+    g.setColour (look::cream);
     g.fillRoundedRectangle (line.expanded (2, 1).toFloat(), 4.0f);
     g.setColour (colourOf (*stemAt (drop.row)).ink);
     g.fillRoundedRectangle (line.toFloat(), 3.0f);
@@ -370,12 +370,12 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
 
     if (selected)
     {
-        g.setColour (look::key.withAlpha (0.85f));
+        g.setColour (look::theme().selection);
         g.fillRoundedRectangle (c.row.reduced (0, 1).toFloat(), (float) height / 2 - 1.0f);
     }
 
     g.setFont (look::font (15.0f));
-    g.setColour (look::soft);
+    g.setColour (look::theme().soft);
     if (s->audio.readable)
         g.drawText (s->proposedFileName.upToFirstOccurrenceOf ("_", false, false), c.number, left);
     look::embossedText (g, s->audio.readable ? s->name.cleanName : s->file.getFileName(), c.name, left);
@@ -392,11 +392,11 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
         g.setFont (font);
         const auto w = juce::jmin (clip.getWidth() - 8, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, note)) + 24);
         const auto tag = clip.withTrimmedRight (4).removeFromRight (w).reduced (0, 4);
-        g.setColour (look::soft.withAlpha (0.3f));
+        g.setColour (look::ink.withAlpha (0.25f));
         g.fillRoundedRectangle (tag.toFloat().translated (0, 1.0f), 11.0f);
-        g.setColour (look::key);
+        g.setColour (look::cream);
         g.fillRoundedRectangle (tag.toFloat(), 11.0f);
-        g.setColour (look::text);
+        g.setColour (look::ink);
         g.drawText (note, tag.reduced (10, 0), juce::Justification::centred);
     }
 }

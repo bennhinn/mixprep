@@ -1,0 +1,20 @@
+#pragma once
+#include "Look.h"
+
+/** Slides between a sun and a moon. On means dark. */
+class ThemeSwitch final : public juce::Button
+{
+public:
+    ThemeSwitch() : Button ("Dark look")
+    {
+        setClickingTogglesState (true);
+        setMouseClickGrabsKeyboardFocus (false);
+        setPaintingIsUnclipped (true);
+        setTooltip ("Light or dark look");
+    }
+
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
+/** Makes the window's own title bar light or dark too, where the system can. */
+void setTitleBarDark (juce::Component& window, bool dark);

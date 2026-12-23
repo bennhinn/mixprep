@@ -12,7 +12,6 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     title.setMinimumHorizontalScale (0.75f);
     stemName.setFont (look::font (26.0f, true));
     stemInfo.setFont (look::font (14.0f));
-    stemInfo.setColour (juce::Label::textColourId, look::soft);
     notes.setFont (look::font (15.0f));
     notes.setMinimumHorizontalScale (1.0f);
     playTime.setFont (look::font (14.0f));
@@ -29,11 +28,6 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &exportButton, &confirmButton })
-    {
-        b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::coral : look::mint);
-        b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::coralInk : look::text);
-    }
     for (auto* b : { &openButton, &allButton, &checkButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
@@ -71,7 +65,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     stopButton.onClick = [this]
     {
         worker.signalThreadShouldExit();
-        setStatus ("Stopping after this file...", look::soft);
+        setStatus ("Stopping after this file...", look::Tone::soft);
     };
 
     const auto addToggle = [this] (juce::ToggleButton& t, const char* key, bool initially, const String& tip)
@@ -92,6 +86,14 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
     addAndMakeVisible (stems);
     addAndMakeVisible (progressBar);
+    addAndMakeVisible (themeSwitch);
+    themeSwitch.onClick = [this]
+    {
+        stems.finishRenaming (true);
+        settings.setValue ("dark", themeSwitch.getToggleState());
+        applyTheme();
+    };
+    themeSwitch.setToggleState (settings.getBoolValue ("dark", false), juce::dontSendNotification);
     addChildComponent (wave);
     addChildComponent (playButton);     // in front of the waveform
     playButton.onClick = [this] { togglePlayback(); };
@@ -101,7 +103,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
             player.seek (where * s->audio.seconds());
     };
     player.onMove = [this] { updatePlayback(); };
-    player.onError = [this] (const String& text) { setStatus (text + ".", look::warning); };
+    player.onError = [this] (const String& text) { setStatus (text + ".", look::Tone::warning); };
     progressBar.setPercentageDisplay (false);
 
     setWantsKeyboardFocus (true);
@@ -110,7 +112,40 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
         size = size.getIntersection (display->userBounds.toNearestInt().withZeroOrigin().withTrimmedBottom (40));
     setSize (size.getWidth(), size.getHeight());
+    applyTheme();
     updateControls();
+}
+
+void MainComponent::applyTheme()
+{
+    look::setDark (themeSwitch.getToggleState());
+    if (auto* l = dynamic_cast<MixPrepLook*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
+        l->applyTheme();
+
+    stemInfo.setColour (juce::Label::textColourId, look::theme().soft);
+    status.setColour (juce::Label::textColourId, look::colourFor (statusTone));
+    for (auto* b : { &exportButton, &confirmButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::coral : look::mint);
+        b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::coralInk : look::ink);
+    }
+    scene = {};
+    applyThemeToWindow();
+    if (auto* top = getTopLevelComponent())
+    {
+        top->sendLookAndFeelChange();
+        top->repaint();
+    }
+}
+
+void MainComponent::applyThemeToWindow()
+{
+    if (auto* window = findParentComponentOfClass<juce::ResizableWindow>())
+    {
+        window->setBackgroundColour (look::theme().base);
+        if (window->isOnDesktop())
+            setTitleBarDark (*window, look::theme().dark);
+    }
 }
 
 MainComponent::~MainComponent()
@@ -125,7 +160,7 @@ void MainComponent::start (const String& text, std::function<void()> job)
     worker.stopThread (-1);
     busy = true;
     progress = 0;
-    setStatus (text, look::text);
+    setStatus (text, look::Tone::text);
     worker.job = std::move (job);
     updateControls();
     worker.startThread();
@@ -146,7 +181,7 @@ std::function<void (int, int, const String&)> MainComponent::progressReporter (c
             if (safe == nullptr || ! safe->busy || safe->worker.threadShouldExit())
                 return;
             safe->progress = (double) done / juce::jmax (1, total);
-            safe->setStatus (verb + ", " + String (100 * done / juce::jmax (1, total)) + "%:  " + name, look::text);
+            safe->setStatus (verb + ", " + String (100 * done / juce::jmax (1, total)) + "%:  " + name, look::Tone::text);
         });
     };
 }
@@ -172,9 +207,9 @@ void MainComponent::openFolder (const File& folder)
             if (safe == nullptr)
                 return;
             if (stopped)
-                safe->setStatus ("Stopped.", look::soft);
+                safe->setStatus ("Stopped.", look::Tone::soft);
             else if (result->files.empty())
-                safe->setStatus ("There are no audio files in " + result->folder.getFileName() + ".", look::warning);
+                safe->setStatus ("There are no audio files in " + result->folder.getFileName() + ".", look::Tone::warning);
             else
                 safe->showSession (std::move (*result));
             safe->finish();
@@ -204,11 +239,11 @@ void MainComponent::showSession (Session&& s)
     updateCounts();
 
     if (! session->issues.empty())
-        setStatus (session->issues.front().message, look::warning);
+        setStatus (session->issues.front().message, look::Tone::warning);
     else if (restored)
-        setStatus ("Your earlier changes to this folder are back. Reset removes them.", look::text);
+        setStatus ("Your earlier changes to this folder are back. Reset removes them.", look::Tone::text);
     else
-        setStatus ("Ready to export.\nYour original files are never changed.", look::soft);
+        setStatus ("Ready to export.\nYour original files are never changed.", look::Tone::soft);
     updateDetails();
 }
 
@@ -241,7 +276,7 @@ void MainComponent::renameStem (int file, const String& name)
     edited (std::move (previous), { file });
     if (result != name.trim())
         setStatus ("Named \"" + result + "\", because "
-                   + (result.startsWith (name.trim() + " ") ? "that name is already used." : "some characters can't be in a file name."), look::text);
+                   + (result.startsWith (name.trim() + " ") ? "that name is already used." : "some characters can't be in a file name."), look::Tone::text);
 }
 
 void MainComponent::moveStems (const std::vector<int>& files, const String& group, int before)
@@ -306,7 +341,7 @@ void MainComponent::resetEdits()
     auto previous = *session;
     *session = *suggested;
     edited (std::move (previous), indicesOf (paths));
-    setStatus ("Back to the suggested names, groups and order. Undo brings your changes back.", look::text);
+    setStatus ("Back to the suggested names, groups and order. Undo brings your changes back.", look::Tone::text);
 }
 
 void MainComponent::sessionChanged (const std::vector<int>& selection)
@@ -318,9 +353,9 @@ void MainComponent::sessionChanged (const std::vector<int>& selection)
     const bool saved = hasEdits ? file.getParentDirectory().createDirectory() && file.replaceWithText (edits)
                                 : file.deleteFile();
     if (saved)
-        setStatus ("Ready to export.\nYour original files are never changed.", look::soft);
+        setStatus ("Ready to export.\nYour original files are never changed.", look::Tone::soft);
     else
-        setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::warning);
+        setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::Tone::warning);
 
     stems.setSession (session.get(), selection);
     updateCounts();
@@ -370,7 +405,7 @@ void MainComponent::playSelected()
 {
     if (auto* s = playableStem())
         if (const auto error = player.play (s->file); error.isNotEmpty())
-            setStatus ("Can't play this. " + error + ".", look::warning);
+            setStatus ("Can't play this. " + error + ".", look::Tone::warning);
 }
 
 void MainComponent::updatePlayback()
@@ -420,7 +455,7 @@ void MainComponent::showExportResult (const ExportResult& r)
 {
     if (r.error.isNotEmpty())
     {
-        setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::soft : look::error);
+        setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::Tone::soft : look::Tone::error);
         return;
     }
 
@@ -444,7 +479,7 @@ void MainComponent::showExportResult (const ExportResult& r)
     if (r.previousInUse)
         text << " The last export is still open in another program, so this one is in \"" << r.folder.getFileName() << "\".";
 
-    setStatus (text, r.succeeded() ? (r.previousInUse ? look::warning : look::good) : look::error);
+    setStatus (text, r.succeeded() ? (r.previousInUse ? look::Tone::warning : look::Tone::good) : look::Tone::error);
 }
 
 //==============================================================================
@@ -478,9 +513,10 @@ void MainComponent::chooseDestination()
     });
 }
 
-void MainComponent::setStatus (const String& text, juce::Colour colour)
+void MainComponent::setStatus (const String& text, look::Tone tone)
 {
-    status.setColour (juce::Label::textColourId, colour);
+    statusTone = tone;
+    status.setColour (juce::Label::textColourId, look::colourFor (tone));
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);
 }
@@ -574,6 +610,7 @@ void MainComponent::resized()
         c->setVisible (playableStem() != nullptr);
     playTime.setVisible (false);
     auto area = getLocalBounds().reduced (24, 20);
+    themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
 
     if (! hasSession())
     {
@@ -595,6 +632,7 @@ void MainComponent::resized()
     auto top = area.removeFromTop (52);
     logo = top.removeFromLeft (52);
     top.removeFromLeft (16);
+    top.removeFromRight (58 + 14);          // the theme switch
     openButton.setBounds (top.removeFromRight (198).expanded (6, 4));
     top.removeFromRight (14);
     resetButton.setBounds (top.removeFromRight (84).expanded (6, 0));
@@ -714,12 +752,12 @@ void MainComponent::paint (juce::Graphics& g)
         g.setFont (look::font (32.0f, true));
         look::embossedText (g, dragging ? "Let go to open it" : "Drop a folder of stems here", text, juce::Justification::centred);
         g.setFont (look::font (16.0f));
-        g.setColour (look::soft);
+        g.setColour (look::theme().soft);
         g.drawText ("Your original files are never changed", text.translated (0, 40).withHeight (26), juce::Justification::centred);
         return;
     }
 
-    look::well (g, tabs, 23.0f, juce::Colour (0x59ffffff));
+    look::well (g, tabs, 23.0f, look::theme().groove);
 }
 
 void MainComponent::timerCallback()

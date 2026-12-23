@@ -3,6 +3,7 @@
 #include "Player.h"
 #include "SessionEditor.h"
 #include "StemList.h"
+#include "ThemeSwitch.h"
 #include "WaveView.h"
 
 class MainComponent final : public juce::Component,
@@ -69,7 +70,10 @@ private:
     void updateCounts();
     void updateControls();
     void updateDetails();
-    void setStatus (const juce::String&, juce::Colour);
+    void setStatus (const juce::String&, look::Tone);
+    void applyTheme();
+    void applyThemeToWindow();
+    void parentHierarchyChanged() override  { applyThemeToWindow(); }
     bool hasSession() const  { return session != nullptr; }
 
     juce::PropertiesFile& settings;
@@ -85,6 +89,8 @@ private:
     StemList stems;
     WaveView wave;
     PlayButton playButton;
+    ThemeSwitch themeSwitch;
+    look::Tone statusTone = look::Tone::text;
     Player player;
     juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },

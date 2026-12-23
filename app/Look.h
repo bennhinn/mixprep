@@ -6,9 +6,29 @@
     embossing for waveforms and lettering. */
 namespace look
 {
-    const juce::Colour base { 0xfff9d5c4 }, text { 0xff3a2630 }, soft { 0xff5e4450 }, key { 0xfffff3ee },
-                       coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 },
-                       warning { 0xff7a4100 }, error { 0xff9c2116 }, good { 0xff1c5a2b };
+    /** The same in both themes, because clay in a group's colour is. */
+    const juce::Colour ink { 0xff3a2630 }, cream { 0xfffff3ee }, coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 };
+
+    /** What changes between light and dark. Read it while drawing; don't keep copies. */
+    struct Theme
+    {
+        bool dark;
+        juce::Colour base, text, soft,
+                     key,                       // clay that isn't coloured
+                     menu,
+                     selection, hover,
+                     glass, edge,               // edge: the light on the rim of the glass
+                     shadow, groove, off,       // groove: the bottom of a dent, off: a switch that is off
+                     dent, shine,               // the dark and light lines that make a dent
+                     warning, error, good;
+        float gloss;                            // how much light falls on clay
+        juce::Colour orbs[4];
+    };
+    const Theme& theme();
+    void setDark (bool);
+
+    enum class Tone { text, soft, warning, error, good };
+    juce::Colour colourFor (Tone);
 
     /** Height is the size of the letters, as in a design program. */
     juce::Font font (float height, bool heavy = false);
@@ -21,7 +41,7 @@ namespace look
     /** A dent for things to sit in. */
     void well (juce::Graphics&, juce::Rectangle<int>, float radius, juce::Colour);
     void embossedText (juce::Graphics&, const juce::String&, juce::Rectangle<int>, juce::Justification,
-                       juce::Colour = text, float highlight = 0.85f, int maxLines = 1, float minimumScale = 1.0f);
+                       juce::Colour = theme().text, float highlight = 0.85f, int maxLines = 1, float minimumScale = 1.0f);
     /** A clay strip with the waveform pressed into it. The id says which waveform it is. */
     void clip (juce::Graphics&, juce::Rectangle<int>, float radius, GroupColour, const std::vector<juce::Range<float>>&, const juce::String& id);
 
@@ -40,7 +60,8 @@ namespace look
 class MixPrepLook final : public juce::LookAndFeel_V4
 {
 public:
-    MixPrepLook();
+    MixPrepLook()  { applyTheme(); }
+    void applyTheme();
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
 
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;

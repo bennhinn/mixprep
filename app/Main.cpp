@@ -40,7 +40,7 @@ private:
     struct Window final : juce::DocumentWindow
     {
         explicit Window (juce::PropertiesFile& s)
-            : DocumentWindow ("MixPrep", look::base, allButtons), settings (s)
+            : DocumentWindow ("MixPrep", look::theme().base, allButtons), settings (s)
         {
             setUsingNativeTitleBar (true);
             main = new MainComponent (settings);
