@@ -20,6 +20,25 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Open the app, load stems, close it
+        shell: pwsh
+        run: |
+          $stems = Join-Path $env:RUNNER_TEMP "Test Song"
+          New-Item -ItemType Directory $stems | Out-Null
+          $make = "import sys,wave`nfor n in ('Kick In','Bass DI','Lead Vox'):`n w=wave.open(sys.argv[1]+'/'+n+'.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(bytes(range(200))*960);w.close()"
+          python -c $make $stems
+          if ((Get-ChildItem $stems).Count -ne 3) { throw "Test stems were not made" }
+          $app = Start-Process build/MixPrepApp_artefacts/Release/MixPrep.exe -ArgumentList "`"$stems`"" -PassThru
+          $null = $app.Handle
+          Start-Sleep 8
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app closed by itself, code $($app.ExitCode)" }
+          if ($app.MainWindowTitle -ne "MixPrep") { throw "No app window, title: '$($app.MainWindowTitle)'" }
+          if (-not $app.Responding) { throw "The app is not responding" }
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(10000)) { $app.Kill(); throw "The app did not close" }
+          if ($app.ExitCode -ne 0) { throw "The app ended with code $($app.ExitCode)" }
+          "Opened, loaded and closed normally"
       - name: Collect
         shell: bash
         run: |
