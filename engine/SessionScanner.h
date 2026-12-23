@@ -40,6 +40,7 @@ struct ScanOptions
 {
     bool includeSubfolders = true;
     std::function<void (int done, int total, const juce::String& name)> onProgress;
+    std::function<bool()> shouldStop;       // checked between files; the result is then incomplete
 };
 
 /** Reads a folder of stems and proposes names, groups and an order. Changes nothing on disk. */

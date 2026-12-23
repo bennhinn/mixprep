@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.4.2 LANGUAGES C CXX)
+project(MixPrep VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,6 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
+
+# Build the C++ runtime in, so the Windows programs need nothing else installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 include(FetchContent)
 # Pinned to the commit behind tag 9.0.7 so builds are repeatable.
@@ -42,6 +45,19 @@ endfunction()
 
 mixprep_add_tool(mixprep cli/Main.cpp)
 mixprep_add_tool(mixprep_tests tests/Tests.cpp)
+
+juce_add_gui_app(MixPrepApp
+    PRODUCT_NAME "MixPrep"
+    COMPANY_NAME "MixPrep"
+    BUNDLE_ID com.mixprep.app
+    NEEDS_CURL FALSE)
+target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/StemList.cpp app/Look.cpp)
+target_include_directories(MixPrepApp PRIVATE engine app)
+target_compile_definitions(MixPrepApp PRIVATE
+    JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")
+target_link_libraries(MixPrepApp
+    PRIVATE MixPrepRules juce::juce_audio_formats juce::juce_gui_basics
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 enable_testing()
 add_test(NAME engine COMMAND mixprep_tests)

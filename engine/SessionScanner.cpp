@@ -170,6 +170,8 @@ Session scanFolder (const File& folder, const NamingRules& rules, const ScanOpti
     int done = 0;
     for (auto& s : session.files)
     {
+        if (options.shouldStop && options.shouldStop())
+            return session;
         if (options.onProgress)
             options.onProgress (done++, (int) session.files.size(), s.relativePath);
         s.audio = analyzeFile (s.file, formats);

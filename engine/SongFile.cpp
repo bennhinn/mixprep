@@ -5,15 +5,15 @@ namespace mixprep
 using juce::String;
 using juce::XmlElement;
 
+String groupColour (int groupIndex)
+{
+    static const char* const colours[] = { "#d9534f", "#e8833a", "#e0b83c", "#7fb548", "#3fae8a", "#3aa6c9",
+                                           "#4f7fd9", "#8a6bd1", "#c85fb0", "#8c97a5", "#6b7280" };
+    return groupIndex < 0 ? String ("#a0a0a0") : String (colours[groupIndex % (int) std::size (colours)]);
+}
+
 namespace
 {
-    String colourFor (int groupIndex)
-    {
-        static const char* const colours[] = { "#d9534f", "#e8833a", "#e0b83c", "#7fb548", "#3fae8a", "#3aa6c9",
-                                               "#4f7fd9", "#8a6bd1", "#c85fb0", "#8c97a5", "#6b7280" };
-        return groupIndex < 0 ? String ("#a0a0a0") : String (colours[groupIndex % (int) std::size (colours)]);
-    }
-
     struct Ids
     {
         String next()  { return "id" + String (count++); }
@@ -114,7 +114,7 @@ namespace
                 continue;
             const auto& audio = f.stem->audio;
             const auto& group = f.stem->name.group;
-            const auto colour = colourFor (session.groups.indexOf (group));
+            const auto colour = groupColour (session.groups.indexOf (group));
 
             if (folder == nullptr || group != folderGroup)
             {

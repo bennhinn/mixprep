@@ -410,6 +410,14 @@ ExportResult exportSession (const Session& session, const File& destination, con
     for (auto& s : session.files)
         if (s.number > 0)
         {
+            if (options.shouldStop && options.shouldStop())
+            {
+                removeWorkFolder (work);
+                result.files.clear();
+                result.folder = destination;
+                result.error = "Stopped. Nothing was exported";
+                return result;
+            }
             if (options.onProgress)
                 options.onProgress ((int) result.files.size(), total, s.proposedFileName);
 

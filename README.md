@@ -3,6 +3,11 @@
 Names, groups, orders and checks a folder of stems, then exports them to a folder of their own.
 Originals are never changed, and every stem keeps its start point and length.
 
+## Get the Windows app
+
+Open the latest successful run under **Actions**, download **MixPrep-Windows** at the bottom of
+the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into the window.
+
 ## Build
 
 Needs CMake 3.22+, a C++17 compiler (Xcode on Mac, Visual Studio on Windows) and an
@@ -11,11 +16,13 @@ internet connection the first time, to fetch JUCE.
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build --config Release
 
-The program is `build/mixprep_artefacts/Release/mixprep` (`mixprep.exe` on Windows).
+The app is in `build/MixPrepApp_artefacts/Release`, the command-line tool in
+`build/mixprep_artefacts/Release`.
 
-On Linux, JUCE's build helper also needs `libfreetype-dev` and `libfontconfig1-dev`.
+On Linux you also need `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+libxrender-dev libfreetype-dev libfontconfig1-dev`.
 
-## Use
+## Command-line tool
 
     mixprep "path/to/stems"                     report, then asks whether to export
     mixprep scan "path/to/stems"                report only
@@ -72,6 +79,7 @@ The second line makes a folder of generated stems with known problems to scan by
 ## Layout
 
 - `engine/`: names, audio checks and reports; no interface code, so the app and a plugin can share it
+- `app/`: the window
 - `cli/`: the command-line tool
 - `rules/`: the built-in naming rules
 

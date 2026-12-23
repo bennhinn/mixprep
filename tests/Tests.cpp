@@ -454,6 +454,17 @@ struct ScanTests : juce::UnitTest
             expectEquals (out.getChildFile ("01 Drums/my sample.wav").loadFileAsString(), String ("mine too"));
             expect (! work.exists() && ! second.exists());
 
+            // Stopping half-way leaves the earlier export as it was.
+            {
+                const auto complete = tree (out);
+                ExportOptions stopped;
+                int calls = 0;
+                stopped.shouldStop = [&] { return ++calls > 1; };
+                expect (exportSession (scan(), out, stopped).error.isNotEmpty());
+                expectEquals (tree (out), complete);
+                expect (! work.exists() && ! second.exists());
+            }
+
             // Without the option, the old song file would no longer match, so it goes too.
             expect (exportSession (scan(), out).succeeded());
             expect (! out.getChildFile (songName).exists() && ! second.exists());

@@ -23,10 +23,10 @@ jobs:
       - name: Collect
         shell: bash
         run: |
-          mkdir out
-          cp build/mixprep_artefacts/Release/mixprep.exe out/
-          cp rules/default.json out/default-rules.json
+          mkdir -p "out/command line"
+          cp build/MixPrepApp_artefacts/Release/MixPrep.exe out/
           cp README.md out/
+          cp build/mixprep_artefacts/Release/mixprep.exe rules/default.json "out/command line/"
       - uses: actions/upload-artifact@v4
         with:
           name: MixPrep-Windows

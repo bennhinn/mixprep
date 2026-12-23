@@ -4,6 +4,9 @@
 namespace mixprep
 {
 
+/** The colour of a group as "#rrggbb", by its position in the group list; -1 is unsorted. */
+juce::String groupColour (int groupIndex);
+
 /** Writes the exported stems as one .dawproject file: every group is a coloured folder track,
     and every stem is an unstretched clip that starts at zero.
     With buses, each group plays through its own bus at 0 dB into the main output.
