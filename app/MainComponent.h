@@ -1,7 +1,9 @@
 #pragma once
 #include "Exporter.h"
+#include "Player.h"
 #include "SessionEditor.h"
 #include "StemList.h"
+#include "WaveView.h"
 
 class MainComponent final : public juce::Component,
                             public juce::FileDragAndDropTarget,
@@ -47,6 +49,10 @@ private:
     std::function<void (int, int, const juce::String&)> progressReporter (const juce::String& verb);
     void showSession (mixprep::Session&&);
     void startExport();
+    void togglePlayback();
+    void playSelected();
+    void updatePlayback();
+    const mixprep::StemFile* playableStem() const;      // the selected one
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
@@ -75,8 +81,11 @@ private:
     double progress = 0;
 
     Heading title, stemName;
-    juce::Label stemInfo, notes, target, status;
+    juce::Label stemInfo, notes, playTime, target, status;
     StemList stems;
+    WaveView wave;
+    PlayButton playButton;
+    Player player;
     juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" };
@@ -86,7 +95,7 @@ private:
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
 
-    juce::Rectangle<int> logo, tabs, wave;
+    juce::Rectangle<int> logo, tabs;
     std::vector<juce::Rectangle<int>> glass, sceneGlass;
     juce::Image scene;
     juce::Rectangle<int> sceneSize;

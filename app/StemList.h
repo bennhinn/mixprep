@@ -20,6 +20,9 @@ public:
     void setOnlyToCheck (bool);
     void setEditable (bool);
     void scrollToTop();
+    void focusList()  { list.grabKeyboardFocus(); }
+    /** Shows the place in the song on this file's clip, from 0 to 1. No file: -1. */
+    void setPlayhead (int file, double where);
 
     /** Indices into the session's files. */
     std::vector<int> getSelectedFiles() const;
@@ -80,5 +83,7 @@ private:
     juce::TextEditor nameEditor;
     int renaming = -1;      // file index
     Drop drop;
+    int playheadFile = -1;
+    double playheadPlace = 0;
     bool editable = true, onlyToCheck = false, takingDragImage = false;
 };

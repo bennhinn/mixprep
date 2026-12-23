@@ -12,6 +12,8 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
+- Space plays the selected stem and pauses it. Click in the large waveform to listen from there.
+  Picking another stem while it plays goes on from the same moment.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
 
 The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how
@@ -31,7 +33,7 @@ internet connection the first time, to fetch JUCE.
 The app is in `build/MixPrepApp_artefacts/Release`, the command-line tool in
 `build/mixprep_artefacts/Release`.
 
-On Linux you also need `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+On Linux you also need `libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 libxrender-dev libfreetype-dev libfontconfig1-dev`.
 
 ## Command-line tool

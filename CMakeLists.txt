@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.7.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ juce_add_binary_data(MixPrepFonts NAMESPACE MixPrepFonts HEADER_NAME MixPrepFont
 # The engine has no UI code, so the app and a later plugin can share it.
 set(ENGINE_SOURCES
     engine/NamingRules.cpp
+    engine/PlaybackSource.cpp
     engine/NameParser.cpp
     engine/AudioAnalyzer.cpp
     engine/SessionScanner.cpp
@@ -55,12 +56,12 @@ juce_add_gui_app(MixPrepApp
     COMPANY_NAME "MixPrep"
     BUNDLE_ID com.mixprep.app
     NEEDS_CURL FALSE)
-target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/StemList.cpp app/Look.cpp)
+target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/StemList.cpp app/Look.cpp app/Player.cpp)
 target_include_directories(MixPrepApp PRIVATE engine app)
 target_compile_definitions(MixPrepApp PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(MixPrepApp
-    PRIVATE MixPrepRules MixPrepFonts juce::juce_audio_formats juce::juce_gui_basics
+    PRIVATE MixPrepRules MixPrepFonts juce::juce_audio_devices juce::juce_audio_formats juce::juce_gui_basics
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 enable_testing()

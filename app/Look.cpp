@@ -1,4 +1,5 @@
 #include "Look.h"
+#include "WaveView.h"
 #include "MixPrepFonts.h"
 
 using juce::Colour;
@@ -231,6 +232,19 @@ void clip (Graphics& g, Rectangle<int> area, float radius, GroupColour colours, 
     });
 }
 
+void playhead (Graphics& g, Rectangle<float> area, float radius, double where)
+{
+    Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (rounded (area, radius));
+    const auto half = juce::jmin (2.0f, area.getHeight() / 20.0f);
+    const auto x = area.getX() + 2.5f + (float) juce::jlimit (0.0, 1.0, where) * (area.getWidth() - 5.0f);
+    const auto line = Rectangle<float> (x - half, area.getY(), 2.0f * half, area.getHeight());
+    g.setColour (text.withAlpha (0.55f));
+    g.fillRoundedRectangle (line.expanded (1.0f, 0.0f), half + 1.0f);
+    g.setColour (juce::Colours::white);
+    g.fillRoundedRectangle (line.reduced (0.0f, 1.0f), half);
+}
+
 Image scene (int width, int height, float scale, const std::vector<Rectangle<int>>& glass)
 {
     const auto w = (float) width, h = (float) height;
@@ -435,4 +449,31 @@ void MixPrepLook::drawTextEditorOutline (Graphics& g, int width, int height, juc
         return;
     g.setColour (look::text);
     g.drawRoundedRectangle (Rectangle<int> (width, height).toFloat().reduced (1.0f), (float) height / 2, 2.0f);
+}
+
+void PlayButton::paintButton (Graphics& g, bool over, bool down)
+{
+    const auto area = getLocalBounds();
+    const auto size = (float) area.getWidth();
+    look::clay (g, area, size / 2, over && ! down ? juce::Colours::white : look::key, down);
+    if (hasKeyboardFocus (false))
+        drawFocus (g, area);
+
+    Path sign;
+    const auto unit = size / 64.0f;
+    if (playing)
+    {
+        sign.addRoundedRectangle (-10.0f, -11.0f, 7.0f, 22.0f, 2.5f);
+        sign.addRoundedRectangle (3.0f, -11.0f, 7.0f, 22.0f, 2.5f);
+    }
+    else
+    {
+        sign.addTriangle (-8.0f, -13.0f, -8.0f, 13.0f, 14.0f, 0.0f);
+        sign = sign.createPathWithRoundedCorners (3.0f);
+    }
+    const auto place = juce::AffineTransform::scale (unit).translated (area.toFloat().getCentre().translated (0, down ? 1.0f : 0.0f));
+    g.setColour (juce::Colours::white);
+    g.fillPath (sign, place.translated (0, 1.4f));
+    g.setColour (look::text);
+    g.fillPath (sign, place);
 }

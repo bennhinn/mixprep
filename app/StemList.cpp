@@ -97,6 +97,22 @@ void StemList::scrollToTop()
     list.getViewport()->setViewPosition (0, 0);
 }
 
+void StemList::setPlayhead (int file, double where)
+{
+    if (file == playheadFile && juce::approximatelyEqual (where, playheadPlace))
+        return;
+    const auto refresh = [this]
+    {
+        for (int row = 0; playheadFile >= 0 && row < (int) rows.size(); ++row)
+            if (rows[(size_t) row].file == playheadFile)
+                list.repaintRow (row);
+    };
+    refresh();
+    playheadPlace = where;
+    if (std::exchange (playheadFile, file) != file)
+        refresh();
+}
+
 const StemFile* StemList::stemAt (int row) const
 {
     return session != nullptr && juce::isPositiveAndBelow (row, (int) rows.size())
@@ -366,6 +382,9 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
 
     const auto clip = c.clip.withSizeKeepingCentre (c.clip.getWidth(), 30);
     look::clip (g, clip, 15.0f, colours, s->audio.overview, String::toHexString ((juce::int64) s->audio.audioHash));
+
+    if (row.file == playheadFile)
+        look::playhead (g, clip.toFloat(), 15.0f, playheadPlace);
 
     if (const auto note = shortNote (*s); note.isNotEmpty())
     {

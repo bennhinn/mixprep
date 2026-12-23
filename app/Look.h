@@ -25,6 +25,9 @@ namespace look
     /** A clay strip with the waveform pressed into it. The id says which waveform it is. */
     void clip (juce::Graphics&, juce::Rectangle<int>, float radius, GroupColour, const std::vector<juce::Range<float>>&, const juce::String& id);
 
+    /** Where in a clip the song is, from 0 to 1. */
+    void playhead (juce::Graphics&, juce::Rectangle<float> clip, float radius, double where);
+
     /** The coloured shapes behind everything, with panels of frosted glass over them. */
     juce::Image scene (int width, int height, float scale, const std::vector<juce::Rectangle<int>>& glass);
 

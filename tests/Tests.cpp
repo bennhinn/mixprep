@@ -1,7 +1,9 @@
+#include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
 #include <functional>
 #include <iostream>
+#include <limits>
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
   #define NOMINMAX
@@ -246,6 +248,59 @@ struct ScanTests : juce::UnitTest
             write ("Sub.wav", 1, length, sine (31, 0.99));
             expectEquals (codes (scan().files[0]), String(), String (length) + " samples");
         }
+
+        beginTest ("Playback converts the sample rate cleanly and protects ears");
+        fresh();
+        {
+            const auto play = [this] (const File& f, double rate, juce::int64 from, int numSamples)
+            {
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
+                PlaybackSource source (std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (f)));
+                source.prepareToPlay (512, rate);
+                source.setNextReadPosition (from);
+                juce::AudioBuffer<float> all (2, numSamples);
+                for (int done = 0; done < numSamples; done += 500)      // not a multiple of the block size
+                    source.getNextAudioBlock ({ &all, done, juce::jmin (500, numSamples - done) });
+                expectEquals (source.getNextReadPosition(), from + numSamples);
+                return all;
+            };
+            const auto tone = [] (double hz, double rate, double i) { return 0.5 * std::sin (juce::MathConstants<double>::twoPi * hz * i / rate); };
+
+            for (auto rates : { std::pair<int, int> { 44100, 48000 }, { 48000, 44100 }, { 96000, 48000 }, { 48000, 48000 } })
+                for (double hz : { 100.0, 1000.0, 10000.0, 18000.0 })
+                {
+                    write ("Tone.wav", 1, rates.first, [&] (int, int i) { return (float) tone (hz, rates.first, i); }, rates.first);
+                    const auto heard = play (dir.getChildFile ("Tone.wav"), rates.second, 5000, 4000);
+                    double worst = 0;
+                    for (int i = 0; i < heard.getNumSamples(); ++i)
+                        for (int ch = 0; ch < 2; ++ch)
+                            worst = juce::jmax (worst, std::abs (heard.getSample (ch, i) - tone (hz, rates.second, 5000.0 + i)));
+                    expect (worst < 0.0005, String (rates.first) + " to " + String (rates.second) + " at " + String (hz) + ": " + String (worst, 6));
+                }
+
+            // What the lower rate can't hold is removed, not folded back as a wrong tone.
+            write ("Tone.wav", 1, 96000, [&] (int, int i) { return (float) tone (30000, 96000, i); }, 96000);
+            expect (play (dir.getChildFile ("Tone.wav"), 48000, 5000, 4000).getMagnitude (0, 4000) < 0.0005f);
+
+            // Before the start and after the end is silence.
+            write ("Tone.wav", 2, 1000, [] (int ch, int) { return ch == 0 ? 0.5f : -0.25f; });
+            const auto end = play (dir.getChildFile ("Tone.wav"), 48000, 0, 2000);
+            expect (std::abs (end.getSample (0, 999) - 0.5f) < 0.001f && std::abs (end.getSample (1, 0) + 0.25f) < 0.001f);
+            expectEquals (end.getMagnitude (1000, 1000), 0.0f);
+
+            // Damaged and far too loud samples.
+            write ("Tone.wav", 1, 48000, [] (int, int i) { return i % 100 == 0 ? std::numeric_limits<float>::quiet_NaN() : i % 100 == 50 ? 90.0f : 0.1f; }, 48000, 32);
+            for (double rate : { 44100.0, 48000.0 })
+            {
+                const auto loud = play (dir.getChildFile ("Tone.wav"), rate, 100, 4000);
+                bool safe = true;
+                for (int i = 0; i < 4000; ++i)
+                    safe = safe && std::isfinite (loud.getSample (0, i)) && std::abs (loud.getSample (0, i)) <= 1.0f;
+                expect (safe);
+            }
+        }
+        fresh();
 
         beginTest ("The waveform overview covers every sample");
         fresh();
