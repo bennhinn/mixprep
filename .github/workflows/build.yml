@@ -17,7 +17,13 @@ jobs:
       - name: Configure
         run: cmake -B build -A x64
       - name: Build
-        run: cmake --build build --config Release --parallel
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel | tee build.log || {
+            grep -E "error [A-Z]+[0-9]+" build.log | sort -u | head -8 | sed 's/^ */::error::/'
+            exit 1
+          }
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Open the app, load stems, close it

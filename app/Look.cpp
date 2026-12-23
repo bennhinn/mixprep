@@ -246,23 +246,23 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
         constexpr int margin = 10;
         const auto blurred = [&] (float amount, auto&& draw)
         {
-            auto small = canvas (w / reduction + 2 * margin, h / reduction + 2 * margin, 1.0f);
+            auto reduced = canvas (w / reduction + 2 * margin, h / reduction + 2 * margin, 1.0f);
             {
-                Graphics sg (small);
+                Graphics sg (reduced);
                 sg.addTransform (juce::AffineTransform::scale (1.0f / reduction).translated ((float) margin, (float) margin));
                 draw (sg);
             }
             juce::ImageConvolutionKernel blur (15);
             blur.createGaussianBlur (amount);
-            auto result = small.createCopy();
-            blur.applyToImage (result, small, small.getBounds());
+            auto result = reduced.createCopy();
+            blur.applyToImage (result, reduced, reduced.getBounds());
             return result;
         };
-        const auto place = [&] (const Image& small)
+        const auto place = [&] (const Image& picture)
         {
             g.setImageResamplingQuality (Graphics::highResamplingQuality);
             g.setOpacity (1.0f);
-            g.drawImageTransformed (small, juce::AffineTransform::translation ((float) -margin, (float) -margin).scaled (reduction));
+            g.drawImageTransformed (picture, juce::AffineTransform::translation ((float) -margin, (float) -margin).scaled (reduction));
         };
         const auto frosted = blurred (3.4f, [&] (Graphics& sg) { backdrop (sg, w, h); });
         place (blurred (1.8f, [&] (Graphics& sg)

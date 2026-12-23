@@ -256,13 +256,13 @@ struct ScanTests : juce::UnitTest
             write ("Bass.wav", 2, length, [=] (int ch, int i) { return i == 0 ? 0.5f : i == length - 1 ? -0.25f : i == middle && ch == 1 ? 0.75f : 0.0f; });
             const auto facts = scan().files[0].audio;
             const auto& o = facts.overview;
-            const auto near = [] (float x, double y) { return std::abs (x - y) < 0.001; };
+            const auto isClose = [] (float x, double y) { return std::abs (x - y) < 0.001; };
             expectEquals ((int) o.size(), juce::jmin (length, AudioFacts::overviewSize));
-            expect (near (o.front().getEnd(), 0.5) && near (o.back().getStart(), -0.25));
-            expect (near (o[(size_t) ((juce::int64) middle * (int) o.size() / length)].getEnd(), 0.75), String (length));
+            expect (isClose (o.front().getEnd(), 0.5) && isClose (o.back().getStart(), -0.25));
+            expect (isClose (o[(size_t) ((juce::int64) middle * (int) o.size() / length)].getEnd(), 0.75), String (length));
             int busy = 0;
             for (auto& column : o)
-                busy += ! column.isEmpty() || ! near (column.getStart(), 0);
+                busy += ! column.isEmpty() || ! isClose (column.getStart(), 0);
             expectEquals (busy, 3);
         }
 
