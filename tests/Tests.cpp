@@ -464,6 +464,15 @@ struct ScanTests : juce::UnitTest
                 expect (exportSession (scan(), out, stopped).error.isNotEmpty());
                 expectEquals (tree (out), complete);
                 expect (! work.exists() && ! second.exists());
+
+                // The same while the song file is being written.
+                bool writingSong = false;
+                stopped.songFile = true;
+                stopped.onProgress = [&] (int, int, const String& step) { writingSong = step.startsWith ("song file"); };
+                stopped.shouldStop = [&] { return writingSong; };
+                expect (exportSession (scan(), out, stopped).error.isNotEmpty() && writingSong);
+                expectEquals (tree (out), complete);
+                expect (! work.exists() && ! second.exists());
             }
 
             // Without the option, the old song file would no longer match, so it goes too.

@@ -12,8 +12,8 @@ struct ExportOptions
     bool groupFolders = true;           // "01 Drums/01_Kick In.wav"
     bool songFile = false;              // also write a .dawproject with folder tracks
     bool groupBuses = true;             // in the song file, route each folder through its own bus
-    std::function<void (int done, int total, const juce::String& name)> onProgress;
-    std::function<bool()> shouldStop;   // checked between files; stopping leaves any earlier export as it was
+    std::function<void (int done, int total, const juce::String& name)> onProgress;     // in steps; a song file doubles them
+    std::function<bool()> shouldStop;   // checked often; stopping leaves any earlier export as it was
 };
 
 struct ExportedFile

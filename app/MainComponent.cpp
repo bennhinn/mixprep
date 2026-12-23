@@ -97,7 +97,7 @@ std::function<void (int, int, const String&)> MainComponent::progressReporter (c
             if (safe == nullptr || ! safe->busy || safe->worker.threadShouldExit())
                 return;
             safe->progress = (double) done / juce::jmax (1, total);
-            safe->setStatus (verb + " " + String (done + 1) + " of " + String (total) + ":  " + name, look::text);
+            safe->setStatus (verb + ", " + String (100 * done / juce::jmax (1, total)) + "%:  " + name, look::text);
         });
     };
 }

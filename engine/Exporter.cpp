@@ -2,6 +2,7 @@
 #include "Report.h"
 #include "SongFile.h"
 #include <cmath>
+#include <cstring>
 
 namespace mixprep
 {
@@ -68,11 +69,30 @@ namespace
         }
     }
 
+    /** Like File::hasIdenticalContentTo, which is slow for big files on Windows: it reads 4 KB at a time. */
+    bool sameContent (const File& a, const File& b)
+    {
+        juce::FileInputStream inA (a), inB (b);
+        if (! inA.openedOk() || ! inB.openedOk() || inA.getTotalLength() != inB.getTotalLength())
+            return false;
+
+        constexpr int bigBlock = 1 << 20;
+        juce::HeapBlock<char> dataA (bigBlock), dataB (bigBlock);
+        for (auto left = inA.getTotalLength(); left > 0;)
+        {
+            const auto n = (int) juce::jmin ((int64) bigBlock, left);
+            if (inA.read (dataA, n) != n || inB.read (dataB, n) != n || std::memcmp (dataA, dataB, (size_t) n) != 0)
+                return false;
+            left -= n;
+        }
+        return true;
+    }
+
     String copyExactly (const File& from, const File& to)
     {
         if (! from.copyFileTo (to))
             return "Couldn't be copied; check that the drive isn't full or read-only";
-        if (! from.hasIdenticalContentTo (to))
+        if (! sameContent (from, to))
             return "The copy didn't match the original";
         return {};
     }
@@ -405,21 +425,25 @@ ExportResult exportSession (const Session& session, const File& destination, con
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
+    const auto stopIfAsked = [&]
+    {
+        if (! options.shouldStop || ! options.shouldStop())
+            return false;
+        removeWorkFolder (work);
+        result.files.clear();
+        result.folder = destination;
+        result.error = "Stopped. Nothing was exported";
+        return true;
+    };
     String group, subfolder;
     int folderNumber = 0;
     for (auto& s : session.files)
         if (s.number > 0)
         {
-            if (options.shouldStop && options.shouldStop())
-            {
-                removeWorkFolder (work);
-                result.files.clear();
-                result.folder = destination;
-                result.error = "Stopped. Nothing was exported";
+            if (stopIfAsked())
                 return result;
-            }
             if (options.onProgress)
-                options.onProgress ((int) result.files.size(), total, s.proposedFileName);
+                options.onProgress ((int) result.files.size(), options.songFile ? total * 2 : total, s.proposedFileName);
 
             if (options.groupFolders && (folderNumber == 0 || s.name.group != group))
             {
@@ -434,9 +458,9 @@ ExportResult exportSession (const Session& session, const File& destination, con
     const auto songName = File::createLegalFileName (session.folder.getFileName()) + ".dawproject";
     if (options.songFile)
     {
-        if (options.onProgress)
-            options.onProgress (total - 1, total, "the song file (this can take a moment)");
-        result.songFileError = writeSongFile (session, result, finished.getChildFile (songName), options.groupBuses);
+        result.songFileError = writeSongFile (session, result, finished.getChildFile (songName), options);
+        if (stopIfAsked())
+            return result;
     }
 
     // An incomplete export doesn't push out a complete one.

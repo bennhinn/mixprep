@@ -9,10 +9,11 @@ juce::String groupColour (int groupIndex);
 
 /** Writes the exported stems as one .dawproject file: every group is a coloured folder track,
     and every stem is an unstretched clip that starts at zero.
-    With buses, each group plays through its own bus at 0 dB into the main output.
+    With options.groupBuses, each group plays through its own bus at 0 dB into the main output.
 
     Studio One 6.5+, Fender Studio Pro, Cubase 14 and Bitwig can open the format; see
-    https://github.com/bitwig/dawproject. Returns an error message, or an empty string. */
-juce::String writeSongFile (const Session&, const ExportResult&, const juce::File& destination, bool withBuses);
+    https://github.com/bitwig/dawproject. Returns an error message, or an empty string.
+    When options.shouldStop returns true it gives up and returns an error. */
+juce::String writeSongFile (const Session&, const ExportResult&, const juce::File& destination, const ExportOptions&);
 
 } // namespace mixprep

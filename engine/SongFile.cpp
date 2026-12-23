@@ -1,4 +1,5 @@
 #include "SongFile.h"
+#include "StoredZip.h"
 
 namespace mixprep
 {
@@ -167,37 +168,38 @@ namespace
     }
 }
 
-String writeSongFile (const Session& session, const ExportResult& result, const juce::File& destination, bool withBuses)
+String writeSongFile (const Session& session, const ExportResult& result, const juce::File& destination, const ExportOptions& options)
 {
     juce::int64 bytes = 0;
     for (auto& f : result.files)
         if (f.error.isEmpty())
             bytes += result.folder.getChildFile (f.fileName).getSize();
-    // The zip container used here can't address more than 4 GB.
-    if (bytes > 4000000000ll)
+    if (bytes > StoredZip::maxSize)
         return "The song is over 4 GB, which is too big for one song file; use the folders instead";
 
-    juce::ZipFile::Builder zip;
-    const auto now = juce::Time::getCurrentTime();
+    StoredZip zip (destination);
     const auto addXml = [&] (const XmlElement& xml, const char* name)
     {
         juce::MemoryOutputStream text;
         xml.writeTo (text, XmlElement::TextFormat().withoutHeader());
         const auto full = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + text.toUTF8() + "\n";
-        zip.addEntry (std::make_unique<juce::MemoryInputStream> (full.toRawUTF8(), full.getNumBytesAsUTF8(), true), 9, name, now);
+        juce::MemoryInputStream in (full.toRawUTF8(), full.getNumBytesAsUTF8(), false);
+        return zip.add (name, in);
     };
 
-    addXml (*makeProject (session, result, withBuses), "project.xml");
     XmlElement meta ("MetaData");
     meta.createNewChildElement ("Title")->addTextElement (session.folder.getFileName());
-    addXml (meta, "metadata.xml");
-    for (auto& f : result.files)
+    bool ok = addXml (*makeProject (session, result, options.groupBuses), "project.xml") && addXml (meta, "metadata.xml");
+    const auto total = (int) result.files.size();
+    for (int i = 0; ok && i < total; ++i)
+    {
+        const auto& f = result.files[(size_t) i];
+        if (options.onProgress)
+            options.onProgress (total + i, total * 2, "song file, " + f.stem->name.cleanName);
         if (f.error.isEmpty())
-            zip.addFile (result.folder.getChildFile (f.fileName), 0, audioPath (f));
-
-    auto stream = destination.createOutputStream();
-    const bool ok = stream != nullptr && zip.writeToStream (*stream, nullptr) && stream->getStatus().wasOk();
-    stream.reset();
+            ok = zip.add (audioPath (f), result.folder.getChildFile (f.fileName), options.shouldStop);
+    }
+    ok = zip.finish() && ok;
 
     // Every entry has to be there again, at its full size, before calling it done.
     const juce::ZipFile check (destination);
