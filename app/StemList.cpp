@@ -36,6 +36,10 @@ void StemList::setSession (const Session* newSession, const std::vector<int>& se
     finishRenaming (false);
     session = newSession;
     rows.clear();
+    songLength = 0;
+    if (session != nullptr)
+        for (auto& s : session->files)
+            songLength = juce::jmax (songLength, s.audio.readable ? s.audio.seconds() : 0.0);
     juce::SparseSet<int> selection;
 
     for (int i = 0; session != nullptr && i < (int) session->files.size(); ++i)
@@ -97,20 +101,58 @@ void StemList::scrollToTop()
     list.getViewport()->setViewPosition (0, 0);
 }
 
-void StemList::setPlayhead (int file, double where)
+void StemList::setPlayhead (double seconds)
 {
-    if (file == playheadFile && juce::approximatelyEqual (where, playheadPlace))
+    if (juce::approximatelyEqual (seconds, playhead))
         return;
     const auto refresh = [this]
     {
-        for (int row = 0; playheadFile >= 0 && row < (int) rows.size(); ++row)
-            if (rows[(size_t) row].file == playheadFile)
-                list.repaintRow (row);
+        if (playhead < 0 || songLength <= 0)
+            return;
+        const auto lane = columnsFor ({ list.getVisibleRowWidth(), rowHeight }).clip;
+        list.repaint (lane.getX() + juce::roundToInt (playhead / songLength * lane.getWidth()) - 6, 0, 12, list.getHeight());
     };
     refresh();
-    playheadPlace = where;
-    if (std::exchange (playheadFile, file) != file)
-        refresh();
+    playhead = seconds;
+    refresh();
+}
+
+void StemList::setWholeSong (bool shouldBe)
+{
+    finishRenaming (true);
+    wholeSong = shouldBe;
+    list.repaint();
+}
+
+bool StemList::isHeard (const StemFile& s) const
+{
+    return soloed.empty() ? muted.count (s.relativePath) == 0 : soloed.count (s.relativePath) > 0;
+}
+
+void StemList::forgetMutes()
+{
+    muted.clear();
+    soloed.clear();
+}
+
+void StemList::toggle (std::set<String>& wanted, std::set<String>& other, const std::vector<int>& files)
+{
+    std::vector<String> paths;
+    for (auto f : files)
+        if (session->files[(size_t) f].audio.readable)
+            paths.push_back (session->files[(size_t) f].relativePath);
+    const bool allOn = std::all_of (paths.begin(), paths.end(), [&] (auto& p) { return wanted.count (p) > 0; });
+    for (auto& p : paths)
+    {
+        other.erase (p);
+        if (allOn)
+            wanted.erase (p);
+        else
+            wanted.insert (p);
+    }
+    list.repaint();
+    if (onHeardChange && ! paths.empty())
+        onHeardChange();
 }
 
 const StemFile* StemList::stemAt (int row) const
@@ -196,18 +238,37 @@ void StemList::showGroupMenu()
 
 void StemList::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu() && stemAt (row) != nullptr)
+    if (stemAt (row) == nullptr)
+        return;
+    const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight });
+    if (e.mods.isPopupMenu())
         showGroupMenu();
+    else if (wholeSong && c.mute.expanded (2, 6).contains (e.getPosition()))
+        toggle (muted, soloed, { rows[(size_t) row].file });
+    else if (wholeSong && c.solo.expanded (2, 6).contains (e.getPosition()))
+        toggle (soloed, muted, { rows[(size_t) row].file });
 }
 
-void StemList::listBoxItemDoubleClicked (int, const juce::MouseEvent&)  { startRenaming(); }
-void StemList::returnKeyPressed (int)                                   { startRenaming(); }
+void StemList::listBoxItemDoubleClicked (int, const juce::MouseEvent& e)
+{
+    const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight });
+    if (! wholeSong || ! c.mute.getUnion (c.solo).expanded (4, 6).contains (e.getPosition()))
+        startRenaming();
+}
+
+void StemList::returnKeyPressed (int)  { startRenaming(); }
 
 bool StemList::keyPressed (const juce::KeyPress& key)
 {
-    if (key != juce::KeyPress::F2Key)
+    const auto letter = key.getModifiers().isAnyModifierKeyDown() ? 0 : juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) key.getKeyCode());
+    if (key == juce::KeyPress::F2Key)
+        startRenaming();
+    else if (wholeSong && letter == 'm')
+        toggle (muted, soloed, getSelectedFiles());
+    else if (wholeSong && letter == 's')
+        toggle (soloed, muted, getSelectedFiles());
+    else
         return false;
-    startRenaming();
     return true;
 }
 
@@ -283,7 +344,7 @@ void StemList::paintOverChildren (juce::Graphics& g)
     g.fillRoundedRectangle (line.toFloat(), 3.0f);
 }
 
-StemList::Columns StemList::columnsFor (juce::Rectangle<int> area)
+StemList::Columns StemList::columnsFor (juce::Rectangle<int> area) const
 {
     Columns c;
     area.removeFromLeft (4);
@@ -294,9 +355,23 @@ StemList::Columns StemList::columnsFor (juce::Rectangle<int> area)
     area.removeFromLeft (10);
     c.number = area.removeFromLeft (30);
     c.name = area.removeFromLeft (juce::jlimit (150, 280, area.proportionOfWidth (0.31f)));
-    area.removeFromLeft (12);
-    c.clip = area;
+    area.removeFromLeft (wholeSong ? 6 : 12);
+    if (wholeSong)
+    {
+        c.mute = area.removeFromLeft (26).withSizeKeepingCentre (26, 26);
+        area.removeFromLeft (4);
+        c.solo = area.removeFromLeft (26).withSizeKeepingCentre (26, 26);
+        area.removeFromLeft (10);
+    }
+    c.clip = area.withSizeKeepingCentre (area.getWidth(), 30);
     return c;
+}
+
+/** As long as the stem is, compared with the longest one. */
+juce::Rectangle<int> StemList::clipFor (const StemFile& s, juce::Rectangle<int> lane) const
+{
+    const auto share = s.audio.readable && songLength > 0 ? s.audio.seconds() / songLength : 1.0;
+    return lane.withWidth (juce::jlimit (juce::jmin (30, lane.getWidth()), lane.getWidth(), juce::roundToInt (share * lane.getWidth())));
 }
 
 void StemList::resized()
@@ -380,18 +455,41 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
         g.drawText (s->proposedFileName.upToFirstOccurrenceOf ("_", false, false), c.number, left);
     look::embossedText (g, s->audio.readable ? s->name.cleanName : s->file.getFileName(), c.name, left);
 
-    const auto clip = c.clip.withSizeKeepingCentre (c.clip.getWidth(), 30);
+    const auto clip = clipFor (*s, c.clip);
+    if (clip.getWidth() < c.clip.getWidth() - 2)
+        look::well (g, c.clip, 15.0f, look::theme().groove);
+    const bool silenced = wholeSong && s->audio.readable && ! isHeard (*s);
+    if (silenced)
+        g.beginTransparencyLayer (0.3f);
     look::clip (g, clip, 15.0f, colours, s->audio.overview, String::toHexString ((juce::int64) s->audio.audioHash));
+    if (silenced)
+        g.endTransparencyLayer();
 
-    if (row.file == playheadFile)
-        look::playhead (g, clip.toFloat(), 15.0f, playheadPlace);
+    if (wholeSong && s->audio.readable)
+        for (const bool solo : { false, true })
+        {
+            const auto area = solo ? c.solo : c.mute;
+            const bool on = (solo ? soloed : muted).count (s->relativePath) > 0;
+            look::clay (g, area, 10.0f, on ? (solo ? look::sun : look::coral) : look::theme().key, false, 0.3f);
+            g.setFont (look::font (14.0f, true));
+            g.setColour (on ? look::ink : look::theme().text.withAlpha (0.8f));
+            g.drawText (solo ? "S" : "M", area, juce::Justification::centred);
+        }
+
+    if (playhead >= 0 && songLength > 0)
+    {
+        if (wholeSong)
+            look::songLine (g, (float) c.clip.getX() + (float) (playhead / songLength) * (float) c.clip.getWidth(), juce::Rectangle<int> (width, height).toFloat());
+        else if (selected && s->audio.readable && playhead <= s->audio.seconds())
+            look::playhead (g, clip.toFloat(), 15.0f, playhead / juce::jmax (0.001, s->audio.seconds()));
+    }
 
     if (const auto note = shortNote (*s); note.isNotEmpty())
     {
         const auto font = look::font (13.0f);
         g.setFont (font);
-        const auto w = juce::jmin (clip.getWidth() - 8, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, note)) + 24);
-        const auto tag = clip.withTrimmedRight (4).removeFromRight (w).reduced (0, 4);
+        const auto w = juce::jmin (c.clip.getWidth() - 8, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, note)) + 24);
+        const auto tag = c.clip.withTrimmedRight (4).removeFromRight (w).reduced (0, 4);
         g.setColour (look::ink.withAlpha (0.25f));
         g.fillRoundedRectangle (tag.toFloat().translated (0, 1.0f), 11.0f);
         g.setColour (look::cream);
@@ -411,6 +509,11 @@ void StemList::selectedRowsChanged (int)
 
 String StemList::getTooltipForRow (int index)
 {
+    const auto mouse = list.getMouseXYRelative().x;
+    if (const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight }); wholeSong && mouse >= c.mute.getX() - 2 && mouse < c.solo.getRight() + 2)
+        return mouse < c.solo.getX() - 2 ? "Mute (M). Only for listening: the export stays the same."
+                                         : "Solo (S). Only for listening: the export stays the same.";
+
     juce::StringArray lines;
     if (auto* s = stemAt (index))
         for (auto& i : s->issues)
@@ -421,5 +524,10 @@ String StemList::getTooltipForRow (int index)
 String StemList::getNameForRow (int index)
 {
     auto* s = stemAt (index);
-    return s == nullptr ? String() : headingOf (*s) + ": " + s->name.cleanName + ", from " + s->relativePath;
+    if (s == nullptr)
+        return {};
+    auto name = headingOf (*s) + ": " + s->name.cleanName + ", from " + s->relativePath;
+    if (wholeSong)
+        name << (soloed.count (s->relativePath) > 0 ? ", solo" : isHeard (*s) ? "" : ", silent while listening");
+    return name;
 }

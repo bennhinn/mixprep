@@ -13,8 +13,11 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
 - The sun and moon at the top right switch between a light and a dark look.
-- Space plays the selected stem and pauses it. Click in the large waveform to listen from there.
-  Picking another stem while it plays goes on from the same moment.
+- Space plays and pauses. Click in the large waveform to listen from there.
+  **Selected** plays the stems you select, and picking others while it plays goes on from the same
+  moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. They only
+  change what you hear: every stem is exported. If the stems are too loud together, playback is
+  turned down, never the files.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
 
 The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how

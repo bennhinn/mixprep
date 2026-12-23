@@ -28,7 +28,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &openButton, &allButton, &checkButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &openButton, &allButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -43,6 +43,24 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         b->onClick = [this] { stems.setOnlyToCheck (checkButton.getToggleState()); };
     }
     allButton.setToggleState (true, juce::dontSendNotification);
+    for (auto* b : { &selectedButton, &songButton })
+    {
+        b->getProperties().set ("tab", true);
+        b->setRadioGroupId (2);
+        b->setClickingTogglesState (true);
+    }
+    (settings.getBoolValue ("wholeSong") ? songButton : selectedButton).setToggleState (true, juce::dontSendNotification);
+    stems.setWholeSong (wholeSong());
+    songButton.onStateChange = [this]
+    {
+        if (settings.getBoolValue ("wholeSong") == wholeSong())
+            return;
+        settings.setValue ("wholeSong", wholeSong());
+        stems.setWholeSong (wholeSong());
+        updateDetails();
+    };
+    selectedButton.setTooltip ("Play only the stems you select in the list");
+    songButton.setTooltip ("Play all stems together, with mute and solo in the list");
     checkButton.setTooltip ("Stems with a note, or where MixPrep isn't sure of the group");
     openButton.onClick = [this] { chooseStems(); };
     targetButton.onClick = [this] { chooseDestination(); };
@@ -84,6 +102,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     stems.onSelectionChange = [this] { updateDetails(); };
     stems.onRename = [this] (int file, const String& name) { renameStem (file, name); };
     stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
+    stems.onHeardChange = [this] { updateListening(); };
     addAndMakeVisible (stems);
     addAndMakeVisible (progressBar);
     addAndMakeVisible (themeSwitch);
@@ -99,11 +118,27 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     playButton.onClick = [this] { togglePlayback(); };
     wave.onSeek = [this] (double where)
     {
-        if (auto* s = playableStem())
-            player.seek (where * s->audio.seconds());
+        player.seek (where * listenLength);
     };
     player.onMove = [this] { updatePlayback(); };
-    player.onError = [this] (const String& text) { setStatus (text + ".", look::Tone::warning); };
+    player.onProblem = [this] (const String& text) { setStatus (text + ".", look::Tone::warning); };
+    player.onTurnedDown = [this] (double decibels)
+    {
+        const String start ("Playing ");
+        const bool showing = status.getText().startsWith (start);
+        const bool important = statusTone != look::Tone::soft && statusTone != look::Tone::text;     // such as an export's result
+        if (busy || (! showing && (decibels <= 0 || important)))
+            return;
+        if (! showing)
+        {
+            statusBefore = status.getText();
+            toneBefore = statusTone;
+        }
+        if (decibels > 0)
+            setStatus (start + String (juce::jmax (0.1, decibels), 1) + " dB quieter, so it doesn't distort. Your files stay the same.", look::Tone::soft);
+        else
+            setStatus (statusBefore, toneBefore);
+    };
     progressBar.setPercentageDisplay (false);
 
     setWantsKeyboardFocus (true);
@@ -224,6 +259,7 @@ void MainComponent::openFolder (const File& folder)
 void MainComponent::showSession (Session&& s)
 {
     stems.setSession (nullptr);
+    stems.forgetMutes();
     session = std::make_unique<Session> (std::move (s));
     suggested = std::make_unique<Session> (*session);
     undoSteps.clear();
@@ -384,13 +420,16 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 }
 
 //==============================================================================
-const StemFile* MainComponent::playableStem() const
+std::vector<const StemFile*> MainComponent::stemsToPlay() const
 {
+    std::vector<const StemFile*> found;
+    if (! hasSession())
+        return found;
     const auto selected = stems.getSelectedFiles();
-    if (! hasSession() || selected.size() != 1)
-        return nullptr;
-    const auto& s = session->files[(size_t) selected[0]];
-    return s.audio.readable ? &s : nullptr;
+    for (int i = 0; i < (int) session->files.size(); ++i)
+        if (session->files[(size_t) i].audio.readable && (wholeSong() || std::find (selected.begin(), selected.end(), i) != selected.end()))
+            found.push_back (&session->files[(size_t) i]);
+    return found;
 }
 
 void MainComponent::togglePlayback()
@@ -398,30 +437,68 @@ void MainComponent::togglePlayback()
     if (player.isPlaying())
         player.pause();
     else
-        playSelected();
+        play();
 }
 
-void MainComponent::playSelected()
+void MainComponent::play()
 {
-    if (auto* s = playableStem())
-        if (const auto error = player.play (s->file); error.isNotEmpty())
-            setStatus ("Can't play this. " + error + ".", look::Tone::warning);
+    Player::Stems wanted;
+    for (auto* s : stemsToPlay())
+        wanted.push_back ({ s->file, s->audio.seconds(), ! wholeSong() || stems.isHeard (*s) });
+    if (wanted.empty())
+        return player.pause();
+    if (const auto error = player.play (wanted, wholeSong()); error.isNotEmpty())
+        setStatus ("Can't play this. " + error + ".", look::Tone::warning);
+}
+
+/** One waveform for several stems: the loudest of them everywhere. */
+static std::vector<juce::Range<float>> combine (const std::vector<const StemFile*>& files, double seconds)
+{
+    std::vector<juce::Range<float>> all ((size_t) AudioFacts::overviewSize);
+    for (auto* s : files)
+    {
+        const auto& own = s->audio.overview;
+        const auto step = own.empty() || s->audio.seconds() <= 0 ? 0.0 : seconds / (double) all.size() / s->audio.seconds() * (double) own.size();
+        for (size_t i = 0; step > 0 && i < all.size(); ++i)
+        {
+            const auto from = (size_t) ((double) i * step), to = juce::jmax (from + 1, (size_t) ((double) (i + 1) * step));
+            for (auto k = from; k < juce::jmin (to, own.size()); ++k)
+                all[i] = all[i].getUnionWith (own[k]);
+        }
+    }
+    return all;
+}
+
+/** Call this when what there is to hear may have changed. Playback goes on from the same moment. */
+void MainComponent::updateListening()
+{
+    const auto files = stemsToPlay();
+    listenLength = 0;
+    String id;
+    bool sameGroup = true;
+    for (auto* s : files)
+    {
+        listenLength = juce::jmax (listenLength, s->audio.seconds());
+        sameGroup = sameGroup && s->name.group == files.front()->name.group;
+        id << String::toHexString ((juce::int64) s->audio.audioHash);
+    }
+    if (files.size() == 1)
+        wave.show (files.front()->audio.overview, StemList::colourOf (*files.front()), id);
+    else if (! files.empty())
+        wave.show (combine (files, listenLength), look::groupColour (sameGroup ? files.front()->name.group : String(), true), "all" + String (id.hashCode64()));
+
+    if (player.isPlaying())
+        play();
+    updatePlayback();
 }
 
 void MainComponent::updatePlayback()
 {
     playButton.setPlaying (player.isPlaying());
-    auto* s = playableStem();
-    if (s == nullptr)
-    {
-        stems.setPlayhead (-1, 0);
-        return;
-    }
-    const auto length = s->audio.seconds(), now = juce::jmin (player.getPosition(), length);
-    const auto where = length > 0 ? now / length : 0.0;
-    wave.setPlayhead (where);
-    stems.setPlayhead (player.isPlaying() || now > 0 ? stems.getSelectedFiles().front() : -1, where);
-    playTime.setText (formatTime (now) + " / " + formatTime (length), juce::dontSendNotification);
+    const auto now = juce::jmin (player.getPosition(), listenLength);
+    wave.setPlayhead (listenLength > 0 ? now / listenLength : 0.0);
+    stems.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
+    playTime.setText (formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
 }
 
 void MainComponent::startExport()
@@ -554,15 +631,7 @@ void MainComponent::updateDetails()
         text = selected.empty() ? "Click one to see its details. Double-click a name to change it, and drag stems to reorder them or move them to another group."
                                 : "Drag them to another place, or change their group.";
     }
-    if (auto* playable = playableStem())
-    {
-        wave.show (playable->audio.overview, StemList::colourOf (*playable), String::toHexString ((juce::int64) playable->audio.audioHash));
-        if (player.isPlaying() && player.getFile() != playable->file)
-            playSelected();             // from the same moment
-    }
-    else
-        player.pause();
-    updatePlayback();
+    updateListening();
 
     stemName.setText (name, juce::dontSendNotification);
     stemName.setTooltip (name);
@@ -605,9 +674,10 @@ void MainComponent::updateControls()
 void MainComponent::resized()
 {
     glass.clear();
-    logo = tabs = {};
-    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &playTime })
-        c->setVisible (playableStem() != nullptr);
+    logo = tabs = listenTabs = {};
+    const bool canListen = ! stemsToPlay().empty();
+    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &playTime, &selectedButton, &songButton })
+        c->setVisible (canListen);
     playTime.setVisible (false);
     auto area = getLocalBounds().reduced (24, 20);
     themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
@@ -687,30 +757,35 @@ void MainComponent::resized()
         confirmButton.setBounds (right.removeFromBottom (54).expanded (6, 0));
 
     auto infoHeight = stemInfo.getText().isEmpty() ? 0 : 40;
-    if (playableStem() != nullptr)
+    if (canListen)
     {
         // The button lies half on the waveform. In a low window they are side by side instead.
-        const int room = right.getHeight() - (36 + 36 + infoHeight + 10 + 44);
+        const int room = right.getHeight() - (44 + 36 + infoHeight + 10 + 44);
         if (room >= 60)
         {
             const auto large = right.removeFromTop (juce::jmin (132, room));
             wave.setBounds (large);
             playButton.setBounds (large.getX() + 14, large.getBottom() - 32, 64, 64);
-            const auto below = right.removeFromTop (36);
-            playTime.setBounds (below.withTrimmedLeft (90).withTrimmedTop (4).withHeight (22));
+            const auto below = right.removeFromTop (44);
+            listenTabs = below.withTrimmedLeft (below.getWidth() - 144).withTrimmedTop (6).withHeight (32);
+            playTime.setBounds (below.withTrimmedLeft (86).withTrimmedRight (144 + 4).withTrimmedTop (11).withHeight (22));
             playTime.setVisible (true);
         }
         else
         {
             auto row = right.removeFromTop (46);
             playButton.setBounds (row.removeFromLeft (46));
-            wave.setBounds (row.withTrimmedLeft (12));
+            listenTabs = row.removeFromRight (144).withSizeKeepingCentre (144, 32);
+            wave.setBounds (row.withTrimmedLeft (10).withTrimmedRight (10));
             right.removeFromTop (4);
             right.removeFromBottom (6);
             if (right.getHeight() < 36 + 40 + 10 + 22)
                 infoHeight = 0;
         }
     }
+    auto inListenTabs = listenTabs;
+    selectedButton.setBounds (inListenTabs.removeFromLeft (84).withTrimmedBottom (-2));
+    songButton.setBounds (inListenTabs.withTrimmedBottom (-2));
     stemName.setBounds (right.removeFromTop (juce::jlimit (32, 36, right.getHeight() / 2)));
     stemInfo.setBounds (right.removeFromTop (infoHeight));
     right.removeFromTop (juce::jlimit (0, 10, right.getHeight() - 24));
@@ -758,6 +833,8 @@ void MainComponent::paint (juce::Graphics& g)
     }
 
     look::well (g, tabs, 23.0f, look::theme().groove);
+    if (! listenTabs.isEmpty())
+        look::well (g, listenTabs, 16.0f, look::theme().groove);
 }
 
 void MainComponent::timerCallback()

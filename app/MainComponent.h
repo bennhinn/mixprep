@@ -51,9 +51,11 @@ private:
     void showSession (mixprep::Session&&);
     void startExport();
     void togglePlayback();
-    void playSelected();
+    void play();
     void updatePlayback();
-    const mixprep::StemFile* playableStem() const;      // the selected one
+    void updateListening();
+    std::vector<const mixprep::StemFile*> stemsToPlay() const;      // all, or the selected ones
+    bool wholeSong() const  { return songButton.getToggleState(); }
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
@@ -90,9 +92,10 @@ private:
     WaveView wave;
     PlayButton playButton;
     ThemeSwitch themeSwitch;
-    look::Tone statusTone = look::Tone::text;
+    look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
+    juce::String statusBefore;
     Player player;
-    juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, undoButton { "Undo" }, resetButton { "Reset" },
+    juce::TextButton openButton { "Choose a folder" }, allButton, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" };
     juce::ToggleButton songToggle { "Song file for Studio One" },
@@ -101,7 +104,8 @@ private:
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
 
-    juce::Rectangle<int> logo, tabs;
+    double listenLength = 0;        // seconds
+    juce::Rectangle<int> logo, tabs, listenTabs;
     std::vector<juce::Rectangle<int>> glass, sceneGlass;
     juce::Image scene;
     juce::Rectangle<int> sceneSize;

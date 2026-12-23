@@ -1,10 +1,6 @@
 #include "Player.h"
 
-Player::Player()
-{
-    formats.registerBasicFormats();
-    output.setSource (&transport);
-}
+Player::Player()   { output.setSource (&mixer); }
 
 Player::~Player()
 {
@@ -28,47 +24,41 @@ juce::String Player::openOutput()
     return {};
 }
 
-juce::String Player::play (const juce::File& next)
+juce::String Player::play (const Stems& stems, bool wholeSong)
 {
-    if (playing && next == file)
-        return {};
-    if (playing)
-        position = transport.getCurrentPosition();
-    playing = false;
-
-    const auto fail = [this] (const juce::String& error)
+    auto error = openOutput();
+    if (error.isEmpty() && std::none_of (stems.begin(), stems.end(), [] (auto& s) { return s.file.existsAsFile(); }))
+        error = stems.size() == 1 ? "The file isn't there any more" : "The files aren't there any more";
+    if (error.isNotEmpty())
     {
+        pause();
         if (onMove)
             onMove();
         return error;
-    };
-    if (const auto error = openOutput(); error.isNotEmpty())
-        return fail (error);
-
-    // The file is converted to the output's rate, so a new rate means loading it again.
-    const auto rate = devices.getCurrentAudioDevice()->getCurrentSampleRate();
-    if (source == nullptr || next != file || ! juce::approximatelyEqual (rate, outputRate))
-    {
-        unload();
-        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (next));
-        if (reader == nullptr || reader->sampleRate <= 0)
-            return fail (next.existsAsFile() ? "The file couldn't be opened" : "The file isn't there any more");
-        file = next;
-        length = (double) reader->lengthInSamples / reader->sampleRate;
-        outputRate = rate;
-        source = std::make_unique<mixprep::PlaybackSource> (std::move (reader));
-        source->prepareToPlay (0, rate);
-        readAhead.startThread();
-        transport.setSource (source.get(), 65536, &readAhead);
     }
 
-    if (position >= length - 0.05)
-        position = 0;
-    transport.setPosition (position);
-    transport.start();
+    // The song, and stems that are played again, stay as quiet as they had to be before.
+    std::vector<juce::File> wanted;
+    for (auto& s : stems)
+        wanted.push_back (s.file);
+    if (wholeSong || song || wanted != files)
+        mixer.setTrim (wholeSong ? songTrim : 1.0f);
+    files = std::move (wanted);
+    song = wholeSong;
+    toldUnreadable = false;
+
+    double length = 0;
+    for (auto& s : stems)
+        length = juce::jmax (length, s.seconds);
+    if (mixer.getPosition() >= length - 0.05)
+        mixer.setPosition (0);
+    mixer.setStems (stems);
+    if (! playing)
+        mixer.start();
     playing = true;
     stuckFor = 0;
     startTimerHz (30);
+    reportTrim();
     if (onMove)
         onMove();
     return {};
@@ -78,10 +68,8 @@ void Player::pause()
 {
     if (! playing)
         return;
-    position = juce::jmin (transport.getCurrentPosition(), length);
     playing = false;
-    if (devices.getCurrentAudioDevice() != nullptr)
-        transport.stop();       // waits for a short fade
+    mixer.stop();
     pausedAt = juce::Time::getMillisecondCounter();
     startTimer (1000);
     if (onMove)
@@ -90,78 +78,87 @@ void Player::pause()
 
 void Player::reset()
 {
-    pause();
+    if (playing)
+    {
+        pause();
+        juce::Thread::sleep (30);       // for the short fade
+    }
     closeAll();
-    file = juce::File();
-    position = length = 0;
+    mixer.setPosition (0);
+    songTrim = reportedTrim = 1.0f;
+    files.clear();
     if (onMove)
         onMove();
 }
 
 void Player::seek (double seconds)
 {
-    position = juce::jmax (0.0, seconds);
-    if (playing)
-        transport.setPosition (juce::jmin (position, length));
+    mixer.setPosition (seconds);
     if (onMove)
         onMove();
 }
 
-void Player::unload()
+void Player::reportTrim()
 {
-    transport.setSource (nullptr);
-    source = nullptr;
+    const auto trim = mixer.getTrim();
+    if (song)
+        songTrim = trim;
+    if (! juce::approximatelyEqual (std::exchange (reportedTrim, trim), trim) && onTurnedDown)
+        onTurnedDown (trim < 1.0f ? -juce::Decibels::gainToDecibels ((double) trim) : 0.0);
 }
 
 void Player::closeAll()
 {
     stopTimer();
     playing = false;
+    mixer.stop();
     if (outputOpen)
         devices.removeAudioCallback (&output);
     outputOpen = false;
     devices.closeAudioDevice();
-    unload();
-    readAhead.stopThread (2000);
+    mixer.setStems ({});
 }
 
 void Player::timerCallback()
 {
     if (! playing)
     {
-        // After a while the output and the file are free for other programs again. The place is kept.
+        // After a while the output and the files are free for other programs again. The place is kept.
         if (juce::Time::getMillisecondCounter() - pausedAt > 5000)
             closeAll();
         return;
     }
 
     // An output that was unplugged can also stay open without asking for sound any more.
-    const auto now = transport.getCurrentPosition();
-    stuckFor = juce::approximatelyEqual (now, position) && transport.isPlaying() ? stuckFor + 1 : 0;
-    if (devices.getCurrentAudioDevice() == nullptr || stuckFor > 90)
+    const auto stopWith = [this] (const juce::String& problem)
     {
         closeAll();
         if (onMove)
             onMove();
-        if (onError)
-            onError ("Playback stopped, because the sound output went away");
-        return;
-    }
-    if (! juce::approximatelyEqual (devices.getCurrentAudioDevice()->getCurrentSampleRate(), outputRate))
+        if (onProblem)
+            onProblem (problem);
+    };
+    const auto now = mixer.getActivity();
+    stuckFor = std::exchange (activity, now) == now ? stuckFor + 1 : 0;
+    if (devices.getCurrentAudioDevice() == nullptr || stuckFor > 90)
+        return stopWith ("Playback stopped, because the sound output went away");
+
+    if (const auto unreadable = mixer.getNumUnreadable(); unreadable > 0 && ! toldUnreadable)
     {
-        // Another output took over, with another sample rate.
-        playing = false;
-        if (const auto error = play (file); error.isNotEmpty() && onError)
-            onError (error);
-        return;
+        toldUnreadable = true;
+        if (unreadable >= (int) files.size())
+            return stopWith (files.size() == 1 ? "This file can't be opened any more" : "These files can't be opened any more");
+        if (onProblem)
+            onProblem (unreadable == 1 ? juce::String ("One stem can't be opened any more, so you don't hear it")
+                                       : juce::String (unreadable) + " stems can't be opened any more, so you don't hear them");
     }
-    if (! transport.isPlaying())        // the end of the file
+    reportTrim();
+
+    if (mixer.hasFinished())
     {
         pause();
-        position = 0;
+        mixer.setPosition (0);
     }
-    else
-        position = now;
     if (onMove)
         onMove();
 }

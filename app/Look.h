@@ -7,7 +7,8 @@
 namespace look
 {
     /** The same in both themes, because clay in a group's colour is. */
-    const juce::Colour ink { 0xff3a2630 }, cream { 0xfffff3ee }, coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 };
+    const juce::Colour ink { 0xff3a2630 }, cream { 0xfffff3ee }, coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 },
+                       sun { 0xffffc857 };
 
     /** What changes between light and dark. Read it while drawing; don't keep copies. */
     struct Theme
@@ -47,6 +48,9 @@ namespace look
 
     /** Where in a clip the song is, from 0 to 1. */
     void playhead (juce::Graphics&, juce::Rectangle<float> clip, float radius, double where);
+
+    /** The same as a line through all the clips of a song, on this row. */
+    void songLine (juce::Graphics&, float x, juce::Rectangle<float> row);
 
     /** The coloured shapes behind everything, with panels of frosted glass over them. */
     juce::Image scene (int width, int height, float scale, const std::vector<juce::Rectangle<int>>& glass);

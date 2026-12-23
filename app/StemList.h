@@ -1,6 +1,7 @@
 #pragma once
 #include "Look.h"
 #include "SessionScanner.h"
+#include <set>
 
 /** The clips, with a clay block beside them for every group. It shows the session and asks for
     changes through its callbacks, but never changes the session itself. */
@@ -21,8 +22,15 @@ public:
     void setEditable (bool);
     void scrollToTop();
     void focusList()  { list.grabKeyboardFocus(); }
-    /** Shows the place in the song on this file's clip, from 0 to 1. No file: -1. */
-    void setPlayhead (int file, double where);
+    /** Shows the place in the song, on the selected clips or as a line through all of them. Nowhere: -1. */
+    void setPlayhead (double seconds);
+
+    /** Listening to the whole song: every row has a mute and a solo button. They only change
+        what you hear, never the session. */
+    void setWholeSong (bool);
+    bool isHeard (const mixprep::StemFile&) const;
+    void forgetMutes();
+    std::function<void()> onHeardChange;
 
     /** Indices into the session's files. */
     std::vector<int> getSelectedFiles() const;
@@ -47,7 +55,7 @@ public:
 
 private:
     struct Row { int file; int first, count; };     // first and count: the rows of its group
-    struct Columns { juce::Rectangle<int> group, row, number, name, clip; };
+    struct Columns { juce::Rectangle<int> group, row, number, name, mute, solo, clip; };
     struct Drop
     {
         int row = -1;       // next to this row, in its group
@@ -75,7 +83,10 @@ private:
 
     const mixprep::StemFile* stemAt (int row) const;
     void setDrop (Drop);
-    static Columns columnsFor (juce::Rectangle<int>);
+    Columns columnsFor (juce::Rectangle<int>) const;
+    juce::Rectangle<int> clipFor (const mixprep::StemFile&, juce::Rectangle<int> lane) const;
+    /** Turns one of the two on for all these stems, or off when it is on for all of them. */
+    void toggle (std::set<juce::String>& wanted, std::set<juce::String>& other, const std::vector<int>& files);
 
     const mixprep::Session* session = nullptr;
     std::vector<Row> rows;
@@ -83,7 +94,8 @@ private:
     juce::TextEditor nameEditor;
     int renaming = -1;      // file index
     Drop drop;
-    int playheadFile = -1;
-    double playheadPlace = 0;
+    std::set<juce::String> muted, soloed;       // by path in the stems folder
+    double playhead = -1, songLength = 0;
+    bool wholeSong = false;
     bool editable = true, onlyToCheck = false, takingDragImage = false;
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.9.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.10.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ juce_add_binary_data(MixPrepFonts NAMESPACE MixPrepFonts HEADER_NAME MixPrepFont
 set(ENGINE_SOURCES
     engine/NamingRules.cpp
     engine/PlaybackSource.cpp
+    engine/SongMixer.cpp
     engine/NameParser.cpp
     engine/AudioAnalyzer.cpp
     engine/SessionScanner.cpp

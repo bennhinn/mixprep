@@ -305,6 +305,14 @@ void playhead (Graphics& g, Rectangle<float> area, float radius, double where)
     g.fillRoundedRectangle (line.reduced (0.0f, 1.0f), half);
 }
 
+void songLine (Graphics& g, float x, Rectangle<float> row)
+{
+    g.setColour (ink.withAlpha (0.55f));
+    g.fillRect (row.withX (x - 2.0f).withWidth (4.0f));
+    g.setColour (juce::Colours::white);
+    g.fillRect (row.withX (x - 1.0f).withWidth (2.0f));
+}
+
 Image scene (int width, int height, float scale, const std::vector<Rectangle<int>>& glass)
 {
     const auto w = (float) width, h = (float) height;
@@ -435,7 +443,7 @@ void MixPrepLook::drawButtonBackground (Graphics& g, juce::Button& b, const Colo
 
 void MixPrepLook::drawButtonText (Graphics& g, juce::TextButton& b, bool, bool down)
 {
-    const auto area = clayArea (b).reduced (6, 0).translated (0, down ? 1 : 0);
+    const auto area = clayArea (b).reduced (b.getProperties().contains ("tab") ? 0 : 6, 0).translated (0, down ? 1 : 0);
     g.setFont (look::font (area.getHeight() >= 50 ? 21.0f : 15.0f, true));
     look::embossedText (g, b.getButtonText(), area, juce::Justification::centred,
                         b.findColour (juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f), 0.5f);

@@ -1,6 +1,7 @@
 #include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
+#include "SongMixer.h"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -296,9 +297,151 @@ struct ScanTests : juce::UnitTest
                 const auto loud = play (dir.getChildFile ("Tone.wav"), rate, 100, 4000);
                 bool safe = true;
                 for (int i = 0; i < 4000; ++i)
-                    safe = safe && std::isfinite (loud.getSample (0, i)) && std::abs (loud.getSample (0, i)) <= 1.0f;
+                    safe = safe && std::isfinite (loud.getSample (0, i)) && std::abs (loud.getSample (0, i)) < 1.4f * PlaybackSource::loudest;
                 expect (safe);
             }
+        }
+        fresh();
+
+        beginTest ("Stems play together, exactly in step");
+        fresh();
+        {
+            // Every sample is different, so any slip shows.
+            const auto value = [] (int stem, juce::int64 i) { return (float) ((i * (7919 + 104 * stem) + 31 * stem) % 20011) / 20011.0f * 0.2f - 0.1f; };
+            const int rate = 48000, lengths[] = { 400000, 250000, 3000 };
+            std::vector<SongMixer::Stem> stems;
+            for (int k = 0; k < 3; ++k)
+            {
+                const auto file = "Stem " + String (k) + ".wav";
+                write (file, k == 1 ? 1 : 2, lengths[k], [&] (int, int i) { return value (k, i); }, rate, 32);
+                stems.push_back ({ dir.getChildFile (file), (double) lengths[k] / rate, true });
+            }
+            SongMixer mixer;
+            juce::AudioBuffer<float> block (2, 512);
+            const auto position = [&] { return (juce::int64) std::llround (mixer.getPosition() * rate); };
+            /** Renders until this many blocks have sounded, and counts samples that aren't the expected sum. */
+            const auto play = [&] (int blocks, std::vector<int> heard, bool checkFirst)
+            {
+                int wrong = 0;
+                for (int done = 0, tries = 0; done < blocks && tries < 20000 && ! mixer.hasFinished(); ++tries)
+                {
+                    const auto at = position();
+                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    if (position() == at && ! mixer.hasFinished())
+                    {
+                        juce::Thread::sleep (1);        // still reading
+                        continue;
+                    }
+                    for (int i = 0; i < 512 && (done > 0 || checkFirst); ++i)
+                    {
+                        double sum = 0;
+                        for (auto k : heard)
+                            sum += at + i < lengths[k] ? value (k, at + i) : 0.0f;
+                        wrong += std::abs (sum * mixer.getTrim() - block.getSample (0, i)) > 1.0e-6 || std::abs (block.getSample (0, i) - block.getSample (1, i)) > 0;
+                    }
+                    ++done;
+                }
+                return wrong;
+            };
+
+            mixer.prepareToPlay (512, rate);
+            mixer.setStems (stems);
+            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            expect (block.getMagnitude (0, 512) <= 0 && position() == 0);
+            mixer.start();
+            expectEquals (play (600, { 0, 1, 2 }, false), 0);        // beyond the end of the shortest and once around the buffer
+            expectEquals (position(), (juce::int64) 600 * 512);
+
+            stems[0].audible = false;                               // mute
+            mixer.setStems (stems);
+            expectEquals (play (20, { 1, 2 }, false), 0);
+            stems[0].audible = true;
+            stems[1].audible = false;
+            mixer.setStems (stems);
+            expectEquals (play (20, { 0, 2 }, false), 0);
+            expectEquals (position(), (juce::int64) 640 * 512);
+
+            mixer.setStems ({ stems[0] });                           // from the song to one stem, and back
+            expectEquals (play (20, { 0 }, false), 0);
+            stems[1].audible = true;
+            mixer.setStems (stems);
+            for (int i = 0; i < 40; ++i)                            // the first one goes on while the others load
+            {
+                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                juce::Thread::sleep (5);
+            }
+            expectEquals (position(), (juce::int64) 700 * 512);
+            expectEquals (play (20, { 0, 1, 2 }, true), 0);
+
+            mixer.setPosition (1.0);
+            mixer.getNextAudioBlock ({ &block, 0, 512 });           // fades out first
+            expectEquals (position(), (juce::int64) 48000);
+            expectEquals (play (10, { 0, 1, 2 }, false), 0);
+            expectEquals (position(), (juce::int64) 48000 + 10 * 512);
+
+            mixer.stop();
+            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            expect (std::abs (block.getSample (0, 300)) <= 0);
+            const auto stoppedAt = position();
+            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            expect (block.getMagnitude (0, 512) <= 0 && position() == stoppedAt);
+
+            mixer.setPosition (8.3);
+            mixer.start();
+            play (100, {}, false);
+            expect (mixer.hasFinished() && ! mixer.isRunning());
+
+            // A missing file doesn't hold up the others.
+            stems[1].file = dir.getChildFile ("Missing.wav");
+            mixer.setStems (stems);
+            mixer.setPosition (0);
+            mixer.start();
+            expectEquals (play (20, { 0, 2 }, false), 0);
+            expectEquals (mixer.getNumUnreadable(), 1);
+            expectEquals (mixer.getTrim(), 1.0f);
+            mixer.stop();
+
+            // Three loud stems go over full scale together. That must not distort.
+            stems.clear();
+            for (int k = 0; k < 3; ++k)
+            {
+                const auto file = "Loud " + String (k) + ".wav";
+                write (file, 1, 48000, [] (int, int i) { return 0.8f * std::sin ((float) i * 0.05f); }, rate);
+                stems.push_back ({ dir.getChildFile (file), 1.0, true });
+            }
+            SongMixer loud;
+            loud.prepareToPlay (512, rate);
+            loud.setStems (stems);
+            loud.start();
+            int sounded = 0, flat = 0;
+            for (int tries = 0; sounded < 40 && tries < 5000; ++tries)
+            {
+                const auto before = loud.getPosition();
+                loud.getNextAudioBlock ({ &block, 0, 512 });
+                if (loud.getPosition() <= before)
+                {
+                    juce::Thread::sleep (1);
+                    continue;
+                }
+                ++sounded;
+                for (int i = 0; i < 512; ++i)
+                    flat += std::abs (block.getSample (0, i)) >= 1.0f;
+            }
+            expectEquals (flat, 0);
+            expectWithinAbsoluteError (loud.getTrim(), 0.98f / 2.4f, 0.002f);
+
+            // Then one of them alone isn't too loud any more.
+            loud.setTrim (1.0f);
+            loud.setStems ({ stems[0] });
+            for (int k = 0; k < 4; ++k)
+                loud.getNextAudioBlock ({ &block, 0, 512 });
+            expectEquals (loud.getTrim(), 1.0f);
+            expectWithinAbsoluteError (block.getMagnitude (0, 512), 0.8f, 0.001f);
+
+            // Another sample rate keeps the place.
+            const auto before = loud.getPosition();
+            loud.prepareToPlay (512, 44100);
+            expectWithinAbsoluteError (loud.getPosition(), before, 0.0001);
         }
         fresh();
 
