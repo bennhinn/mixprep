@@ -121,29 +121,12 @@ namespace
         g.drawImageTransformed (found->second, juce::AffineTransform::scale (1.0f / scale).translated ((float) (area.getX() - margin), (float) (area.getY() - margin)));
     }
 
-    void orb (Graphics& g, Rectangle<float> r, Colour colour)
-    {
-        Path p;
-        p.addEllipse (r);
-        g.setColour (colour);
-        g.fillPath (p);
-        const auto d = r.getWidth();
-        const auto light = r.getPosition() + juce::Point<float> (d * 0.3f, d * 0.28f);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (current->gloss * 0.5f), light, juce::Colours::white.withAlpha (0.0f), light.translated (d * 0.42f, 0), true));
-        g.fillPath (p);
-        juce::ColourGradient shade (Colour (0x00500a1e), light, Colour (0x55500a1e), light.translated (d * 0.86f, 0), true);
-        shade.addColour (0.62, Colour (0x00500a1e));
-        g.setGradientFill (shade);
-        g.fillPath (p);
-    }
-
     void backdrop (Graphics& g, float w, float h)
     {
         g.fillAll (current->base);
-        orb (g, { -150, -190, 560, 560 }, current->orbs[0]);
-        orb (g, { w - 480, 200, 620, 620 }, current->orbs[1]);
-        orb (g, { 250, h - 280, 430, 430 }, current->orbs[2]);
-        orb (g, { w - 540, -80, 210, 210 }, current->orbs[3]);
+        const auto places = ballPlaces (w, h);
+        for (int i = 0; i < 4; ++i)
+            ball (g, places[(size_t) i], i);
     }
 }
 
@@ -166,6 +149,33 @@ Colour colourFor (Tone tone)
         case Tone::text:     break;
     }
     return current->text;
+}
+
+std::array<Rectangle<float>, 4> ballPlaces (float w, float h)
+{
+    return { Rectangle<float> { -150, -190, 560, 560 }, { w - 480, 200, 620, 620 }, { 250, h - 280, 430, 430 }, { w - 540, -80, 210, 210 } };
+}
+
+void ball (Graphics& g, Rectangle<float> r, int index)
+{
+    Path p;
+    p.addEllipse (r);
+    g.setColour (current->orbs[index]);
+    g.fillPath (p);
+    const auto d = r.getWidth();
+    const auto light = r.getPosition() + juce::Point<float> (d * 0.3f, d * 0.28f);
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (current->gloss * 0.5f), light, juce::Colours::white.withAlpha (0.0f), light.translated (d * 0.42f, 0), true));
+    g.fillPath (p);
+    juce::ColourGradient shade (Colour (0x00500a1e), light, Colour (0x55500a1e), light.translated (d * 0.86f, 0), true);
+    shade.addColour (0.62, Colour (0x00500a1e));
+    g.setGradientFill (shade);
+    g.fillPath (p);
+}
+
+void glassEdge (Graphics& g, Rectangle<float> r)
+{
+    g.setGradientFill (juce::ColourGradient (current->edge, r.getTopLeft(), current->edge.withMultipliedAlpha (0.45f), r.getBottomRight(), false));
+    g.strokePath (rounded (r.reduced (0.75f), glassRadius), juce::PathStrokeType (1.5f));
 }
 
 juce::Font font (float height, bool heavy)
@@ -306,12 +316,19 @@ void playhead (Graphics& g, Rectangle<float> area, float radius, double where)
     g.fillRoundedRectangle (line.reduced (0.0f, 1.0f), half);
 }
 
+static Image load (const void* data, int size)
+{
+    return juce::NativeImageType().convert (juce::ImageFileFormat::loadFrom (data, (size_t) size));
+}
+
+/** These pictures have a margin for their shadow. */
+static Rectangle<float> withMargin (Rectangle<float> r)  { return r.expanded (r.getWidth() * 20.0f / 472.0f); }
+
 void logo (Graphics& g, Rectangle<int> area)
 {
-    // The picture has a margin for its shadow.
-    const auto margin = juce::roundToInt ((float) area.getWidth() * 20.0f / 472.0f);
-    cached (g, "logo", area.expanded (margin), 0, [] (Graphics& ig, Rectangle<float> r)
+    cached (g, "logo", area, area.getWidth() / 8, [] (Graphics& ig, Rectangle<float> r)
     {
+        r = withMargin (r);
         auto image = juce::ImageFileFormat::loadFrom (MixPrepImages::logo_png, (size_t) MixPrepImages::logo_pngSize);
         const auto pixels = juce::roundToInt (r.getWidth() * scaleOf (ig));
         while (image.getWidth() >= 2 * pixels)
@@ -319,6 +336,26 @@ void logo (Graphics& g, Rectangle<int> area)
         ig.setImageResamplingQuality (Graphics::highResamplingQuality);
         ig.drawImage (image, r);
     });
+}
+
+void movingLogo (Graphics& g, Rectangle<float> area, float alpha)
+{
+    // Half the size looks smoother when it is shown small.
+    static const auto full = load (MixPrepImages::logo_png, MixPrepImages::logo_pngSize);
+    static const auto half = juce::NativeImageType().convert (juce::SoftwareImageType().convert (full).rescaled (full.getWidth() / 2, full.getHeight() / 2));
+    const auto& image = area.getWidth() * scaleOf (g) < (float) half.getWidth() ? half : full;
+    g.setOpacity (alpha);
+    g.setImageResamplingQuality (Graphics::highResamplingQuality);
+    g.drawImage (image, withMargin (area));
+    g.setOpacity (1.0f);
+}
+
+void tile (Graphics& g, Rectangle<float> area, float alpha)
+{
+    static const auto image = load (MixPrepImages::tile_png, MixPrepImages::tile_pngSize);
+    g.setOpacity (alpha);
+    g.drawImage (image, withMargin (area));
+    g.setOpacity (1.0f);
 }
 
 void songLine (Graphics& g, float x, Rectangle<float> row)
@@ -381,8 +418,7 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
                 g.setColour (current->glass);
                 g.fillPath (shape);
             }
-            g.setGradientFill (juce::ColourGradient (current->edge, r.getTopLeft(), current->edge.withMultipliedAlpha (0.45f), r.getBottomRight(), false));
-            g.strokePath (rounded (r.reduced (0.75f), glassRadius), juce::PathStrokeType (1.5f));
+            glassEdge (g, r);
         }
     }
     return juce::NativeImageType().convert (image);

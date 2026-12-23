@@ -21,3 +21,6 @@ void setTitleBarDark (juce::Component& window, bool dark);
 
 /** Uses the program's icon in the sizes that fit this screen, so it stays sharp in the taskbar. */
 void setWindowIcon (juce::Component& window);
+
+/** False when animation effects are turned off in the system's settings. */
+bool systemWantsAnimations();

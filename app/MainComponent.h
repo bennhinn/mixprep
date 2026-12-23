@@ -2,6 +2,7 @@
 #include "Exporter.h"
 #include "Player.h"
 #include "SessionEditor.h"
+#include "Splash.h"
 #include "StemList.h"
 #include "ThemeSwitch.h"
 #include "WaveView.h"
@@ -15,6 +16,8 @@ public:
     ~MainComponent() override;
 
     void openFolder (const juce::File&);
+    /** The opening animation, unless it is turned off here or in the system. */
+    void playOpening();
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -100,7 +103,8 @@ private:
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" };
     juce::ToggleButton songToggle { "Song file for Studio One" },
                        monoToggle { "Fake stereo to mono" },
-                       muteToggle { "Silence noise between parts" };
+                       muteToggle { "Silence noise between parts" },
+                       openingToggle { "Opening animation" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
 
@@ -111,6 +115,7 @@ private:
     juce::Rectangle<int> sceneSize;
     float sceneScale = 0;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<Splash> splash;
     Worker worker;      // last, so it stops before anything it uses goes away
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)

@@ -37,3 +37,13 @@ void setWindowIcon (juce::Component& window)
     juce::ignoreUnused (window);
    #endif
 }
+
+bool systemWantsAnimations()
+{
+   #if JUCE_WINDOWS
+    BOOL wanted = TRUE;
+    return SystemParametersInfoW (SPI_GETCLIENTAREAANIMATION, 0, &wanted, 0) == 0 || wanted != FALSE;
+   #else
+    return true;
+   #endif
+}

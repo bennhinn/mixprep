@@ -99,6 +99,13 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     addToggle (monoToggle, "mono", false, "Only for stereo files whose two sides are the same.\nSome DAWs play a mono file in the centre a little quieter.");
     addToggle (muteToggle, "mute", false, "Silences hiss or hum in gaps of 1 second or more. Nothing moves, and it skips a file when it isn't sure.");
 
+    addToggle (openingToggle, "opening", true, "Plays when MixPrep starts. A click or a key skips it.");
+    openingToggle.onClick = [this]
+    {
+        settings.setValue ("opening", openingToggle.getToggleState());
+        playOpening();      // turning it on shows it
+    };
+
     stems.onSelectionChange = [this] { updateDetails(); };
     stems.onRename = [this] (int file, const String& name) { renameStem (file, name); };
     stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
@@ -221,10 +228,33 @@ std::function<void (int, int, const String&)> MainComponent::progressReporter (c
     };
 }
 
+void MainComponent::playOpening()
+{
+    if (! openingToggle.getToggleState() || ! systemWantsAnimations() || hasSession() || busy)
+        return;
+    splash = std::make_unique<Splash>();
+    splash->onFinish = [this]
+    {
+        juce::MessageManager::callAsync ([safe = SafePointer<MainComponent> (this)]
+        {
+            if (safe == nullptr || safe->splash == nullptr)
+                return;
+            safe->splash = nullptr;
+            if (safe->isShowing())
+                safe->grabKeyboardFocus();
+        });
+    };
+    addAndMakeVisible (*splash);
+    resized();
+    if (isShowing())
+        splash->grabKeyboardFocus();
+}
+
 void MainComponent::openFolder (const File& folder)
 {
     if (busy)
         return;
+    splash = nullptr;
 
     stems.finishRenaming (true);
     player.reset();
@@ -663,6 +693,7 @@ void MainComponent::updateControls()
     progressBar.setVisible (busy);
     stopButton.setVisible (busy);
     openButton.setVisible (loaded || ! busy);
+    openingToggle.setVisible (! loaded && ! busy);
     exportButton.setVisible (loaded && ! busy);
     showButton.setEnabled (! busy && (lastExport.isDirectory() || destination.isDirectory()));
     target.setText ("Exports to " + destination.getFileName(), juce::dontSendNotification);
@@ -695,6 +726,12 @@ void MainComponent::resized()
         progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
         inside.removeFromTop (14);
         status.setBounds (inside);
+        openingToggle.setBounds (area.removeFromBottom (36).removeFromRight (222));
+        if (splash != nullptr)
+        {
+            splash->setBounds (getLocalBounds());
+            splash->setPlaces (panel, logo);
+        }
         return;
     }
 
@@ -855,7 +892,7 @@ static File folderFrom (const juce::StringArray& paths)
 }
 
 bool MainComponent::isInterestedInFileDrag (const juce::StringArray& paths)  { return ! busy && ! paths.isEmpty(); }
-void MainComponent::fileDragEnter (const juce::StringArray&, int, int)      { dragging = true;  repaint(); }
+void MainComponent::fileDragEnter (const juce::StringArray&, int, int)      { splash = nullptr; dragging = true; repaint(); }
 void MainComponent::fileDragExit (const juce::StringArray&)                 { dragging = false; repaint(); }
 
 void MainComponent::filesDropped (const juce::StringArray& paths, int, int)

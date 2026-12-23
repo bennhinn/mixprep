@@ -20,6 +20,7 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. They only
   change what you hear: every stem is exported. If the stems are too loud together, playback is
   turned down, never the files.
+- The opening animation can be skipped with a click or a key, and turned off on the start screen.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions.
 
 The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how

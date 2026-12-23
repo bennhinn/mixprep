@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
 #include <map>
 
 /** The app's three materials: clay for what you press, frosted glass for panels, and
@@ -54,9 +55,18 @@ namespace look
 
     /** The same picture as the program's icon. */
     void logo (juce::Graphics&, juce::Rectangle<int>);
+    /** For any size and place, without keeping the picture for next time. */
+    void movingLogo (juce::Graphics&, juce::Rectangle<float>, float alpha);
+    /** The logo's glass without its clips. */
+    void tile (juce::Graphics&, juce::Rectangle<float>, float alpha);
 
     /** The coloured shapes behind everything, with panels of frosted glass over them. */
     juce::Image scene (int width, int height, float scale, const std::vector<juce::Rectangle<int>>& glass);
+
+    /** The parts of the scene, for moving them. */
+    std::array<juce::Rectangle<float>, 4> ballPlaces (float width, float height);
+    void ball (juce::Graphics&, juce::Rectangle<float>, int index);
+    void glassEdge (juce::Graphics&, juce::Rectangle<float>);
 
     constexpr float glassRadius = 28.0f;
 
