@@ -39,6 +39,22 @@ jobs:
           if (-not $app.WaitForExit(10000)) { $app.Kill(); throw "The app did not close" }
           if ($app.ExitCode -ne 0) { throw "The app ended with code $($app.ExitCode)" }
           "Opened, loaded and closed normally"
+      - name: Time an export of 1.2 GB
+        shell: pwsh
+        run: |
+          $stems = Join-Path $env:RUNNER_TEMP "Timed Song"
+          $out = Join-Path $env:RUNNER_TEMP "Timed out"
+          New-Item -ItemType Directory $stems | Out-Null
+          $make = "import os,sys,wave`nb=os.urandom(2880000)`nfor i in range(1,51):`n w=wave.open(sys.argv[1]+'/Gtr '+str(i)+'.wav','wb');w.setnchannels(2);w.setsampwidth(3);w.setframerate(48000);w.writeframes(bytes([i,0,0,i,0,0])+b*8);w.close()"
+          python -c $make $stems
+          $exe = "build/mixprep_artefacts/Release/mixprep.exe"
+          $times = [ordered]@{}
+          $times["scan"] = (Measure-Command { & $exe scan $stems }).TotalSeconds
+          $times["scan + export"] = (Measure-Command { & $exe export $stems --to "$out 1" }).TotalSeconds
+          $times["scan + export + song file"] = (Measure-Command { & $exe export $stems --to "$out 2" --song }).TotalSeconds
+          if ($LASTEXITCODE -ne 0) { throw "The export failed" }
+          $times["one plain copy"] = (Measure-Command { Copy-Item -Recurse $stems "$out 3" }).TotalSeconds
+          "::notice title=Speed::" + (($times.GetEnumerator() | ForEach-Object { "$($_.Key) $([math]::Round($_.Value, 1)) s" }) -join ", ")
       - name: Collect
         shell: bash
         run: |
