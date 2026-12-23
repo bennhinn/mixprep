@@ -1,0 +1,458 @@
+#include "Exporter.h"
+#include "Report.h"
+#include "SongFile.h"
+#include <cmath>
+
+namespace mixprep
+{
+using juce::File;
+using juce::int64;
+using juce::String;
+
+namespace
+{
+    constexpr int blockSize = 65536;
+    constexpr double fadeSeconds = 0.03;
+
+    using Reader = std::unique_ptr<juce::AudioFormatReader>;
+
+    /** One block of samples exactly as stored: left-aligned integers, or float bits. */
+    struct RawBlock
+    {
+        explicit RawBlock (int channels) : data ((size_t) channels, std::vector<int> (blockSize))
+        {
+            for (auto& d : data)
+                pointers.push_back (d.data());
+        }
+        bool read (juce::AudioFormatReader& r, int64 pos, int n)
+        {
+            return r.read (pointers.data(), (int) pointers.size(), pos, n, false);
+        }
+        std::vector<std::vector<int>> data;
+        std::vector<int*> pointers;
+    };
+
+    float asFloat (int bits)    { float f; std::memcpy (&f, &bits, sizeof (f)); return f; }
+    int asBits (float f)        { int b; std::memcpy (&b, &f, sizeof (b)); return b; }
+
+    int scaleSample (int raw, double gain, bool isFloat, int bitDepth)
+    {
+        if (isFloat)
+            return asBits ((float) (asFloat (raw) * gain) + 0.0f);   // + 0 avoids storing -0
+        // Round at the file's own bit depth; the writer would otherwise just cut bits off.
+        const auto step = (double) (1ll << (32 - bitDepth));
+        return (int) ((int64) std::llround (raw / step * gain) * (int64) step);
+    }
+
+    /** Gain at a position inside a gap: a short fade at each edge, silence between.
+        A gap that touches the start or end of the file needs no fade there. */
+    double gapGain (const SampleRange& gap, int64 pos, int64 fileLength, int64 fade)
+    {
+        double gain = 0;
+        if (gap.getStart() > 0 && pos - gap.getStart() < fade)
+            gain = 1.0 - (double) (pos - gap.getStart() + 1) / (double) fade;
+        if (gap.getEnd() < fileLength && gap.getEnd() - pos <= fade)
+            gain = juce::jmax (gain, 1.0 - (double) (gap.getEnd() - pos) / (double) fade);
+        return gain;
+    }
+
+    /** Calls fn (gap, first, last) for the part of every gap inside a block. */
+    template <typename Fn>
+    void forGapsInBlock (const std::vector<SampleRange>& gaps, int64 pos, int n, Fn&& fn)
+    {
+        for (auto& g : gaps)
+        {
+            const auto part = g.getIntersectionWith ({ pos, pos + n });
+            if (! part.isEmpty())
+                fn (g, (int) (part.getStart() - pos), (int) (part.getEnd() - pos));
+        }
+    }
+
+    String copyExactly (const File& from, const File& to)
+    {
+        if (! from.copyFileTo (to))
+            return "Couldn't be copied; check that the drive isn't full or read-only";
+        if (! from.hasIdenticalContentTo (to))
+            return "The copy didn't match the original";
+        return {};
+    }
+
+    String writeProcessed (juce::AudioFormatReader& reader, const File& to, const ExportedFile& job)
+    {
+        const auto inChannels = (int) reader.numChannels, outChannels = job.madeMono ? 1 : inChannels;
+        const auto bits = (int) reader.bitsPerSample;
+        const auto length = reader.lengthInSamples;
+        const auto fade = (int64) (reader.sampleRate * fadeSeconds);
+        const bool isFloat = reader.usesFloatingPointData;
+
+        std::unordered_map<String, String> metadata;
+        for (auto& key : reader.metadataValues.getAllKeys())
+            metadata[key] = reader.metadataValues[key];
+
+        auto options = juce::AudioFormatWriterOptions()
+                           .withSampleRate (reader.sampleRate)
+                           .withNumChannels (outChannels)
+                           .withBitsPerSample (bits)
+                           .withMetadataValues (metadata)
+                           .withSampleFormat (isFloat ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                      : juce::AudioFormatWriterOptions::SampleFormat::integral);
+        if (outChannels > 2)
+            options = options.withChannelLayout (reader.getChannelLayout());
+
+        const String cantWrite ("Couldn't be written; check that the drive isn't full or read-only");
+        auto file = to.createOutputStream();
+        if (file == nullptr)
+            return cantWrite;
+        auto* fileStatus = file.get();
+        std::unique_ptr<juce::OutputStream> stream = std::move (file);
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor (stream, options);
+        if (writer == nullptr)
+            return cantWrite;
+
+        RawBlock block (inChannels);
+        for (int64 pos = 0; pos < length; pos += blockSize)
+        {
+            const auto n = (int) juce::jmin ((int64) blockSize, length - pos);
+            if (! block.read (reader, pos, n))
+                return "Couldn't be read all the way through";
+
+            forGapsInBlock (job.muted, pos, n, [&] (const SampleRange& g, int first, int last)
+            {
+                for (int i = first; i < last; ++i)
+                {
+                    const auto gain = gapGain (g, pos + i, length, fade);
+                    for (int c = 0; c < outChannels; ++c)
+                        block.data[(size_t) c][(size_t) i] = scaleSample (block.data[(size_t) c][(size_t) i], gain, isFloat, bits);
+                }
+            });
+
+            std::vector<const int*> out (block.pointers.begin(), block.pointers.begin() + outChannels);
+            out.push_back (nullptr);
+            if (! writer->write (out.data(), n) || fileStatus->getStatus().failed())
+                return cantWrite;
+        }
+        return {};
+    }
+
+    /** Reads the new file back: same length and rate, every sample outside the gaps unchanged. */
+    String checkProcessed (juce::AudioFormatReader& source, const File& written, const ExportedFile& job)
+    {
+        juce::WavAudioFormat wav;
+        Reader result (wav.createReaderFor (written.createInputStream().release(), true));
+        const auto outChannels = job.madeMono ? 1 : (int) source.numChannels;
+
+        if (result == nullptr || result->lengthInSamples != source.lengthInSamples
+            || (int) result->numChannels != outChannels || result->bitsPerSample != source.bitsPerSample
+            || result->usesFloatingPointData != source.usesFloatingPointData
+            || ! juce::approximatelyEqual (result->sampleRate, source.sampleRate))
+            return "The new file didn't match the original's length or format";
+
+        RawBlock before ((int) source.numChannels), after (outChannels);
+        for (int64 pos = 0; pos < source.lengthInSamples; pos += blockSize)
+        {
+            const auto n = (int) juce::jmin ((int64) blockSize, source.lengthInSamples - pos);
+            if (! before.read (source, pos, n) || ! after.read (*result, pos, n))
+                return "Couldn't be read back";
+
+            // Blank out the gaps on both sides; whatever is left has to be identical.
+            forGapsInBlock (job.muted, pos, n, [&] (const SampleRange&, int first, int last)
+            {
+                for (auto* block : { &before, &after })
+                    for (auto& channel : block->data)
+                        std::fill (channel.begin() + first, channel.begin() + last, 0);
+            });
+            for (size_t c = 0; c < (size_t) outChannels; ++c)
+                if (! std::equal (after.data[c].begin(), after.data[c].begin() + n, before.data[c].begin()))
+                    return "The audio changed where it shouldn't have";
+        }
+        return {};
+    }
+
+    bool isSameOrInside (const File& f, const File& folder)  { return f == folder || f.isAChildOf (folder); }
+
+    constexpr const char* reportName = "MixPrep report.txt";
+    constexpr const char* workMarker = "MixPrep is working here.txt";
+
+    /** What an earlier export put in this folder, according to its own report. */
+    juce::StringArray listPreviousExport (const File& folder)
+    {
+        juce::StringArray files;
+        const auto report = folder.getChildFile (reportName);
+        const auto lines = juce::StringArray::fromLines (report.loadFileAsString());
+        if (! lines[0].startsWith ("MixPrep ") || ! lines[0].contains ("export report"))
+            return files;
+
+        files.add (reportName);
+        for (auto& line : lines)
+        {
+            const String song ("Song file with folder tracks: ");
+            if (line.startsWith (song))
+                files.add (line.fromFirstOccurrenceOf (song, false, false).trimCharactersAtEnd ("."));
+            else if (line.startsWith ("  ") && line.substring (2, 3).containsOnly ("0123456789") && line.contains ("   from "))
+                files.add (line.upToFirstOccurrenceOf ("   from ", false, false).trim());
+        }
+        // The song name loses its full stop above, so this only needs to guard against odd paths.
+        for (int i = files.size(); --i >= 0;)
+            if (files[i].contains ("..") || ! folder.getChildFile (files[i]).isAChildOf (folder))
+                files.remove (i);
+        return files;
+    }
+
+    /** Moves files one by one and can put them all back. */
+    struct Mover
+    {
+        bool move (const File& from, const File& to)
+        {
+            if (! to.getParentDirectory().createDirectory() || to.exists() || ! from.moveFileTo (to))
+                return false;
+            done.push_back ({ from, to });
+            return true;
+        }
+        void undo()
+        {
+            for (auto it = done.rbegin(); it != done.rend(); ++it)
+                it->second.moveFileTo (it->first);
+            done.clear();
+        }
+        std::vector<std::pair<File, File>> done;
+    };
+
+    /** Swaps the finished files in. Old files are set aside first, so a file that is in use
+        stops everything before any harm is done. */
+    bool swapIn (const File& finished, const File& destination, const File& setAside)
+    {
+        if (! destination.createDirectory())
+            return false;
+        const auto fresh = finished.findChildFiles (File::findFiles, true);
+        auto old = listPreviousExport (destination);
+        for (auto& f : fresh)
+            old.addIfNotAlreadyThere (f.getRelativePathFrom (finished).replaceCharacter ('\\', '/'), true);
+
+        Mover mover;
+        std::vector<File> oldFolders;
+        for (auto& name : old)
+        {
+            const auto file = destination.getChildFile (name);
+            if (! file.existsAsFile())
+                continue;
+            if (! mover.move (file, setAside.getChildFile (name)))
+            {
+                mover.undo();
+                return false;
+            }
+            oldFolders.push_back (file.getParentDirectory());
+        }
+        for (auto& f : fresh)
+            if (! mover.move (f, destination.getChildFile (f.getRelativePathFrom (finished))))
+            {
+                mover.undo();
+                return false;
+            }
+
+        for (auto& folder : oldFolders)
+            if (folder != destination && folder.isDirectory()
+                && folder.getNumberOfChildFiles (File::findFilesAndDirectories) == 0)
+                folder.deleteFile();
+        return true;
+    }
+
+    /** The marker goes last: if a file is still open and the folder has to stay for now,
+        the next export can recognise it and clean it up. */
+    bool removeWorkFolder (const File& work)
+    {
+        const bool emptied = work.getChildFile ("new").deleteRecursively() && work.getChildFile ("old").deleteRecursively();
+        return emptied && work.getChildFile (workMarker).deleteFile() && work.deleteFile();
+    }
+
+    /** Cleans up after an export that was closed half-way, and never touches a folder that isn't ours. */
+    File chooseWorkFolder (const File& destination)
+    {
+        const auto base = destination.getSiblingFile (destination.getFileName() + " (working)");
+        auto work = base;
+        for (int n = 2; work.exists(); ++n)
+        {
+            if (work.getChildFile (workMarker).existsAsFile() && removeWorkFolder (work))
+                break;
+            work = base.getSiblingFile (base.getFileName() + " " + String (n));
+        }
+        return work;
+    }
+
+    File nextFreeName (const File& folder)
+    {
+        for (int n = 2;; ++n)
+            if (const auto f = folder.getSiblingFile (folder.getFileName() + " " + String (n)); ! f.exists())
+                return f;
+    }
+
+    ExportedFile exportFile (const StemFile& stem, const File& folder, const String& subfolder, const ExportOptions& options, juce::AudioFormatManager& formats)
+    {
+        ExportedFile job;
+        job.stem = &stem;
+        job.fileName = subfolder + stem.proposedFileName;
+
+        const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical;
+        const bool wantsMute = options.muteGaps && ! stem.audio.isSilent();
+
+        if (wantsMono || wantsMute)
+        {
+            const Reader reader (formats.createReaderFor (stem.file));
+            if (reader == nullptr || reader->lengthInSamples != stem.audio.lengthInSamples)
+            {
+                job.error = "Changed or disappeared after it was scanned; scan again";
+                return job;
+            }
+
+            if (wantsMute)
+            {
+                const auto gaps = findNoiseGaps (*reader);
+                if (! gaps)
+                {
+                    job.error = "Couldn't be read all the way through";
+                    return job;
+                }
+                job.muted = *gaps;
+            }
+            job.madeMono = wantsMono;
+
+            if (! job.isExactCopy())
+            {
+                if (juce::WavAudioFormat().getPossibleBitDepths().contains ((int) reader->bitsPerSample))
+                {
+                    job.fileName = job.fileName.upToLastOccurrenceOf (".", false, false) + ".wav";
+                    const auto target = folder.getChildFile (job.fileName);
+                    job.error = writeProcessed (*reader, target, job);
+                    if (job.error.isEmpty())
+                        job.error = checkProcessed (*reader, target, job);
+                    if (job.error.isNotEmpty())
+                        target.deleteFile();
+                    return job;
+                }
+                job.note = String ((int) reader->bitsPerSample) + "-bit files can't be processed, so this is an exact copy";
+                job.madeMono = false;
+                job.muted.clear();
+            }
+        }
+
+        const auto target = folder.getChildFile (job.fileName);
+        job.error = copyExactly (stem.file, target);
+        if (job.error.isNotEmpty())
+            target.deleteFile();
+        return job;
+    }
+}
+
+int ExportResult::numFailed() const
+{
+    return (int) std::count_if (files.begin(), files.end(), [] (auto& f) { return f.error.isNotEmpty(); });
+}
+
+File suggestExportFolder (const Session& session)
+{
+    return session.folder.getParentDirectory().getChildFile (session.folder.getFileName() + " - Mix Prep");
+}
+
+ExportResult exportSession (const Session& session, const File& destination, const ExportOptions& options)
+{
+    ExportResult result;
+    result.folder = destination;
+
+    // Replacing files must never be able to reach the originals.
+    if (isSameOrInside (destination, session.folder) || session.folder.isAChildOf (destination))
+        result.error = "Choose an export folder that isn't inside the stems folder or around it, so your originals stay safe";
+    else if (destination.existsAsFile())
+        result.error = "There is a file, not a folder, at " + destination.getFullPathName();
+    if (result.error.isNotEmpty())
+        return result;
+
+    int total = 0;
+    int64 bytes = 0;
+    for (auto& s : session.files)
+        if (s.number > 0)
+        {
+            ++total;
+            // A FLAC or MP3 can grow when it is saved as WAV.
+            bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * s.audio.channels * s.audio.bitDepth / 8);
+        }
+    if (total == 0)
+    {
+        result.error = "There are no usable audio files to export";
+        return result;
+    }
+
+    // Everything is made in a work folder next to the destination, so moving it in is instant.
+    const auto work = chooseWorkFolder (destination);
+    const auto finished = work.getChildFile ("new");
+    if (const auto created = finished.createDirectory(); created.failed())
+    {
+        result.error = "Couldn't create " + finished.getFullPathName() + ": " + created.getErrorMessage();
+        return result;
+    }
+    work.getChildFile (workMarker).replaceWithText ("This folder is temporary. MixPrep deletes it when the export is done.\n");
+    result.folder = finished;
+
+    if (options.songFile)
+        bytes *= 2;     // it holds its own copy of the audio
+    if (const auto space = finished.getBytesFreeOnVolume(); space > 0 && space < bytes)
+    {
+        removeWorkFolder (work);
+        result.error = "Not enough disk space: needs " + File::descriptionOfSizeInBytes (bytes)
+                       + ", but only " + File::descriptionOfSizeInBytes (space) + " is free. "
+                         "Older \"Mix Prep\" folders you no longer need are a good place to start";
+        return result;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    String group, subfolder;
+    int folderNumber = 0;
+    for (auto& s : session.files)
+        if (s.number > 0)
+        {
+            if (options.onProgress)
+                options.onProgress ((int) result.files.size(), total, s.proposedFileName);
+
+            if (options.groupFolders && (folderNumber == 0 || s.name.group != group))
+            {
+                group = s.name.group;
+                const auto name = File::createLegalFileName (group.isEmpty() ? String ("Unsorted") : group);
+                subfolder = String (++folderNumber).paddedLeft ('0', 2) + " " + name + "/";
+                finished.getChildFile (subfolder.dropLastCharacters (1)).createDirectory();
+            }
+            result.files.push_back (exportFile (s, finished, subfolder, options, formats));
+        }
+
+    const auto songName = File::createLegalFileName (session.folder.getFileName()) + ".dawproject";
+    if (options.songFile)
+    {
+        if (options.onProgress)
+            options.onProgress (total - 1, total, "the song file (this can take a moment)");
+        result.songFileError = writeSongFile (session, result, finished.getChildFile (songName), options.groupBuses);
+    }
+
+    // An incomplete export doesn't push out a complete one.
+    const bool hadPrevious = ! listPreviousExport (destination).isEmpty();
+    const bool mayReplace = result.succeeded() || ! hadPrevious;
+    result.folder = destination;
+    if (mayReplace && swapIn (finished, destination, work.getChildFile ("old")))
+        result.replacedPrevious = hadPrevious;
+    else
+    {
+        result.previousInUse = mayReplace;
+        result.folder = nextFreeName (destination);
+        if (! swapIn (finished, result.folder, work.getChildFile ("old")))
+        {
+            result.error = "The export is finished, but couldn't be moved into place. You'll find it in " + finished.getFullPathName();
+            return result;
+        }
+    }
+    removeWorkFolder (work);
+
+    if (options.songFile && result.songFileError.isEmpty())
+        result.songFile = result.folder.getChildFile (songName);
+    result.folder.getChildFile (reportName).replaceWithText (makeExportReport (session, result), false, false, "\r\n");
+    return result;
+}
+
+} // namespace mixprep

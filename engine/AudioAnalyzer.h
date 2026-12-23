@@ -1,0 +1,44 @@
+#pragma once
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <vector>
+
+namespace mixprep
+{
+
+enum class StereoKind
+{
+    notStereo,
+    wide,
+    identical,      // both sides carry the same audio
+    leftOnly,       // the right side is silent
+    rightOnly
+};
+
+struct AudioFacts
+{
+    bool readable = false;
+    juce::String error;
+
+    double sampleRate = 0;
+    int bitDepth = 0, channels = 0;
+    bool isFloat = false;
+    juce::int64 lengthInSamples = 0;
+    double seconds() const { return sampleRate > 0 ? (double) lengthInSamples / sampleRate : 0; }
+
+    float peak = 0;                     // 1.0 = 0 dBFS
+    std::vector<double> dcOffset;       // per channel, 1.0 = full scale
+    int clippedPlaces = 0;
+    double firstClipSeconds = 0;
+    juce::int64 invalidSamples = 0;     // NaN or infinity
+    StereoKind stereo = StereoKind::notStereo;
+    juce::uint64 audioHash = 0;         // same hash, length and format = same audio
+
+    bool isSilent() const;
+    /** Float files can hold peaks above 0 dBFS without damage. */
+    bool isOverZero() const  { return isFloat && peak > 1.0f; }
+};
+
+/** Reads a whole file once and measures it. Never writes to it. */
+AudioFacts analyzeFile (const juce::File&, juce::AudioFormatManager&);
+
+} // namespace mixprep

@@ -1,0 +1,287 @@
+#include "Exporter.h"
+#include "Report.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#else
+ #include <unistd.h>
+#endif
+
+using juce::String;
+
+static const char* const usage =
+    "MixPrep " MIXPREP_VERSION " - names, groups, orders and checks a folder of stems\n"
+    "\n"
+    "  mixprep <folder>            show the report, then ask whether to export.\n"
+    "                              On Windows, drop a folder onto the program to do this\n"
+    "  mixprep scan <folder>       only show the report\n"
+    "  mixprep export <folder>     export without asking; replaces the last export\n"
+    "      --to <folder>           where to export (default: next to the stems)\n"
+    "      --song                  also make a .dawproject song file with folder tracks, for\n"
+    "                              Studio One 6.5+, Fender Studio Pro, Cubase 14 and Bitwig\n"
+    "      --flat                  one folder for everything, instead of one per group\n"
+    "      --no-buses              leave the group buses out of the song file\n"
+    "      --mono                  turn stereo files with two identical sides into mono\n"
+    "      --mute-gaps             silence steady background noise between parts\n"
+    "  mixprep rules               print the built-in naming rules, to save and edit\n"
+    "\n"
+    "  Options for all of them:\n"
+    "      --rules <file>          use your own naming rules\n"
+    "      --json <file>           also save the scan report as JSON\n"
+    "      --no-subfolders         only look at files directly in the folder\n"
+    "\n"
+    "Your original files are never changed, and stems keep their start point and length.\n";
+
+static void print (std::FILE* to, const String& text)  { std::fputs (text.toRawUTF8(), to); }
+
+static int fail (const String& message)
+{
+    print (stderr, "mixprep: " + message + "\n");
+    return 2;
+}
+
+#if JUCE_WINDOWS
+/** Older Windows consoles print colour codes as text unless this is switched on. */
+static bool enableColour (DWORD stream)
+{
+    const auto handle = GetStdHandle (stream);
+    DWORD mode = 0;
+    return GetConsoleMode (handle, &mode)
+           && SetConsoleMode (handle, mode | 0x0004 /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */);
+}
+
+/** True when double-clicked or given a dropped folder, where the window closes on exit. */
+static bool ownsConsoleWindow()
+{
+    DWORD ids[2];
+    return GetConsoleProcessList (ids, 2) == 1;
+}
+#endif
+
+enum class Mode { scan, exportNow, ask };
+
+/** Anything except a clear yes counts as no, including a closed input. */
+static bool askYesNo (const String& question)
+{
+    print (stdout, question + " [y/N] ");
+    std::fflush (stdout);
+    String answer;
+    for (int c = std::getchar(); c != EOF && c != '\n'; c = std::getchar())
+        answer << (char) c;
+    return answer.trim().equalsIgnoreCase ("y") || answer.trim().equalsIgnoreCase ("yes");
+}
+
+static std::function<void (int, int, const String&)> progressPrinter (const char* verb)
+{
+    return [verb] (int done, int total, const String& name)
+    {
+        print (stderr, "\r\x1b[K" + String (verb) + " " + String (done + 1) + " of " + String (total) + "  " + name.substring (0, 50));
+    };
+}
+
+static int process (Mode mode, const juce::StringArray& args)
+{
+    const auto cwd = juce::File::getCurrentWorkingDirectory();
+    juce::File folder, jsonFile, destination;
+    auto rules = mixprep::NamingRules::builtIn();
+    mixprep::ScanOptions scanOptions;
+    mixprep::ExportOptions exportOptions;
+
+    for (int i = 0; i < args.size(); ++i)
+    {
+        const auto& a = args[i];
+        if (mode != Mode::exportNow && (a == "--to" || a == "--song" || a == "--flat" || a == "--no-buses" || a == "--mono" || a == "--mute-gaps"))
+            return fail (a + " only works with: mixprep export");
+
+        if (a == "--no-subfolders")
+            scanOptions.includeSubfolders = false;
+        else if (a == "--song")
+            exportOptions.songFile = true;
+        else if (a == "--no-buses")
+            exportOptions.groupBuses = false;
+        else if (a == "--flat")
+            exportOptions.groupFolders = false;
+        else if (a == "--mono")
+            exportOptions.fakeStereoToMono = true;
+        else if (a == "--mute-gaps")
+            exportOptions.muteGaps = true;
+        else if (a == "--rules" || a == "--json" || a == "--to")
+        {
+            if (++i >= args.size())
+                return fail (a + " needs a path after it");
+            const auto file = cwd.getChildFile (args[i]);
+            if (a == "--json")
+                jsonFile = file;
+            else if (a == "--to")
+                destination = file;
+            else
+            {
+                if (! file.existsAsFile())
+                    return fail ("can't find the rules file " + file.getFullPathName());
+                String error;
+                auto loaded = mixprep::NamingRules::fromJson (file.loadFileAsString(), error);
+                if (! loaded)
+                    return fail ("problem in " + file.getFileName() + ": " + error);
+                rules = *loaded;
+            }
+        }
+        else if (a.startsWith ("--"))
+            return fail ("unknown option " + a);
+        else if (folder != juce::File())
+            return fail ("give one folder at a time (put quotes around a path with spaces)");
+        else
+            folder = cwd.getChildFile (a);
+    }
+
+    if (folder == juce::File())
+        return fail ("which folder? Try: mixprep scan \"path/to/stems\"");
+    if (! folder.isDirectory())
+        return fail ("not a folder: " + folder.getFullPathName());
+
+   #if JUCE_WINDOWS
+    const bool liveProgress = enableColour (STD_ERROR_HANDLE), canColour = enableColour (STD_OUTPUT_HANDLE);
+   #else
+    const bool liveProgress = isatty (fileno (stderr)) != 0, canColour = isatty (fileno (stdout)) != 0;
+   #endif
+    if (liveProgress)
+    {
+        scanOptions.onProgress = progressPrinter ("Checking");
+        exportOptions.onProgress = progressPrinter ("Exporting");
+    }
+    const auto clearProgress = [liveProgress] { if (liveProgress) print (stderr, "\r\x1b[K"); };
+
+    const auto session = mixprep::scanFolder (folder, rules, scanOptions);
+    clearProgress();
+    if (session.files.empty())
+        return fail ("no audio files in " + folder.getFullPathName());
+
+    if (mode != Mode::exportNow)
+        print (stdout, mixprep::makeTextReport (session, canColour && std::getenv ("NO_COLOR") == nullptr));
+
+    if (jsonFile != juce::File())
+    {
+        if (! jsonFile.replaceWithText (mixprep::makeJsonReport (session), false, false, "\n"))
+            return fail ("couldn't write " + jsonFile.getFullPathName());
+        print (stdout, "Report saved to " + jsonFile.getFullPathName() + "\n");
+    }
+    if (mode == Mode::scan)
+        return 0;
+
+    if (destination == juce::File())
+        destination = mixprep::suggestExportFolder (session);
+
+    if (mode == Mode::ask)
+    {
+        const auto fakeStereo = std::count_if (session.files.begin(), session.files.end(),
+                                               [] (auto& s) { return s.audio.stereo == mixprep::StereoKind::identical; });
+        print (stdout, "\nExport goes to this folder and leaves your originals alone:\n  " + destination.getFullPathName() + "\n"
+               + (destination.isDirectory() ? "It already exists, so the last export in it will be replaced.\n\n" : "\n"));
+        if (! askYesNo ("Export with these names?"))
+        {
+            print (stdout, "\nNothing was exported.\n");
+            return 0;
+        }
+        exportOptions.songFile = askYesNo ("Also make a song file with folder tracks and group buses, for Studio One / Studio Pro?");
+        if (fakeStereo > 0)
+            exportOptions.fakeStereoToMono = askYesNo ("Turn " + String ((int) fakeStereo) + " fake stereo file(s) into mono?");
+        exportOptions.muteGaps = askYesNo ("Silence steady background noise between parts? Nothing moves.");
+        print (stdout, "\n");
+    }
+
+    const auto result = mixprep::exportSession (session, destination, exportOptions);
+    clearProgress();
+    if (result.error.isNotEmpty())
+        return fail (result.error);
+
+    int copied = 0, mono = 0, muted = 0;
+    for (auto& f : result.files)
+    {
+        if (f.error.isNotEmpty())
+        {
+            print (stdout, "NOT EXPORTED: " + f.stem->relativePath + ": " + f.error + "\n");
+            continue;
+        }
+        copied += f.isExactCopy();
+        mono += f.madeMono;
+        muted += ! f.muted.empty();
+    }
+    print (stdout, "Exported " + String ((int) result.files.size() - result.numFailed()) + " of " + String ((int) session.files.size())
+                   + " files: " + String (copied) + " exact copies, " + String (mono) + " made mono, "
+                   + String (muted) + " with noise muted.\n"
+                   + (result.songFile != juce::File() ? "Song file: " + result.songFile.getFileName() + "\n" : String())
+                   + "Folder: " + result.folder.getFullPathName() + "\n"
+                   + (result.replacedPrevious ? "The previous export there was replaced.\n" : "")
+                   + "Details are in \"MixPrep report.txt\" there.\n");
+    if (result.previousInUse)
+        print (stdout, "\nNOTE: the previous export couldn't be replaced because one of its files is open.\n"
+                       "Close Studio One and export again to replace it. For now, this export has its own folder (above).\n");
+    else if (result.folder != destination)
+        print (stdout, "\nNOTE: this export is incomplete, so the previous one was kept and this one has its own folder (above).\n");
+
+   #if JUCE_WINDOWS
+    if (mode == Mode::ask && ownsConsoleWindow())
+        result.folder.startAsProcess();     // shows the folder in Explorer
+   #endif
+    if (result.songFileError.isNotEmpty())
+        print (stdout, "SONG FILE NOT MADE: " + result.songFileError + "\n");
+    return result.succeeded() ? 0 : 1;
+}
+
+static int run (juce::StringArray args)
+{
+    if (args.isEmpty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help")
+    {
+        print (stdout, usage);
+        return args.isEmpty() ? 2 : 0;
+    }
+
+    const auto command = args[0];
+    if (command == "scan" || command == "export")
+    {
+        args.remove (0);
+        return process (command == "scan" ? Mode::scan : Mode::exportNow, args);
+    }
+    if (command == "rules")
+    {
+        print (stdout, mixprep::NamingRules::builtInJson());
+        return 0;
+    }
+    // A folder dropped onto the program arrives without a command.
+    if (juce::File::getCurrentWorkingDirectory().getChildFile (command).isDirectory())
+        return process (Mode::ask, args);
+    return fail ("unknown command \"" + command + "\". Run mixprep --help");
+}
+
+int main (int argc, char* argv[])
+{
+   #if JUCE_WINDOWS
+    SetConsoleOutputCP (CP_UTF8);
+    // Plain argv loses characters outside the system code page.
+    juce::StringArray args = juce::StringArray::fromTokens (String (GetCommandLineW()), true);
+    for (auto& a : args)
+        a = a.unquoted();
+    args.removeEmptyStrings();
+    juce::ignoreUnused (argc, argv);
+   #else
+    juce::StringArray args;
+    for (int i = 0; i < argc; ++i)
+        args.add (String::fromUTF8 (argv[i]));
+   #endif
+    args.remove (0);
+
+    const auto result = run (args);
+
+   #if JUCE_WINDOWS
+    if (ownsConsoleWindow())
+    {
+        print (stdout, "\nPress Enter to close.");
+        std::getchar();
+    }
+   #endif
+    return result;
+}

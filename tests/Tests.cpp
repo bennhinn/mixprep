@@ -1,0 +1,699 @@
+#include "Report.h"
+#include <functional>
+#include <iostream>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
+using namespace mixprep;
+using juce::File;
+using juce::String;
+
+struct NameTests : juce::UnitTest
+{
+    NameTests() : UnitTest ("Names") {}
+    const NamingRules rules = NamingRules::builtIn();
+
+    ParsedName one (const String& s, const String& folder = {})  { return parseNames ({ { s, folder } }, rules)[0]; }
+
+    void check (const String& in, const String& expected, const String& group)
+    {
+        const auto r = one (in);
+        expectEquals (r.cleanName, expected, "name of " + in);
+        expectEquals (r.group, group, "group of " + in);
+    }
+
+    /** Pairs of original and expected names, parsed together. */
+    void session (const std::vector<std::pair<String, String>>& files)
+    {
+        std::vector<NameInput> in;
+        for (auto& f : files)
+            in.push_back ({ f.first, {} });
+        const auto out = parseNames (in, rules);
+        for (size_t i = 0; i < files.size(); ++i)
+            expectEquals (out[i].cleanName, files[i].second, "name of " + files[i].first);
+    }
+
+    void runTest() override
+    {
+        beginTest ("Common names");
+        check ("KIK_in_03", "Kick In", "Drums");
+        check ("01_Kick", "Kick", "Drums");
+        check ("Kick_01-01", "Kick", "Drums");
+        check ("kickin", "Kick In", "Drums");
+        check ("snaretop", "Snare Top", "Drums");
+        check ("SnareTop", "Snare Top", "Drums");
+        check ("Bass Drum", "Kick", "Drums");
+        check ("HiHat", "Hi-Hat", "Drums");
+        check ("Drum OH L", "Overhead L", "Drums");
+        check ("Drum Bus", "Drum Bus", "Drums");
+        check ("Drums", "Drums", "Drums");
+        check ("Claps", "Claps", "Drums");
+        check ("Perc Shaker", "Shaker", "Percussion");
+        check ("Bass DI", "Bass DI", "Bass");
+        check ("808_Bass", "808", "Bass");
+        check ("Kick 808", "Kick 808", "Drums");
+        check ("Kick SM57", "Kick SM57", "Drums");
+        check ("AC GTR L", "Acoustic Guitar L", "Guitars");
+        check ("12 String", "12-String Guitar", "Guitars");
+        check ("Gtr Room", "Guitar Room", "Guitars");
+        check ("Synth Bass", "Synth Bass", "Bass");
+        check ("Pno.L", "Piano L", "Keys");
+        check ("37_Hammond", "Hammond", "Keys");
+        check ("26_ElecGtr2DT", "Electric Guitar 2 DT", "Guitars");
+        check ("LeadVox", "Lead Vocal", "Vocals");
+        check ("leadvox_02", "Lead Vocal", "Vocals");
+        check ("Vox Lead Dbl", "Lead Vocal Double", "Vocals");
+        check ("BVs", "Backing Vocals", "Vocals");
+        check ("BGV2", "Backing Vocal 2", "Vocals");
+        check ("Bass Vocal", "Bass Vocal", "Vocals");
+        check ("Snare Verb", "Snare Reverb", "FX");
+        check ("Scratch Vox", "Scratch Vocal", "Reference");
+        check ("Rough Mix v3", "Rough Mix", "Reference");
+        check ("Vox 120bpm Am", "Vocal", "Vocals");
+        check ("Vox 120 BPM F#min", "Vocal", "Vocals");
+
+        beginTest ("Unknown names stay readable and unsorted");
+        check ("Smack", "Smack", "");
+        check ("McCartney", "McCartney", "");
+        check ("weird thing", "Weird Thing", "");
+        check (String::fromUTF8 ("ギター"), String::fromUTF8 ("ギター"), "");
+        check ("03", "3", "");
+        check ("___", "___", "");
+        check ("bounce", "Bounce", "");
+
+        beginTest ("Song titles are removed");
+        session ({ { "Midnight Run_Kick", "Kick" }, { "Midnight Run_Snare", "Snare" },
+                   { "Midnight Run_Bass", "Bass" }, { "Midnight Run_Vox", "Vocal" }, { "Midnight Run", "Midnight Run" } });
+        session ({ { "Bass Down Low - Kick", "Kick" }, { "Bass Down Low - Snare", "Snare" },
+                   { "Bass Down Low - Gtr", "Guitar" }, { "Bass Down Low - Vox", "Vocal" } });
+        session ({ { "Song 01 Kick", "Kick" }, { "Song 02 Snare", "Snare" }, { "Song 03 Gtr", "Guitar" }, { "Song 04 Vox", "Vocal" } });
+
+        beginTest ("Shared instrument words are not mistaken for a title");
+        session ({ { "Vox Lead", "Lead Vocal" }, { "Vox Double", "Vocal Double" }, { "Vox Whisper", "Vocal Whisper" }, { "Vox Shout", "Vocal Shout" } });
+        session ({ { "Gtr 1", "Guitar 1" }, { "Gtr 2", "Guitar 2" }, { "Gtr 3", "Guitar 3" }, { "Gtr 4", "Guitar 4" } });
+
+        beginTest ("Names never clash");
+        session ({ { "Tom_01", "Tom 1" }, { "Tom_02", "Tom 2" } });
+        session ({ { "Kick v1", "Kick V1" }, { "Kick v2", "Kick V2" } });
+        session ({ { "Vox", "Vocal" }, { "vocal", "Vocal (2)" }, { "VOC", "Vocal (3)" } });
+        session ({ { "Gtr 1 Clean", "Guitar 1 Clean" }, { "Gtr 2", "Guitar 2" } });
+
+        beginTest ("Folder names help");
+        expect (one ("Room").confidence == Confidence::guess);
+        expect (one ("Room", "Drums").confidence == Confidence::sure);
+        expectEquals (one ("Smack", "Drums").group, String ("Drums"));
+        expect (one ("Smack", "Drums").confidence == Confidence::guess);
+        expectEquals (one ("Vox", "Drums").group, String ("Vocals"));
+
+        beginTest ("Rules files are checked");
+        String error;
+        expect (! NamingRules::fromJson ("{ nope", error) && error.isNotEmpty());
+        expect (! NamingRules::fromJson ("{}", error) && error.isNotEmpty());
+        expect (! NamingRules::fromJson (R"({"groups":["A"],"instruments":[{"label":"X","group":"B","aliases":["x"]}]})", error));
+        expect (error.contains ("\"B\""));
+        const auto custom = NamingRules::fromJson (R"({"groups":["Beats"],"instruments":[{"label":"Smack","group":"Beats","aliases":["smack"]}]})", error);
+        expect (custom.has_value());
+        expectEquals (parseNames ({ { "smack", {} } }, *custom)[0].group, String ("Beats"));
+    }
+};
+
+struct ScanTests : juce::UnitTest
+{
+    ScanTests() : UnitTest ("Scanning") {}
+
+    using Signal = std::function<float (int channel, int sample)>;
+    juce::TemporaryFile temp;
+    File dir = temp.getFile();
+    juce::Random random { 7 };
+
+    void write (const String& path, int channels, int length, const Signal& signal, double rate = 48000, int bits = 24)
+    {
+        juce::AudioBuffer<float> buffer (channels, length);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < length; ++i)
+                buffer.setSample (c, i, signal (c, i));
+
+        const auto file = dir.getChildFile (path);
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
+                          .withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits)
+                          .withSampleFormat (bits == 32 ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                        : juce::AudioFormatWriterOptions::SampleFormat::integral));
+        expect (writer != nullptr && writer->writeFromAudioSampleBuffer (buffer, 0, length));
+    }
+
+    static Signal sine (double hz, double level, double rate = 48000)
+    {
+        return [=] (int, int i) { return (float) (level * std::sin (juce::MathConstants<double>::twoPi * hz * i / rate)); };
+    }
+    static Signal hardClip (Signal s, float limit = 1.0f)
+    {
+        return [=] (int c, int i) { return juce::jlimit (-limit, limit, s (c, i)); };
+    }
+    Signal noise()  { return [this] (int, int) { return random.nextFloat() * 0.4f - 0.2f; }; }
+
+    void fresh()        { dir.deleteRecursively(); dir.createDirectory(); }
+    Session scan()      { return scanFolder (dir, NamingRules::builtIn()); }
+
+    const StemFile& find (const Session& s, const String& path)
+    {
+        for (auto& f : s.files)
+            if (f.relativePath == path)
+                return f;
+        expect (false, "missing " + path);
+        return s.files.front();
+    }
+
+    static String codes (const StemFile& f)
+    {
+        juce::StringArray c;
+        for (auto& i : f.issues)
+            c.add (i.code);
+        return c.joinIntoString (",");
+    }
+
+    void runTest() override
+    {
+        constexpr int n = 96000;
+
+        beginTest ("Clipping");
+        for (int bits : { 16, 24, 32 })
+            for (double hz : { 30.0, 60.0, 440.0, 3000.0 })
+            {
+                fresh();
+                const auto label = String (hz) + " Hz, " + String (bits) + " bit";
+                write ("clean.wav", 1, n, sine (hz, 0.99999), 48000, bits);
+                write ("clean96.wav", 1, n, sine (hz, 0.99999, 96000), 96000, bits);
+                write ("clipped.wav", 1, n, hardClip (sine (hz, 2.0)), 48000, bits);
+                const auto s = scan();
+                expectEquals (find (s, "clean.wav").audio.clippedPlaces, 0, "clean " + label);
+                expectEquals (find (s, "clean96.wav").audio.clippedPlaces, 0, "clean 96k " + label);
+                // Two seconds of a sine has 2 * hz peaks each way.
+                expectWithinAbsoluteError (find (s, "clipped.wav").audio.clippedPlaces, (int) (4 * hz), 2, "clipped " + label);
+            }
+
+        beginTest ("Float peaks over zero are not clipping");
+        fresh();
+        write ("Vox.wav", 1, n, sine (440, 1.6), 48000, 32);
+        expectEquals (codes (scan().files[0]), String ("over_zero"));
+
+        beginTest ("Stereo checks");
+        fresh();
+        write ("same.wav", 2, n, sine (200, 0.4));
+        write ("wide.wav", 2, n, noise());
+        write ("inverted.wav", 2, n, [] (int c, int i) { return (c ? -0.4f : 0.4f) * std::sin ((float) i * 0.02f); });
+        write ("left.wav", 2, n, [] (int c, int i) { return c ? 0.0f : 0.3f * std::sin ((float) i * 0.03f); });
+        write ("right.wav", 2, n, [] (int c, int i) { return c ? 0.3f * std::sin ((float) i * 0.04f) : 0.0f; });
+        write ("dithered.wav", 2, n, [this] (int, int i) { return 0.3f * std::sin ((float) i * 0.05f) + (random.nextFloat() - 0.5f) / 32768.0f; }, 48000, 16);
+        write ("quiet wide.wav", 2, n, [this] (int, int) { return (random.nextFloat() - 0.5f) * 0.0004f; });
+        {
+            const auto s = scan();
+            expectEquals (codes (find (s, "same.wav")), String ("fake_stereo"));
+            expectEquals (codes (find (s, "dithered.wav")), String ("fake_stereo"));
+            expectEquals (codes (find (s, "wide.wav")), String());
+            expectEquals (codes (find (s, "inverted.wav")), String());
+            expectEquals (codes (find (s, "quiet wide.wav")), String());
+            expect (find (s, "left.wav").audio.stereo == StereoKind::leftOnly);
+            expect (find (s, "right.wav").audio.stereo == StereoKind::rightOnly);
+        }
+
+        beginTest ("Silence, DC offset and corrupt samples");
+        fresh();
+        write ("silent.wav", 2, n, [] (int, int) { return 0.0f; });
+        write ("silent too.wav", 2, n, [] (int, int) { return 0.0f; });
+        write ("dc.wav", 1, n, [] (int, int i) { return -0.02f + 0.3f * std::sin ((float) i * 0.02f); });
+        write ("nan.wav", 1, n, [] (int, int i) { return i == 50 ? std::nanf ("") : 0.3f * std::sin ((float) i * 0.03f); }, 48000, 32);
+        {
+            const auto s = scan();
+            expectEquals (codes (find (s, "silent.wav")), String ("silent"));
+            expectEquals (codes (find (s, "silent too.wav")), String ("silent"));
+            expectEquals (codes (find (s, "dc.wav")), String ("dc_offset"));
+            expectEquals (codes (find (s, "nan.wav")), String ("invalid_samples"));
+        }
+
+        beginTest ("Short bass notes don't look like DC offset");
+        for (int length : { 1000, 5000, 20000, 48000 })
+        {
+            fresh();
+            write ("Sub.wav", 1, length, sine (31, 0.99));
+            expectEquals (codes (scan().files[0]), String(), String (length) + " samples");
+        }
+
+        beginTest ("Duplicates and rates; different lengths are fine");
+        fresh();
+        write ("Kick.wav", 1, n, sine (50, 0.4));
+        write ("Kick copy.wav", 1, n, sine (50, 0.4), 48000, 32);   // 24-bit rounding makes this differ
+        write ("Snare.wav", 1, n, sine (60, 0.4));
+        dir.getChildFile ("Snare.wav").copyFileTo (dir.getChildFile ("Snare again.wav"));
+        write ("Bass.wav", 1, n + 100, sine (70, 0.4));
+        write ("Gtr.wav", 1, n / 2, sine (80, 0.4));
+        write ("Vox.wav", 1, 88200, sine (90, 0.4), 44100);         // same duration, other rate
+        {
+            const auto s = scan();
+            expectEquals (codes (find (s, "Kick.wav")) + codes (find (s, "Kick copy.wav")), String());
+            expectEquals (codes (find (s, "Snare.wav")) + codes (find (s, "Snare again.wav")), String ("duplicate"));
+            expectEquals (codes (find (s, "Bass.wav")), String());
+            expectEquals (codes (find (s, "Gtr.wav")), String());
+            expectEquals (codes (find (s, "Vox.wav")), String ("sample_rate"));
+            expect (s.issues.empty());
+        }
+
+        beginTest ("No majority is a session note, not a note on every file");
+        fresh();
+        write ("Kick.wav", 1, 1000, sine (50, 0.4));
+        write ("Bass.wav", 1, 9000, sine (60, 0.4), 44100);
+        {
+            const auto s = scan();
+            expectEquals ((int) s.issues.size(), 1);
+            expect (s.files[0].issues.empty() && s.files[1].issues.empty());
+        }
+
+        beginTest ("Bad, hidden and unrelated files");
+        fresh();
+        write ("Kick.wav", 1, n, sine (50, 0.4));
+        write ("Cut.wav", 1, n, sine (60, 0.4));
+        {
+            const auto cut = dir.getChildFile ("Cut.wav");
+            juce::MemoryBlock data;
+            cut.loadFileAsData (data);
+            cut.replaceWithData (data.getData(), data.getSize() / 2);
+        }
+        dir.getChildFile ("Empty.wav").create();
+        dir.getChildFile ("Garbage.wav").replaceWithText ("not audio");
+        dir.getChildFile ("Old.wma").replaceWithText ("unsupported");
+        dir.getChildFile ("._Kick.wav").replaceWithText ("mac metadata");
+        dir.getChildFile ("__MACOSX/Kick.wav").create();
+        dir.getChildFile ("notes.txt").replaceWithText ("hi");
+        {
+            const auto s = scan();
+            expectEquals ((int) s.files.size(), 5);
+            expectEquals (s.otherFiles, 1);
+            expectEquals (s.files[0].proposedFileName, String ("01_Kick.wav"));
+            for (auto* bad : { "Cut.wav", "Empty.wav", "Garbage.wav", "Old.wma" })
+                expect (codes (find (s, bad)) == "unreadable" && find (s, bad).proposedFileName.isEmpty(), bad);
+        }
+
+        beginTest ("Order, numbering, sub-folders and the JSON report");
+        fresh();
+        write ("Vox.wav", 1, n, sine (90, 0.4));
+        write ("Zzz.wav", 1, n, sine (95, 0.4));
+        write ("Gtr 10.wav", 1, n, sine (80, 0.4));
+        write ("Gtr 2.wav", 1, n, sine (85, 0.4));
+        write ("Drums/Snare.wav", 1, n, sine (60, 0.4));
+        write ("Drums/Kick.wav", 1, n, sine (50, 0.4));
+        {
+            const auto s = scan();
+            juce::StringArray names;
+            for (auto& f : s.files)
+                names.add (f.proposedFileName);
+            expectEquals (names.joinIntoString (" "),
+                          String ("01_Kick.wav 02_Snare.wav 03_Guitar 2.wav 04_Guitar 10.wav 05_Vocal.wav 06_Zzz.wav"));
+
+            const auto json = juce::JSON::parse (makeJsonReport (s));
+            expectEquals (json["files"].size(), 6);
+            expectEquals (json["files"][0]["source"].toString(), String ("Drums/Kick.wav"));
+            expect (json["files"][5]["group"].isVoid());
+
+            ScanOptions top;
+            top.includeSubfolders = false;
+            expectEquals ((int) scanFolder (dir, NamingRules::builtIn(), top).files.size(), 4);
+        }
+
+        beginTest ("Same instrument keeps its original order");
+        fresh();
+        write ("04_SnareUp.wav", 1, n, sine (90, 0.4));
+        write ("05_SnareDown.wav", 1, n / 3, sine (95, 0.4));
+        {
+            const auto s = scan();
+            expectEquals (s.files[0].proposedFileName, String ("01_Snare Up.wav"));
+            expectEquals (s.files[1].proposedFileName, String ("02_Snare Down.wav"));
+            expect (s.issues.empty() && s.files[1].issues.empty());
+        }
+
+        fresh();
+        write ("kickout.wav", 1, n, sine (90, 0.4));
+        write ("KIK_in.wav", 1, n, sine (95, 0.4));
+        expectEquals (scan().files[0].proposedFileName, String ("01_Kick In.wav"));
+        write ("Snare.wav", 1, n, sine (95, 0.2));
+        write ("Vox.wav", 1, n, sine (90, 0.3));
+
+        beginTest ("Scanning leaves files alone");
+        {
+            const auto file = dir.getChildFile ("Vox.wav");
+            juce::MemoryBlock before, after;
+            file.loadFileAsData (before);
+            scan();
+            file.loadFileAsData (after);
+            expect (before == after);
+            expectEquals (dir.getNumberOfChildFiles (File::findFiles), 4);
+        }
+        dir.deleteRecursively();
+        runExportTests();
+        dir.deleteRecursively();
+    }
+
+    //==============================================================================
+    /** The raw stored samples of a file, one list per channel. */
+    static std::vector<std::vector<int>> raw (const File& f)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (f));
+        if (r == nullptr)
+            return {};
+        std::vector<std::vector<int>> data (r->numChannels, std::vector<int> ((size_t) r->lengthInSamples));
+        std::vector<int*> p;
+        for (auto& d : data)
+            p.push_back (d.data());
+        r->read (p.data(), (int) p.size(), 0, (int) r->lengthInSamples, false);
+        return data;
+    }
+
+    /** A part that plays from 3 s to 5 s and 8 s to 9 s of a 12 s file, over constant noise. */
+    Signal playedOverNoise (float noiseLevel, float tail = 0.0f)
+    {
+        return [=] (int, int i)
+        {
+            const auto t = i / 48000.0;
+            float level = (t >= 3 && t < 5) || (t >= 8 && t < 9) ? 0.5f : 0.0f;
+            if (t >= 5 && t < 8)
+                level = tail * (float) std::exp (-(t - 5) * 6.0);
+            return level * (float) std::sin (t * 1400.0) + noiseLevel * (random.nextFloat() * 2.0f - 1.0f);
+        };
+    }
+
+    void runExportTests()
+    {
+        constexpr int n = 96000, longFile = 48000 * 12;
+        const auto rules = NamingRules::builtIn();
+        juce::TemporaryFile outTemp;
+        const auto out = outTemp.getFile();
+        const auto freshBoth = [&] { fresh(); out.deleteRecursively(); };
+        ExportOptions everything;
+        everything.fakeStereoToMono = everything.muteGaps = true;
+
+        beginTest ("Export copies byte for byte");
+        freshBoth();
+        write ("KickIn.wav", 1, n, sine (50, 0.4));
+        write ("sub/Vox.wav", 2, n / 3, noise(), 44100, 32);
+        write ("Gtr.wav", 2, n, sine (200, 0.4), 48000, 16);
+        dir.getChildFile ("Broken Pad.wav").replaceWithText ("nope");
+        {
+            const auto s = scan();
+            const auto r = exportSession (s, out);
+            expect (r.succeeded(), r.error);
+            expectEquals ((int) r.files.size(), 3);
+            for (auto& f : r.files)
+                expect (f.isExactCopy() && f.stem->file.hasIdenticalContentTo (out.getChildFile (f.fileName)), f.fileName);
+            expect (out.getChildFile ("01 Drums/01_Kick In.wav").existsAsFile());
+            expect (out.getChildFile ("02 Guitars/02_Guitar.wav").existsAsFile());
+            expect (out.getChildFile ("03 Vocals/03_Vocal.wav").existsAsFile());
+            expectEquals (out.getNumberOfChildFiles (File::findFiles), 1);   // the report
+            const auto report = out.getChildFile ("MixPrep report.txt").loadFileAsString();
+            expect (report.contains ("3 copied exactly, 0 changed") && report.contains ("Broken Pad.wav"));
+
+            expect (exportSession (s, dir).error.isNotEmpty(), "must not write into the stems folder");
+            expect (exportSession (s, dir.getChildFile ("new")).error.isNotEmpty(), "must not write inside the stems folder");
+            expect (! dir.getChildFile ("new").exists());
+            expect (exportSession (s, dir.getParentDirectory()).error.isNotEmpty(), "must not write around the stems folder");
+            expect (suggestExportFolder (s).getParentDirectory() == dir.getParentDirectory());
+        }
+
+        beginTest ("Exporting again replaces the last export and nothing else");
+        {
+            const auto work = out.getSiblingFile (out.getFileName() + " (working)");
+            const auto second = out.getSiblingFile (out.getFileName() + " 2");
+            const auto tree = [] (const File& root)
+            {
+                juce::StringArray names;
+                for (auto& f : root.findChildFiles (File::findFilesAndDirectories, true))
+                    names.add (f.getRelativePathFrom (root).replaceCharacter ('\\', '/'));
+                names.sort (false);
+                return names.joinIntoString ("|");
+            };
+
+            out.getChildFile ("my notes.txt").replaceWithText ("mine");
+            out.getChildFile ("01 Drums/my sample.wav").replaceWithText ("mine too");
+            dir.getChildFile ("sub/Vox.wav").deleteFile();
+            write ("Bass.wav", 1, n, sine (70, 0.4));
+            ExportOptions song;
+            song.songFile = true;
+            auto r = exportSession (scan(), out, song);
+            expect (r.succeeded() && r.replacedPrevious && r.folder == out, r.error);
+            const auto songName = r.songFile.getFileName();
+            expectEquals (tree (out), String ("01 Drums|01 Drums/01_Kick In.wav|01 Drums/my sample.wav|02 Bass|02 Bass/02_Bass.wav|"
+                                              "03 Guitars|03 Guitars/03_Guitar.wav|MixPrep report.txt|my notes.txt|") + songName);
+            expect (out.getChildFile ("02 Bass/02_Bass.wav").hasIdenticalContentTo (dir.getChildFile ("Bass.wav")));
+            expectEquals (out.getChildFile ("01 Drums/my sample.wav").loadFileAsString(), String ("mine too"));
+            expect (! work.exists() && ! second.exists());
+
+            // Without the option, the old song file would no longer match, so it goes too.
+            expect (exportSession (scan(), out).succeeded());
+            expect (! out.getChildFile (songName).exists() && ! second.exists());
+
+            // Left over from an export that was closed half-way.
+            work.getChildFile ("MixPrep is working here.txt").create();
+            expect (exportSession (scan(), out).succeeded() && ! work.exists());
+            work.getChildFile ("something else.txt").create();
+            expect (exportSession (scan(), out).succeeded() && work.getChildFile ("something else.txt").exists(), "not our folder");
+            work.deleteRecursively();
+
+            // An incomplete export must not replace a complete one.
+            const auto before = tree (out);
+            const auto s = scan();
+            dir.getChildFile ("Bass.wav").deleteFile();
+            r = exportSession (s, out);
+            expect (r.numFailed() == 1 && r.folder == second && ! r.previousInUse);
+            expectEquals (tree (out), before);
+            second.deleteRecursively();
+
+           #if JUCE_WINDOWS
+            {
+                // Like a stem that is open in a DAW: both exports have to survive whole.
+                const auto stem = out.getChildFile ("03 Guitars/03_Guitar.wav");
+                const auto open = [&] (DWORD share) { return CreateFileW (stem.getFullPathName().toWideCharPointer(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr); };
+                auto handle = open (FILE_SHARE_READ);
+                expect (handle != INVALID_HANDLE_VALUE);
+                write ("Bass.wav", 1, n, sine (70, 0.4));
+                r = exportSession (scan(), out);
+                expect (r.succeeded() && r.previousInUse && r.folder == second);
+                expectEquals (tree (out), before);
+                expect (second.getChildFile ("01 Drums/01_Kick In.wav").existsAsFile() && ! work.exists());
+                CloseHandle (handle);
+                second.deleteRecursively();
+
+                // Some programs allow an open file to be moved. Then it is replaced, and what can't
+                // be cleaned up yet must not get in the way of the next exports.
+                handle = open (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+                for (int i = 0; i < 2; ++i)
+                {
+                    r = exportSession (scan(), out);
+                    expect (r.succeeded() && r.replacedPrevious && r.folder == out, r.error);
+                    expectEquals (tree (out), before);
+                }
+                CloseHandle (handle);
+                expect (exportSession (scan(), out).succeeded() && ! work.exists());
+                dir.getChildFile ("Bass.wav").deleteFile();
+            }
+           #endif
+            write ("sub/Vox.wav", 2, n / 3, noise(), 44100, 32);
+        }
+
+        beginTest ("One flat folder on request");
+        out.deleteRecursively();
+        {
+            ExportOptions flat;
+            flat.groupFolders = false;
+            expect (exportSession (scan(), out, flat).succeeded());
+            expectEquals (out.getNumberOfChildFiles (File::findFiles), 4);
+            expectEquals (out.getNumberOfChildFiles (File::findDirectories), 0);
+        }
+
+        beginTest ("Song file has folder tracks and identical audio");
+        out.deleteRecursively();
+        write ("Smack & Go.wav", 1, n + 1, sine (333, 0.2));
+        {
+            ExportOptions song;
+            song.songFile = true;
+            const auto s = scan();
+            const auto r = exportSession (s, out, song);
+            expect (r.succeeded() && r.songFile.existsAsFile(), r.songFileError);
+
+            juce::ZipFile zip (r.songFile);
+            const auto text = [&] (const char* entry)
+            {
+                std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry (entry)));
+                return in->readEntireStreamAsString();
+            };
+            const auto xml = juce::parseXML (text ("project.xml"));
+            expect (xml != nullptr && juce::parseXML (text ("metadata.xml")) != nullptr);
+            juce::StringArray layout;
+            for (auto* folder : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+            {
+                layout.add (folder->getStringAttribute ("name") + ":");
+                for (auto* t : folder->getChildWithTagNameIterator ("Track"))
+                    layout.add (t->getStringAttribute ("name"));
+            }
+            expectEquals (layout.joinIntoString (" "), String ("Drums: Kick In Guitars: Guitar Vocals: Vocal Unsorted: ") + s.files[3].name.cleanName + " Master:");
+
+            // Every stem goes to its own group's bus, and every bus to the main output.
+            std::map<String, String> busNames;
+            String mainOut;
+            for (auto* t : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+                if (t->getStringAttribute ("name") == "Master")
+                    mainOut = t->getChildByName ("Channel")->getStringAttribute ("id");
+            for (auto* folder : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+            {
+                if (folder->getStringAttribute ("contentType") != "tracks")
+                    continue;
+                auto* bus = folder->getFirstChildElement();     // the folder's own channel, ahead of its tracks
+                expect (bus->hasTagName ("Channel") && bus->getStringAttribute ("role") == "submix");
+                busNames[bus->getStringAttribute ("id")] = bus->getStringAttribute ("name");
+                expect (mainOut.isNotEmpty() && bus->getStringAttribute ("destination") == mainOut);
+            }
+            juce::StringArray routing;
+            for (auto* folder : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+                for (auto* t : folder->getChildWithTagNameIterator ("Track"))
+                    routing.add (folder->getStringAttribute ("name") + ">" + busNames[t->getChildByName ("Channel")->getStringAttribute ("destination")]);
+            expectEquals (routing.joinIntoString (", "), String ("Drums>Drum Bus, Guitars>Guitar Bus, Vocals>Vocal Bus, Unsorted>Unsorted Bus"));
+
+            for (auto& f : r.files)
+            {
+                juce::MemoryBlock original, packed;
+                f.stem->file.loadFileAsData (original);
+                std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("audio/" + f.fileName.fromLastOccurrenceOf ("/", false, false))));
+                in->readIntoMemoryBlock (packed);
+                expect (original == packed, f.fileName);
+            }
+        }
+        dir.getChildFile ("Smack & Go.wav").deleteFile();
+
+        beginTest ("Mono conversion keeps every sample");
+        for (int bits : { 16, 24, 32 })
+        {
+            freshBoth();
+            write ("Gtr.wav", 2, n, sine (200, 0.4), 44100, bits);
+            write ("Pad.wav", 2, n, noise(), 44100, bits);
+            write ("Rhodes.wav", 2, n, [] (int c, int i) { return c ? 0.0f : 0.3f * std::sin ((float) i * 0.03f); }, 44100, bits);
+            ExportOptions mono;
+            mono.fakeStereoToMono = true;
+            const auto s = scan();
+            const auto r = exportSession (s, out, mono);
+            expect (r.succeeded());
+            for (auto& f : r.files)
+            {
+                const auto before = raw (f.stem->file), after = raw (out.getChildFile (f.fileName));
+                const bool isGtr = f.stem->relativePath == "Gtr.wav";
+                expect (f.madeMono == isGtr, f.fileName);
+                expectEquals ((int) after.size(), isGtr ? 1 : 2);
+                expect (after[0] == before[0]);
+            }
+        }
+
+        beginTest ("Muting removes noise, moves nothing and keeps the playing exact");
+        for (int bits : { 16, 24, 32 })
+        {
+            freshBoth();
+            write ("Gtr.wav", 2, longFile, playedOverNoise (0.001f, 0.5f), 48000, bits);
+            const auto s = scan();
+            const auto r = exportSession (s, out, everything);
+            expect (r.succeeded());
+            const auto& f = r.files[0];
+            expectEquals ((int) f.muted.size(), 3, String (bits) + " bit");
+            const auto before = raw (f.stem->file), after = raw (out.getChildFile (f.fileName));
+            expectEquals (after[0].size(), before[0].size());
+
+            const auto same = [&] (double from, double to)
+            {
+                for (auto c : { 0u, 1u })
+                    if (! std::equal (before[c].begin() + (int) (from * 48000), before[c].begin() + (int) (to * 48000), after[c].begin() + (int) (from * 48000)))
+                        return false;
+                return true;
+            };
+            const auto silent = [&] (double from, double to)
+            {
+                return std::all_of (after[0].begin() + (int) (from * 48000), after[0].begin() + (int) (to * 48000), [] (int x) { return x == 0; });
+            };
+            expect (same (2.8, 5.5) && same (7.8, 9.5), "playing changed");
+            expect (same (5.0, 6.0), "tail was cut");
+            expect (silent (0, 2.7) && silent (7.2, 7.6) && silent (9.6, 12), "noise left");
+        }
+
+        beginTest ("Muting leaves these alone");
+        const auto expectNoGaps = [&] (const char* what, const Signal& signal)
+        {
+            freshBoth();
+            write ("Pad.wav", 1, longFile, signal);
+            const auto r = exportSession (scan(), out, everything);
+            expect (r.succeeded() && r.files[0].isExactCopy(), what);
+        };
+        expectNoGaps ("steady loud part", sine (200, 0.3));
+        expectNoGaps ("quiet part throughout", sine (200, 0.001));
+        expectNoGaps ("loud noise that could be bleed", playedOverNoise (0.02f));
+        expectNoGaps ("already silent gaps", playedOverNoise (0.0f));
+        expectNoGaps ("quiet verse, loud chorus", [] (int, int i) { return (i < 48000 * 6 ? 0.008f : 0.8f) * std::sin ((float) i * 0.03f); });
+        expectNoGaps ("short rests", [this] (int, int i)
+        {
+            return ((i / 24000) % 2 ? 0.5f * std::sin ((float) i * 0.03f) : 0.0f) + 0.001f * (random.nextFloat() - 0.5f);
+        });
+
+        beginTest ("Quiet notes inside a noisy gap survive");
+        freshBoth();
+        write ("Gtr.wav", 1, longFile, [base = playedOverNoise (0.0005f)] (int c, int i)
+        {
+            return base (c, i) + (i > 48000 * 10 && i < 48000 * 10.3 ? 0.004f * std::sin ((float) i * 0.05f) : 0.0f);
+        });
+        {
+            const auto r = exportSession (scan(), out, everything);
+            expect (r.files[0].muted.size() > 0);
+            for (auto& g : r.files[0].muted)
+                expect (! g.intersects ({ 48000 * 10, (juce::int64) (48000 * 10.3) }));
+        }
+
+        beginTest ("A file that changes after the scan is reported");
+        freshBoth();
+        write ("Kick.wav", 1, n, sine (50, 0.4));
+        write ("Gtr.wav", 2, n, sine (50, 0.4));
+        {
+            const auto s = scan();
+            dir.getChildFile ("Kick.wav").deleteFile();
+            write ("Gtr.wav", 2, n / 2, sine (50, 0.4));
+            const auto r = exportSession (s, out, everything);
+            expectEquals (r.numFailed(), 2);
+            expectEquals (out.getNumberOfChildFiles (File::findFiles), 1);  // just the report
+            expect (out.getChildFile ("MixPrep report.txt").loadFileAsString().contains ("NOT EXPORTED"));
+        }
+        out.deleteRecursively();
+    }
+};
+
+static NameTests nameTests;
+static ScanTests scanTests;
+
+struct ConsoleRunner : juce::UnitTestRunner
+{
+    void logMessage (const String& m) override  { std::cout << m << "\n"; }
+};
+
+int main()
+{
+    ConsoleRunner runner;
+    runner.setAssertOnFailure (false);
+    runner.runTests ({ &nameTests, &scanTests });
+
+    int passes = 0, failures = 0;
+    for (int i = 0; i < runner.getNumResults(); ++i)
+    {
+        passes += runner.getResult (i)->passes;
+        failures += runner.getResult (i)->failures;
+    }
+    std::cout << passes << " checks passed, " << failures << " failed\n";
+    return failures == 0 ? 0 : 1;
+}
