@@ -2,6 +2,7 @@
 #include "ThemeSwitch.h"
 #include "WaveView.h"
 #include "MixPrepFonts.h"
+#include "MixPrepImages.h"
 #include <cmath>
 
 using juce::Colour;
@@ -303,6 +304,21 @@ void playhead (Graphics& g, Rectangle<float> area, float radius, double where)
     g.fillRoundedRectangle (line.expanded (1.0f, 0.0f), half + 1.0f);
     g.setColour (juce::Colours::white);
     g.fillRoundedRectangle (line.reduced (0.0f, 1.0f), half);
+}
+
+void logo (Graphics& g, Rectangle<int> area)
+{
+    // The picture has a margin for its shadow.
+    const auto margin = juce::roundToInt ((float) area.getWidth() * 20.0f / 472.0f);
+    cached (g, "logo", area.expanded (margin), 0, [] (Graphics& ig, Rectangle<float> r)
+    {
+        auto image = juce::ImageFileFormat::loadFrom (MixPrepImages::logo_png, (size_t) MixPrepImages::logo_pngSize);
+        const auto pixels = juce::roundToInt (r.getWidth() * scaleOf (ig));
+        while (image.getWidth() >= 2 * pixels)
+            image = image.rescaled (image.getWidth() / 2, image.getHeight() / 2);
+        ig.setImageResamplingQuality (Graphics::highResamplingQuality);
+        ig.drawImage (image, r);
+    });
 }
 
 void songLine (Graphics& g, float x, Rectangle<float> row)

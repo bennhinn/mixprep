@@ -810,16 +810,7 @@ void MainComponent::paint (juce::Graphics& g)
     }
     g.drawImageTransformed (scene, juce::AffineTransform::scale (1.0f / scale));
 
-    // The logo: three stems of different lengths, pressed into clay.
-    look::clay (g, logo, (float) logo.getWidth() * 0.35f, look::coral);
-    const auto unit = (float) logo.getWidth() / 52.0f;
-    for (const auto shadow : { true, false })
-    {
-        g.setColour (shadow ? juce::Colours::white.withAlpha (0.6f) : juce::Colour (0xff8f2f1b));
-        for (int i = 0; i < 3; ++i)
-            g.fillRoundedRectangle ((float) logo.getX() + 14.0f * unit, (float) logo.getY() + (15.0f + 8.2f * (float) i + (shadow ? 1.3f : 0.0f)) * unit,
-                                    (i == 0 ? 24.0f : i == 1 ? 15.0f : 20.0f) * unit, 5.5f * unit, 2.7f * unit);
-    }
+    look::logo (g, logo);
 
     if (! hasSession())
     {

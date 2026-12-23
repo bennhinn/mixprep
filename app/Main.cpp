@@ -50,6 +50,7 @@ private:
             if (! restoreWindowStateFromString (settings.getValue ("window")))
                 centreWithSize (getWidth(), getHeight());
             setVisible (true);
+            setWindowIcon (*this);
         }
         void closeButtonPressed() override
         {

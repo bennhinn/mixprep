@@ -18,3 +18,6 @@ public:
 
 /** Makes the window's own title bar light or dark too, where the system can. */
 void setTitleBarDark (juce::Component& window, bool dark);
+
+/** Uses the program's icon in the sizes that fit this screen, so it stays sharp in the taskbar. */
+void setWindowIcon (juce::Component& window);

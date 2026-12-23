@@ -52,6 +52,9 @@ namespace look
     /** The same as a line through all the clips of a song, on this row. */
     void songLine (juce::Graphics&, float x, juce::Rectangle<float> row);
 
+    /** The same picture as the program's icon. */
+    void logo (juce::Graphics&, juce::Rectangle<int>);
+
     /** The coloured shapes behind everything, with panels of frosted glass over them. */
     juce::Image scene (int width, int height, float scale, const std::vector<juce::Rectangle<int>>& glass);
 

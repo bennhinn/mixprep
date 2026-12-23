@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.10.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.11.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_binary_data(MixPrepRules NAMESPACE MixPrepData SOURCES rules/default.json)
 juce_add_binary_data(MixPrepFonts NAMESPACE MixPrepFonts HEADER_NAME MixPrepFonts.h
     SOURCES app/fonts/Nunito-Bold.ttf app/fonts/Nunito-Black.ttf)
+juce_add_binary_data(MixPrepImages NAMESPACE MixPrepImages HEADER_NAME MixPrepImages.h SOURCES app/icon/logo.png)
 
 # The engine has no UI code, so the app and a later plugin can share it.
 set(ENGINE_SOURCES
@@ -62,10 +63,13 @@ target_include_directories(MixPrepApp PRIVATE engine app)
 target_compile_definitions(MixPrepApp PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(MixPrepApp
-    PRIVATE MixPrepRules MixPrepFonts juce::juce_audio_devices juce::juce_audio_formats juce::juce_gui_basics
+    PRIVATE MixPrepRules MixPrepFonts MixPrepImages juce::juce_audio_devices juce::juce_audio_formats juce::juce_gui_basics
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 if(WIN32)
+    # Not JUCE's ICON_BIG: that would leave out sizes, and make the small ones from a large picture.
+    target_sources(MixPrepApp PRIVATE app/icon/MixPrep.rc)
+    set_source_files_properties(app/icon/MixPrep.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/app/icon/MixPrep.ico)
     target_link_libraries(MixPrepApp PRIVATE dwmapi)
 endif()
 

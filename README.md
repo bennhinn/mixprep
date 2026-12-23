@@ -1,3 +1,5 @@
+<img src="app/icon/logo.png" width="96" alt="">
+
 # MixPrep
 
 Names, groups, orders and checks a folder of stems, then exports them to a folder of their own.
