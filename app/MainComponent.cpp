@@ -233,9 +233,10 @@ void MainComponent::playOpening()
     if (! openingToggle.getToggleState() || ! systemWantsAnimations() || hasSession() || busy)
         return;
     splash = std::make_unique<Splash>();
-    splash->onFinish = [this]
+    const SafePointer<MainComponent> safe (this);
+    splash->onFinish = [safe]
     {
-        juce::MessageManager::callAsync ([safe = SafePointer<MainComponent> (this)]
+        juce::MessageManager::callAsync ([safe]
         {
             if (safe == nullptr || safe->splash == nullptr)
                 return;

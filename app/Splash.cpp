@@ -1,5 +1,6 @@
 #include "Splash.h"
 #include <cmath>
+#include <utility>
 
 using juce::Graphics;
 using juce::Image;
