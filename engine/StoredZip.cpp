@@ -150,8 +150,9 @@ bool StoredZip::finish()
     out->writeInt ((int) size);
     out->writeInt ((int) (uint32) start);
     out->writeShort (0);
-    out->flush();
-    const bool ok = out->getStatus().wasOk();
+    // Moving writes out what is still buffered, so errors show up here. Not flush(): on Windows
+    // that waits until the drive has physically stored the whole file, which can take minutes.
+    const bool ok = out->setPosition (0) && out->getStatus().wasOk();
     out.reset();
     return ok;
 }

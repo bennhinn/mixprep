@@ -49,12 +49,15 @@ jobs:
           python -c $make $stems
           $exe = "build/mixprep_artefacts/Release/mixprep.exe"
           $times = [ordered]@{}
-          $times["scan"] = (Measure-Command { & $exe scan $stems }).TotalSeconds
-          $times["scan + export"] = (Measure-Command { & $exe export $stems --to "$out 1" }).TotalSeconds
-          $times["scan + export + song file"] = (Measure-Command { & $exe export $stems --to "$out 2" --song }).TotalSeconds
-          if ($LASTEXITCODE -ne 0) { throw "The export failed" }
-          $times["one plain copy"] = (Measure-Command { Copy-Item -Recurse $stems "$out 3" }).TotalSeconds
-          "::notice title=Speed::" + (($times.GetEnumerator() | ForEach-Object { "$($_.Key) $([math]::Round($_.Value, 1)) s" }) -join ", ")
+          foreach ($round in 1..3) {
+            $times["scan"] += @((Measure-Command { & $exe scan $stems }).TotalSeconds)
+            $times["scan + export"] += @((Measure-Command { & $exe export $stems --to "$out $round" }).TotalSeconds)
+            if ($LASTEXITCODE -ne 0) { throw "The export failed" }
+            $times["scan + export + song file"] += @((Measure-Command { & $exe export $stems --to "$out song $round" --song }).TotalSeconds)
+            if ($LASTEXITCODE -ne 0) { throw "The export with a song file failed" }
+            Remove-Item -Recurse "$out $round", "$out song $round"
+          }
+          "::notice title=Speed::" + (($times.GetEnumerator() | ForEach-Object { $_.Key + " " + (($_.Value | ForEach-Object { [math]::Round($_, 1) }) -join "/") + " s" }) -join ", ")
       - name: Collect
         shell: bash
         run: |
