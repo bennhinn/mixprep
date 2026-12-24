@@ -2041,7 +2041,7 @@ struct ScanTests : juce::UnitTest
         beginTest ("The final check finds what is wrong, and only that");
         freshBoth();
         {
-            constexpr int rate = 44100, length = rate * 40;
+            static constexpr int rate = 44100, length = rate * 40;
             const auto sine = [] (double hz, int i) { return std::sin (juce::MathConstants<double>::twoPi * hz * i / rate); };
             // A kick on every half second, a bass, and a voice that sings 4 seconds out of 5.
             write ("Kick.wav", 1, length, [&] (int, int i) { const auto t = i % 22050; return (float) (0.4 * std::exp (-t / 5000.0) * sine (55, t)); }, rate, 24);
@@ -2203,7 +2203,7 @@ struct ScanTests : juce::UnitTest
         beginTest ("The final check knows when it happens");
         freshBoth();
         {
-            constexpr int rate = 44100, length = rate * 60;
+            static constexpr int rate = 44100, length = rate * 60;
             const auto sine = [] (double hz, int i) { return std::sin (juce::MathConstants<double>::twoPi * hz * i / rate); };
             // The guitars come in for the chorus, from 0:20 to 0:40, and cover the voice. One guitar has its sides against each other.
             write ("Lead Vox.wav", 1, length, [&] (int, int i) { return (float) (0.1 * sine (700, i)); }, rate, 24);
