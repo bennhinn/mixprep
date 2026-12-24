@@ -58,6 +58,13 @@ FinishedHeadingLabel=MixPrep is ready
 FinishedLabelNoIcons=Drop a folder of stems into its window to begin.
 FinishedLabel=Drop a folder of stems into its window to begin. You find MixPrep in the Start menu.
 ClickFinish=
+WizardPreparing=MixPrep is open
+PreparingDesc=It has to close before it can be updated.
+ApplicationsFound=Your changes are saved already. Setup can close MixPrep for you:
+CloseApplications=&Close MixPrep and go on
+DontCloseApplications=&Leave it open
+WizardInstalling=Installing
+InstallingLabel=This takes a few seconds.
 ConfirmUninstall=Remove MixPrep from this computer?%n%nYour stems, your exports and your MixPrep settings stay where they are.
 
 [Files]
@@ -99,6 +106,14 @@ procedure InitializeWizard;
 begin
   with WizardForm do
   begin
+    { The other pages: everything at the top inside the glass. }
+    PageNameLabel.Font.Size := 11;
+    PageNameLabel.Top := ScaleY(19);
+    PageNameLabel.Height := ScaleY(20);
+    PageDescriptionLabel.Left := PageNameLabel.Left;
+    PageDescriptionLabel.Top := ScaleY(40);
+    WizardSmallBitmapImage.SetBounds(ClientWidth - ScaleX(70), ScaleY(18), ScaleX(40), ScaleY(40));
+
     if Installed <> '' then
     begin
       WelcomeLabel1.Caption := 'Update MixPrep';
@@ -135,7 +150,7 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpWelcome then
+  if (CurPageID = wpWelcome) or (CurPageID = wpPreparing) then
     if (Installed <> '') and (Installed <> '{#Version}') then
       WizardForm.NextButton.Caption := '&Update'
     else
