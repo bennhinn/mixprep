@@ -19,7 +19,9 @@ $app = Join-Path $env:LOCALAPPDATA "Programs\MixPrep"
 foreach ($light in 1, 0) {
   Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" AppsUseLightTheme $light -Type DWord -Force
   Start-Process $setup; $w = Find "*MixPrep*Setup*"; Start-Sleep 1; Shot $w "welcome$light"
-  [Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 5; $w = Find "*MixPrep*Setup*"; Shot $w "finish$light"
+  if ($light -eq 0) { Start-Process $setup "/VERYSILENT" -Wait; Start-Process "$app\MixPrep.exe"; Start-Sleep 5 }
+  $null = [Win]::SetForegroundWindow($w.MainWindowHandle); Start-Sleep 1
+  [Windows.Forms.SendKeys]::SendWait("{ENTER}"); if ($light -eq 0) { Start-Sleep 4; Shot $w "open"; [Windows.Forms.SendKeys]::SendWait("{ENTER}") }; Start-Sleep 5; $w = Find "*MixPrep*Setup*"; Shot $w "finish$light"
   [Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 4
   "after finish: " + (Get-Process MixPrep* | ForEach-Object { $_.ProcessName + " '" + $_.MainWindowTitle + "'" })
   Get-Process MixPrep -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1

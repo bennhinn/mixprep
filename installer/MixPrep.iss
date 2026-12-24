@@ -52,7 +52,8 @@ WizardSmallImageFileDynamicDark=logo-small.png
 SetupAppTitle=MixPrep Setup
 SetupWindowTitle=MixPrep Setup
 WelcomeLabel1=Welcome to MixPrep
-WelcomeLabel2=Names, groups and checks your stems, helps you set up a static mix, and exports it all ready for your DAW.%n%nIt takes a few seconds and needs no administrator.
+WelcomeLabel2=It names, groups and checks your stems, helps you set up a static mix, and exports everything ready for your DAW.%n%nVersion {#Version}
+ClickNext=
 FinishedHeadingLabel=MixPrep is ready
 FinishedLabelNoIcons=Drop a folder of stems into its window to begin.
 FinishedLabel=Drop a folder of stems into its window to begin. You find MixPrep in the Start menu.
@@ -82,6 +83,18 @@ begin
   Result := True;
 end;
 
+{ Puts the text of the first and last page next to the logo. }
+procedure Arrange(Title, Text: TNewStaticText; Below: TControl; TextHeight: Integer);
+begin
+  Title.Top := ScaleY(92);
+  Title.Height := ScaleY(34);
+  Text.Font.Size := 10;
+  Text.Top := Title.Top + Title.Height;
+  Text.Height := ScaleY(TextHeight);
+  if Below <> nil then
+    Below.Top := Text.Top + Text.Height + ScaleY(10);
+end;
+
 procedure InitializeWizard;
 begin
   with WizardForm do
@@ -94,6 +107,7 @@ begin
       else
         WelcomeLabel2.Caption := 'This replaces version ' + Installed + ' with version {#Version}.';
       WelcomeLabel2.Caption := WelcomeLabel2.Caption + #13#10#13#10 + 'Your changes to songs, your colours and your reference tracks stay as they are.';
+      Arrange(WelcomeLabel1, WelcomeLabel2, nil, 110);
     end
     else
     begin
@@ -101,11 +115,11 @@ begin
       DesktopIcon.Parent := WelcomePage;
       DesktopIcon.Caption := 'Put an icon on the desktop';
       DesktopIcon.Checked := True;
+      DesktopIcon.Font.Size := 10;
       DesktopIcon.Left := WelcomeLabel2.Left;
       DesktopIcon.Width := WelcomeLabel2.Width;
-      DesktopIcon.Height := ScaleY(21);
-      DesktopIcon.Top := WelcomeLabel2.Top + ScaleY(130);
-      WelcomeLabel2.Height := ScaleY(122);
+      DesktopIcon.Height := ScaleY(23);
+      Arrange(WelcomeLabel1, WelcomeLabel2, DesktopIcon, 100);
     end;
   end;
 end;
@@ -126,6 +140,11 @@ begin
       WizardForm.NextButton.Caption := '&Update'
     else
       WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID = wpFinished then
+  begin
+    WizardForm.RunList.Font.Size := 10;
+    Arrange(WizardForm.FinishedHeadingLabel, WizardForm.FinishedLabel, WizardForm.RunList, 62);
+  end;
 end;
 
 { Windows can't remove a program that is open. The app creates this mutex when it starts. }
