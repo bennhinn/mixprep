@@ -1148,7 +1148,7 @@ void MainComponent::markPoint (bool scroll)
 
 void MainComponent::listenToPoint (const CheckPoint& p)
 {
-    if (busy || p.to <= p.from)
+    if (p.to <= p.from)
         return;
     if (originalButton.getToggleState())        // it is about the mix
         originalButton.setToggleState (false, juce::sendNotificationSync);
@@ -1517,6 +1517,7 @@ void MainComponent::updateControls()
     places.setVisible (trying() && placing);
     referenceView.setVisible (showsReference());
     finalCheck.setVisible (showsFinalCheck());
+    finalCheck.setEditable (! busy);
     if (showsReference() || showsFinalCheck())
         follower.follow (session.get(), originalButton.getToggleState() && ! showsFinalCheck());
     references.setActive (showsReference());

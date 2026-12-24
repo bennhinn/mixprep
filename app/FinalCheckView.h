@@ -14,6 +14,8 @@ public:
     void show (std::vector<mixprep::Check>, const juce::StringArray& fine);
     /** Before there is anything to show. From 0 to 1. */
     void showProgress (double);
+    /** While something is exported, what is fine can't change. */
+    void setEditable (bool e)           { fineButton.setEnabled (e); }
     /** Goes back to the first line that needs a look. */
     void forgetChoice();
 
