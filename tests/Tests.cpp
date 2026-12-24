@@ -130,6 +130,26 @@ struct NameTests : juce::UnitTest
     }
 };
 
+/** Reads like a drive that needs a while to find its place, however little is read. One head for all files. */
+struct SlowReader final : juce::AudioFormatReader
+{
+    SlowReader (std::unique_ptr<juce::AudioFormatReader> r, int ms) : AudioFormatReader (nullptr, "Slow"), reader (std::move (r)), milliseconds (ms)
+    {
+        sampleRate = reader->sampleRate;
+        bitsPerSample = reader->bitsPerSample;
+        lengthInSamples = reader->lengthInSamples;
+        numChannels = reader->numChannels;
+        usesFloatingPointData = reader->usesFloatingPointData;
+    }
+    bool readSamples (int* const* to, int channels, int offset, juce::int64 start, int num) override
+    {
+        juce::Thread::sleep (milliseconds);
+        return reader->readSamples (to, channels, offset, start, num);
+    }
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    int milliseconds;
+};
+
 struct ScanTests : juce::UnitTest
 {
     ScanTests() : UnitTest ("Scanning") {}
@@ -316,6 +336,54 @@ struct ScanTests : juce::UnitTest
             }
         }
         fresh();
+
+        beginTest ("Many stems from a slow drive play on after a jump");
+        fresh();
+        {
+            const int numStems = 40, rate = 44100;
+            std::vector<SongMixer::Stem> stems;
+            write ("Slow.wav", 1, 30 * rate, [] (int, int i) { return (i & 32) != 0 ? 0.01f : -0.01f; }, rate);
+            for (int k = 0; k < numStems; ++k)
+                stems.push_back ({ dir.getChildFile ("Slow " + String (k) + ".wav"), 30.0, true });
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            // One part of every stem takes more than 0.3 seconds, and the first parts are shorter than that.
+            SongMixer mixer ([&] (const juce::File&) { return std::make_unique<SlowReader> (std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (dir.getChildFile ("Slow.wav"))), 8); });
+            juce::AudioBuffer<float> block (2, 512);
+            double waited = 0;
+            /** As a sound card would ask for it. Returns how often there was a break. */
+            const auto play = [&] (double seconds)
+            {
+                int breaks = 0, heard = 0;
+                bool sounding = false;
+                const auto begin = juce::Time::getMillisecondCounterHiRes();
+                waited = seconds;
+                for (int n = 0; n * 512 < (int) (seconds * rate); ++n)
+                {
+                    while (juce::Time::getMillisecondCounterHiRes() - begin < n * 512 * 1000.0 / rate)
+                        juce::Thread::sleep (1);
+                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    const bool sounds = block.getMagnitude (0, 512) > 0.1f;
+                    if (sounds && heard++ == 0)
+                        waited = n * 512.0 / rate;
+                    breaks += sounding && ! sounds;
+                    sounding = sounds;
+                }
+                return breaks;
+            };
+            mixer.prepareToPlay (512, rate);
+            mixer.setStems (stems);
+            mixer.start();
+            expect (play (3.0) <= 1);
+            expect (waited < 2.5, "waited " + String (waited));
+            expect (mixer.hasPlenty());
+            mixer.setPosition (20.0);       // far beyond what was read ahead
+            expect (! mixer.hasPlenty());
+            play (0.05);                        // fades out
+            const auto breaks = play (3.5);
+            expect (breaks <= 1, String (breaks) + " breaks");
+            expect (waited < 2.0, "waited " + String (waited));
+        }
 
         beginTest ("Stems play together, exactly in step");
         fresh();

@@ -111,16 +111,25 @@ void References::choose (int index)
     tell();
 }
 
+/** The playback always goes first, because a slow drive can't do both. */
+bool References::waitsOrStops (const std::atomic<bool>& stop) const
+{
+    while (! stop && ! *stopAll && mayRead && ! mayRead())
+        juce::Thread::sleep (20);
+    return stop || *stopAll;
+}
+
 void References::load (const std::shared_ptr<Song>& song)
 {
     song->asked = true;
     song->error = {};
-    pool.addJob ([safe = juce::WeakReference<References> (this), song, file = song->file, stop = stopAll]
+    pool.addJob ([safe = juce::WeakReference<References> (this), this, song, file = song->file, stop = stopAll]
     {
         // The result goes into the song on the message thread, because the window looks at it.
         auto result = std::make_shared<Song>();
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
+        waitsOrStops (*stop);
         if (! file.existsAsFile())
             result->error = "The file isn't there any more";
         else
@@ -131,7 +140,7 @@ void References::load (const std::shared_ptr<Song>& song)
             else if (result->facts.isSilent())
                 result->error = "The file is silent";
             else
-                result->map = mapOfFile (file, formats, [stop] { return stop->load(); });
+                result->map = mapOfFile (file, formats, [this, stop] { return waitsOrStops (*stop); });
         }
         juce::MessageManager::callAsync ([safe, song, result]
         {
@@ -228,7 +237,7 @@ void References::timerCallback()
         tell();         // how far it is
     if (measuring || getCurrent() == nullptr || paths.isEmpty())
         return;
-    if (measurement == nullptr || (! same (gains, measurement->gains) && juce::Time::getMillisecondCounter() - changedAt > 1500))
+    if (measurement == nullptr || (! playing && ! same (gains, measurement->gains) && juce::Time::getMillisecondCounter() - changedAt > 1500))
         measure();
 }
 
@@ -242,7 +251,7 @@ void References::measure()
     pool.addJob ([safe = juce::WeakReference<References> (this), this, session = std::make_shared<Session> (copySession()), isOriginal = original, stop = stopMix]
     {
         // This object waits for its jobs before it goes away.
-        auto result = std::make_shared<MixMeasurement> (measureMix (*session, isOriginal, [this] (double p) { progress = p; }, [stop] { return stop->load(); },
+        auto result = std::make_shared<MixMeasurement> (measureMix (*session, isOriginal, [this] (double p) { progress = p; }, [this, stop] { return waitsOrStops (*stop); },
                                                                     [this] { return playing ? 1 : juce::jmax (1, (int) std::thread::hardware_concurrency() - 1); }));
         juce::MessageManager::callAsync ([safe, result, session, isOriginal, stop]
         {

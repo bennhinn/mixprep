@@ -1,6 +1,7 @@
 #pragma once
 #include "PlaybackSource.h"
 #include <atomic>
+#include <functional>
 
 namespace mixprep
 {
@@ -8,7 +9,8 @@ namespace mixprep
 /** Plays any number of files together, all from the same start and exactly in step.
 
     A thread of its own reads ahead for every file, also for silent ones, so a file can be
-    heard or silenced at once. If the drive can't keep up, everything waits together.
+    heard or silenced at once. If the drive can't keep up, everything waits together, until enough
+    was read to go on without another break. How much that is depends on how fast the drive turns out to be.
     The sum can go over full scale. Then either the playback, and only that, is turned down,
     or it distorts like the output of a DAW. */
 class SongMixer final : public juce::AudioSource,
@@ -40,7 +42,9 @@ public:
         double left = 0, right = 0, shared = 0;     // main's energy on each side, and the sum of left x right
     };
 
-    SongMixer();
+    using Opener = std::function<std::unique_ptr<juce::AudioFormatReader> (const juce::File&)>;
+    /** Files can be opened in another way, such as from a slow drive in a test. */
+    explicit SongMixer (Opener = {});
     ~SongMixer() override;
 
     /** Files that were there already keep playing without a break. */
@@ -80,6 +84,8 @@ public:
     int getNumUnreadable() const;
     /** Enough was read ahead to go on for this long. */
     bool isReady (int numSamples) const;
+    /** Other things can use the drive now, without the risk of a break in what plays. */
+    bool hasPlenty() const;
 
     void prepareToPlay (int, double sampleRate) override;
     void releaseResources() override {}
@@ -111,7 +117,11 @@ private:
     bool fillOne (const Tracks&);
     void mix (juce::AudioBuffer<float>&, int start, int num, bool soundOn);
     bool canPlay (juce::int64 from, int num);
+    /** What a file needs before it can start: more than it takes to read some for all the others. */
+    juce::int64 neededToStart (int num) const;
+    void learnReadTime (double seconds, int numFiles);
 
+    Opener open;
     juce::AudioFormatManager formats;
     juce::CriticalSection lock;                 // for everything below; never held while reading files
     Tracks tracks;
@@ -134,6 +144,9 @@ private:
     int numStems = 0;
     float fade = 0, volume = 1;                 // where the last block ended
     bool together = true;                       // wait until every file is ready
+    juce::int64 roundTime = 0;                  // samples that pass while a part of every file is read
+    double readTime = 0;                        // seconds for one part, only for the reading thread
+    int timesRead = 0;
 
     std::atomic<bool> running { false }, finished { false }, mono { false }, clips { false };
     std::atomic<float> trim { 1.0f }, listening { 1.0f };

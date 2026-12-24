@@ -16,6 +16,8 @@ public:
     /** The mix and a reference song each have a deck, with a place and a loop of their own. This
         pauses the one and gets the other ready; everything about playing then belongs to that. */
     void useReference (bool);
+    /** Whether others can read from the drive now without a break in what plays. Any thread may ask. */
+    bool hasPlenty() const             { return mix.mixer.hasPlenty() && reference.mixer.hasPlenty(); }
     bool isReference() const            { return deck == &reference; }
 
     /** Goes on with these stems when it is playing already. Returns what went wrong, or an empty string. */

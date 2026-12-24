@@ -357,11 +357,17 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
             return {};
         const auto n = (int) juce::jmin ((juce::int64) blockSize, length - pos);
         std::atomic<size_t> next { 0 };
+        std::atomic<bool> stopped { false };
         const auto work = [&]
         {
             for (auto i = next++; i < all.size(); i = next++)
                 if (auto& r = all[i]; pos < r.length)
                 {
+                    if (stopped || (shouldStop && shouldStop()))
+                    {
+                        stopped = true;
+                        return;
+                    }
                     const auto own = (int) juce::jmin ((juce::int64) n, r.length - pos);
                     r.source->getNextAudioBlock ({ &r.block, 0, own });
                     r.meter->push (r.block.getReadPointer (0), r.block.getReadPointer (1), own);
@@ -373,6 +379,8 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
         work();
         for (auto& h : helpers)
             h.join();
+        if (stopped)
+            return {};
 
         sum.clear();
         for (size_t i = 0; i < all.size(); ++i)

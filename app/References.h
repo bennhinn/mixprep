@@ -6,7 +6,7 @@
 /** Finished songs to compare the mix with. They are only listened to, and never part of an export.
 
     Songs and the mix are measured in the background. When a fader moves, the comparison follows
-    at once, and a moment after the last change the mix is measured again, so it is exact. */
+    at once. Once nothing plays, the mix is measured again, so it is exact. */
 class References final : private juce::Timer
 {
 public:
@@ -65,10 +65,12 @@ public:
 
     std::function<void()> onChange;                     // any of this
     std::function<mixprep::Session()> copySession;      // for measuring in the background
+    std::function<bool()> mayRead;                      // asked in the background: false while the playback needs the drive
 
 private:
     void timerCallback() override;
     void load (const std::shared_ptr<Song>&);
+    bool waitsOrStops (const std::atomic<bool>& stop) const;
     void measure();
     void compare();
     void tell()     { if (onChange) onChange(); }

@@ -11,7 +11,7 @@ namespace
 {
     String signedText (double x, int places)
     {
-        const auto text = String (std::abs (x), places);
+        const auto text = places > 0 ? String (std::abs (x), places) : String (juce::roundToInt (std::abs (x)));
         return text.getDoubleValue() <= 0 ? text : (x < 0 ? String (juce::CharPointer_UTF8 ("\xe2\x88\x92")) : String ("+")) + text;
     }
 
@@ -34,8 +34,9 @@ ReferenceView::ReferenceView (References& r) : references (r)
         b->setTooltip ("Changes between your mix and the reference (R). Each has its own place and loop.");
     }
     mixButton.setToggleState (true, juce::dontSendNotification);
-    mixButton.onClick = [this] { if (onListen) onListen (false); };
-    songButton.onClick = [this] { if (onListen) onListen (true); };
+    // The one that is switched off reports a click as well.
+    mixButton.onClick = [this] { if (onListen && mixButton.getToggleState()) onListen (false); };
+    songButton.onClick = [this] { if (onListen && songButton.getToggleState()) onListen (true); };
     addButton.setTooltip ("A finished song that you want your mix to come close to. It is only for listening, and never exported.");
     addButton.onClick = [this] { if (onAdd) onAdd(); };
     for (auto* b : { &addButton, &mixButton, &songButton })

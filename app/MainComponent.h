@@ -143,7 +143,8 @@ private:
     std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
-    References references;
+    Player player;
+    References references;      // after the player, which it asks in the background
     ReferenceView referenceView { references };
     struct Loop { double start = 0, end = 0; bool on = false; } mixLoop;      // kept here while the reference plays
     juce::File lastReference;
@@ -156,7 +157,6 @@ private:
     ColourDot appColour { "App colour" }, stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
-    Player player;
     juce::TextButton openButton { "Choose a folder" }, stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },

@@ -179,6 +179,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     addChildComponent (referenceView);
     references.fromText (settings.getValue ("references"));
     references.copySession = [this] { return hasSession() ? *session : Session(); };
+    references.mayRead = [this] { return player.hasPlenty(); };
     references.onChange = [this] { updateReference(); };
     referenceView.onListen = [this] (bool on) { listenToReference (on); };
     referenceView.onAdd = [this] { addReference(); };
