@@ -48,6 +48,7 @@ struct StemFile
     AudioFacts audio;
     std::vector<Issue> issues;
     MixSettings mix;
+    juce::String colour;            // "#rrggbb", or empty for its group's
 };
 
 struct Session
@@ -59,6 +60,7 @@ struct Session
     double usualSampleRate = 0;   // 0 = no clear majority
     std::map<juce::String, BusSettings> buses;      // by group
     float mainFader = 0;
+    std::map<juce::String, juce::String> groupColours;      // "#rrggbb" by group; only those the user chose
     int otherFiles = 0;             // non-audio files that were skipped
 };
 

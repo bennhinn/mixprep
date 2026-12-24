@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.13.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.14.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,7 +59,7 @@ juce_add_gui_app(MixPrepApp
     COMPANY_NAME "MixPrep"
     BUNDLE_ID com.mixprep.app
     NEEDS_CURL FALSE)
-target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/MixerView.cpp app/StemList.cpp app/Look.cpp app/Player.cpp app/Splash.cpp app/TitleBar.cpp)
+target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/MixerView.cpp app/ColourPicker.cpp app/StemList.cpp app/Look.cpp app/Player.cpp app/Splash.cpp app/TitleBar.cpp)
 target_include_directories(MixPrepApp PRIVATE engine app)
 target_compile_definitions(MixPrepApp PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")

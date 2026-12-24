@@ -32,6 +32,9 @@ public:
     std::function<bool (const mixprep::StemFile&)> isSoloed, isHeard;
     std::function<void (const std::vector<int>& files)> onSolo;
 
+    /** To choose a colour for these files or for a whole group, with a bubble at this place on the screen. */
+    std::function<void (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> at)> onColour;
+
     void resized() override;
     void paint (juce::Graphics&) override;
     bool keyPressed (const juce::KeyPress&) override;

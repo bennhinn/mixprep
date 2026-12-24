@@ -1,4 +1,5 @@
 #pragma once
+#include "ColourPicker.h"
 #include "Exporter.h"
 #include "MixerView.h"
 #include "Player.h"
@@ -58,6 +59,7 @@ private:
     void play();
     void updatePlayback();
     void updateListening();
+    void showWave();
     std::vector<const mixprep::StemFile*> stemsToPlay() const;      // all, or the selected ones
     bool mixing() const     { return hasSession() && mixerButton.getToggleState(); }
     bool wholeSong() const  { return mixing() || songButton.getToggleState(); }
@@ -92,6 +94,9 @@ private:
     void updateDetails();
     void setStatus (const juce::String&, look::Tone);
     void applyTheme();
+    void chooseAppColour();
+    void chooseColour (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> onScreen);
+    void showColours();
     void applyThemeToWindow();
     void parentHierarchyChanged() override  { applyThemeToWindow(); }
     bool hasSession() const  { return session != nullptr; }
@@ -115,6 +120,7 @@ private:
     WaveView wave;
     PlayButton playButton;
     ThemeSwitch themeSwitch;
+    ColourDot appColour { "App colour" }, stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
     Player player;

@@ -15,7 +15,11 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
-- The sun and moon at the top right switch between a light and a dark look.
+- The sun and moon at the top right switch between a light and a dark look. The dots next to them
+  choose a colour for the app itself.
+- The round dot next to a stem's name chooses a colour for that stem or its whole group. You can also
+  right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
+  file. A group keeps its colour in every song; a stem's own colour belongs to that folder.
 - Space plays and pauses. Click in the large waveform to listen from there.
   **Selected** plays the stems you select, and picking others while it plays goes on from the same
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only

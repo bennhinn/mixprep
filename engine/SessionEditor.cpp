@@ -79,6 +79,34 @@ static MixSettings mixFromVar (const juce::var& v)
     return m;
 }
 
+static constexpr const char* unsortedKey = "(unsorted)";
+static juce::Identifier keyFor (const String& group)    { return group.isEmpty() ? unsortedKey : group; }
+
+String colourFrom (const String& text)
+{
+    const auto t = text.trim().toLowerCase();
+    return t.length() == 7 && t[0] == '#' && t.substring (1).containsOnly ("0123456789abcdef") ? t : String();
+}
+
+String groupColoursToJson (const Session& session)
+{
+    auto* o = new juce::DynamicObject();
+    const juce::var held (o);
+    for (auto& [group, colour] : session.groupColours)
+        o->setProperty (keyFor (group), colour);
+    return juce::JSON::toString (held, true);
+}
+
+void applyGroupColours (Session& session, const String& json)
+{
+    session.groupColours.clear();
+    const auto saved = juce::JSON::parse (json);
+    if (auto* o = saved.getDynamicObject())
+        for (auto& p : o->getProperties())
+            if (const auto colour = colourFrom (p.value.toString()); colour.isNotEmpty())
+                session.groupColours[p.name == keyFor ({}) ? String() : p.name.toString()] = colour;
+}
+
 void renumber (Session& session)
 {
     const auto usable = std::count_if (session.files.begin(), session.files.end(), [] (auto& s) { return s.audio.readable; });
@@ -187,6 +215,8 @@ String editsToJson (const Session& session, bool withMix)
             o->setProperty ("name", s.name.cleanName);
             o->setProperty ("group", s.name.group);
             o->setProperty ("sure", s.name.confidence == Confidence::sure);
+            if (s.colour.isNotEmpty())
+                o->setProperty ("colour", s.colour);
             if (withMix && ! (s.mix == MixSettings()))
                 o->setProperty ("mix", mixToVar (s.mix));
             stems.add (juce::var (o));
@@ -204,7 +234,7 @@ String editsToJson (const Session& session, bool withMix)
                 auto* o = new juce::DynamicObject();
                 o->setProperty ("fader", bus.fader);
                 o->setProperty ("mute", bus.mute);
-                buses->setProperty (group.isEmpty() ? juce::Identifier ("(unsorted)") : juce::Identifier (group), juce::var (o));
+                buses->setProperty (keyFor (group), juce::var (o));
             }
         if (buses->getProperties().size() > 0)
             root->setProperty ("buses", held);
@@ -237,6 +267,7 @@ bool applyEdits (Session& session, const String& json)
         if (const auto name = legalName (entry["name"].toString()); name.isNotEmpty())
             it->name.cleanName = name;
         it->mix = mixFromVar (entry["mix"]);
+        it->colour = colourFrom (entry["colour"].toString());
         known.push_back (*it);
         files.erase (it);
     }
@@ -249,7 +280,7 @@ bool applyEdits (Session& session, const String& json)
     if (auto* buses = root["buses"].getDynamicObject())
         for (auto& b : buses->getProperties())
         {
-            const auto group = b.name.toString() == "(unsorted)" ? String() : b.name.toString();
+            const auto group = b.name == keyFor ({}) ? String() : b.name.toString();
             if (group.isEmpty() || session.groups.contains (group))
                 session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"] };
         }

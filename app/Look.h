@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <map>
+#include <optional>
 
 /** The app's three materials: clay for what you press, frosted glass for panels, and
     embossing for waveforms and lettering. */
@@ -25,9 +26,12 @@ namespace look
                      warning, error, good;
         float gloss;                            // how much light falls on clay
         juce::Colour orbs[4];
+        juce::Colour accent = coral, accentInk = coralInk;      // what matters most, such as the export button
     };
     const Theme& theme();
-    void setDark (bool);
+    /** With a colour, the whole app takes on its hue. What is light stays just as light, so that
+        everything can be read as well as before. */
+    void setTheme (bool dark, std::optional<juce::Colour> colour = {});
 
     enum class Tone { text, soft, warning, error, good };
     juce::Colour colourFor (Tone);
@@ -37,6 +41,14 @@ namespace look
 
     struct GroupColour { juce::Colour clay, ink; };
     GroupColour groupColour (const juce::String& group, bool usable);
+    /** Any clay, with an ink that can be read on it. */
+    GroupColour clayWithInk (juce::Colour);
+    /** The colours the user chose, as "#rrggbb" by group. */
+    void setGroupColours (const std::map<juce::String, juce::String>&);
+    juce::Colour colourFrom (const juce::String& code);
+
+    /** As in the accessibility guidelines: from 1 for the same to 21 for black on white. */
+    float contrast (juce::Colour, juce::Colour);
 
     /** A soft, rounded, solid shape with a shadow under it. */
     void clay (juce::Graphics&, juce::Rectangle<int>, float radius, juce::Colour, bool pressed = false, float lift = 1.0f);
@@ -88,6 +100,8 @@ public:
     void drawPopupMenuBackground (juce::Graphics&, int, int) override;
     juce::Font getPopupMenuFont() override  { return look::font (15.0f); }
     void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
+    void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override;
+    float getCallOutBoxCornerSize (const juce::CallOutBox&) override  { return 20.0f; }
     juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
     void fillTextEditorBackground (juce::Graphics&, int, int, juce::TextEditor&) override;
     void drawTextEditorOutline (juce::Graphics&, int, int, juce::TextEditor&) override;

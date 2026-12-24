@@ -1,4 +1,5 @@
 #include "Mix.h"
+#include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
@@ -1064,6 +1065,63 @@ struct ScanTests : juce::UnitTest
                 expect (std::abs (f.mix.trim) <= mostTrim && f.mix.fader <= faderTop && std::isfinite (f.mix.fader));
             clearMix (s);
             expect (isNeutral (s));
+        }
+
+        beginTest ("Chosen colours are kept, and go into the song");
+        {
+            for (auto* good : { "#4f7fd9", " #4F7FD9 " })
+                expectEquals (colourFrom (good), String ("#4f7fd9"));
+            for (auto* bad : { "", "4f7fd9", "#4f7fd", "#4f7fd99", "#4f7fdg", "red" })
+                expect (colourFrom (bad).isEmpty(), bad);
+
+            freshBoth();
+            write ("Kick.wav", 1, n, sine (50, 0.4));
+            write ("Snare.wav", 1, n, sine (60, 0.4));
+            write ("Bass.wav", 1, n, sine (70, 0.4));
+            write ("Zzz.wav", 1, n, sine (95, 0.4));
+            auto s = scan();
+            const auto plain = editsToJson (s);
+            s.files[1].colour = "#112233";
+            s.groupColours["Drums"] = "#4f7fd9";
+            s.groupColours[""] = "#abcdef";
+            expect (editsToJson (s) != plain && editsToJson (s, false) != plain);
+
+            auto again = scan();
+            expect (applyEdits (again, editsToJson (s)));
+            expectEquals (again.files[1].colour, String ("#112233"));
+            expect (again.files[0].colour.isEmpty() && again.groupColours.empty());     // groups are kept apart from the folder
+            applyGroupColours (again, groupColoursToJson (s));
+            expect (again.groupColours == s.groupColours);
+            for (auto* useless : { "", "[]", "{\"Drums\":\"blue\"}", "{\"Drums\":7}" })
+            {
+                applyGroupColours (again, useless);
+                expect (again.groupColours.empty(), useless);
+            }
+            expect (applyEdits (again, editsToJson (s).replace ("#112233", "#11223x")) && again.files[1].colour.isEmpty());
+
+            ExportOptions options;
+            options.songFile = true;
+            const auto r = exportSession (s, out, options);
+            expect (r.succeeded() && r.songFileError.isEmpty(), r.error + r.songFileError);
+            juce::ZipFile zip (r.songFile);
+            std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("project.xml")));
+            const auto xml = juce::parseXML (in->readEntireStreamAsString());
+            std::map<String, String> colours;
+            const std::function<void (const juce::XmlElement&)> collect = [&] (const juce::XmlElement& e)
+            {
+                for (auto* c : e.getChildIterator())
+                {
+                    if (c->hasAttribute ("color"))
+                        colours[c->getStringAttribute ("name")] = c->getStringAttribute ("color");
+                    collect (*c);
+                }
+            };
+            collect (*xml->getChildByName ("Structure"));
+            for (auto* name : { "Drums", "Drum Bus", "Kick" })
+                expectEquals (colours[name], String ("#4f7fd9"), name);
+            expectEquals (colours["Snare"], String ("#112233"));
+            expectEquals (colours["Unsorted"], String ("#abcdef"));
+            expectEquals (colours["Bass"], groupColour (s.groups.indexOf ("Bass")));
         }
 
         beginTest ("Setting levels");

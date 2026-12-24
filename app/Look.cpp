@@ -47,7 +47,48 @@ namespace
         { Colour (0xffb14a33), Colour (0xff1d7a73), Colour (0xffa56a14), Colour (0xff8a3f83) }
     };
 
-    const Theme* current = &lightTheme;
+    Theme chosen = lightTheme;
+    const Theme* current = &chosen;
+    std::map<juce::String, Colour> groupColours;
+
+    float luminance (Colour c)
+    {
+        const auto part = [] (float v) { return v <= 0.04045f ? v / 12.92f : std::pow ((v + 0.055f) / 1.055f, 2.4f); };
+        return 0.2126f * part (c.getFloatRed()) + 0.7152f * part (c.getFloatGreen()) + 0.0722f * part (c.getFloatBlue());
+    }
+
+    /** The same colour, mixed with white or black until it is this light. */
+    Colour withLuminance (Colour c, float wanted)
+    {
+        const auto towards = luminance (c) < wanted ? juce::Colours::white : juce::Colours::black;
+        float low = 0, high = 1;
+        for (int i = 0; i < 12; ++i)
+        {
+            const auto middle = (low + high) / 2;
+            ((luminance (c.interpolatedWith (towards, middle)) < wanted) == (towards == juce::Colours::white) ? low : high) = middle;
+        }
+        return c.interpolatedWith (towards, high);
+    }
+
+    Theme inColour (Theme t, Colour colour)
+    {
+        const auto strength = juce::jmin (1.0f, colour.getSaturation() * 2.0f);
+        const auto to = [&] (Colour c, float hue)
+        {
+            const auto s = juce::jmin (0.65f, c.getSaturation()) * strength;        // some hues shout when they are any stronger
+            return withLuminance (Colour (hue - std::floor (hue), s, c.getBrightness(), 1.0f), luminance (c)).withAlpha (c.getAlpha());
+        };
+        for (auto* c : { &t.base, &t.text, &t.soft, &t.key, &t.menu, &t.selection, &t.hover, &t.glass, &t.edge, &t.shadow, &t.groove, &t.off, &t.dent, &t.shine })
+            *c = to (*c, colour.getHue());
+        // The shapes behind the glass stay near the colour, instead of keeping their distance from it.
+        constexpr float beside[] = { 0.0f, 0.09f, -0.08f, 0.16f };
+        for (int i = 0; i < 4; ++i)
+            t.orbs[i] = to (t.orbs[i], colour.getHue() + beside[i]);
+        const auto accent = clayWithInk (colour);
+        t.accent = accent.clay;
+        t.accentInk = accent.ink;
+        return t;
+    }
 
     /** Soft shapes that have been drawn before, for the current theme. */
     struct Drawn
@@ -132,9 +173,11 @@ namespace
 
 const Theme& theme()  { return *current; }
 
-void setDark (bool shouldBe)
+void setTheme (bool dark, std::optional<Colour> colour)
 {
-    current = shouldBe ? &darkTheme : &lightTheme;
+    chosen = dark ? darkTheme : lightTheme;
+    if (colour.has_value())
+        chosen = inColour (chosen, *colour);
     drawn.clear();
 }
 
@@ -199,8 +242,38 @@ GroupColour groupColour (const juce::String& group, bool usable)
         { "Vocals",        { Colour (0xffe7a2e2), Colour (0xff642669) } },
         { "FX",            { Colour (0xffd3c6c9), Colour (0xff4b3f44) } },
         { "Reference",     { Colour (0xffc4b5a8), Colour (0xff4c3d30) } } };
+    if (const auto own = groupColours.find (group); own != groupColours.end())
+        return clayWithInk (own->second);
     const auto found = colours.find (group);
     return found != colours.end() ? found->second : GroupColour { Colour (0xffeedfd6), Colour (0xff574440) };
+}
+
+float contrast (Colour a, Colour b)
+{
+    const auto x = luminance (a) + 0.05f, y = luminance (b) + 0.05f;
+    return juce::jmax (x, y) / juce::jmin (x, y);
+}
+
+GroupColour clayWithInk (Colour clay)
+{
+    // Dark ink of the same hue, or light ink when even black wouldn't stand out.
+    const auto light = luminance (clay);
+    const bool darkInk = light >= 0.179f;      // where black and white stand out equally
+    const Colour ink (clay.getHue(), juce::jmin (1.0f, clay.getSaturation() * 1.4f), darkInk ? 0.4f : 1.0f, 1.0f);
+    const auto wanted = darkInk ? juce::jmin (0.09f, (light + 0.05f) / 5.0f - 0.05f) : juce::jmin (1.0f, juce::jmax (0.7f, (light + 0.05f) * 5.0f - 0.05f));
+    return { clay, withLuminance (ink, juce::jmax (0.0f, wanted)) };
+}
+
+Colour colourFrom (const juce::String& code)
+{
+    return Colour ((juce::uint32) code.removeCharacters ("#").getHexValue32() | 0xff000000u);
+}
+
+void setGroupColours (const std::map<juce::String, juce::String>& codes)
+{
+    groupColours.clear();
+    for (auto& [group, code] : codes)
+        groupColours[group] = colourFrom (code);
 }
 
 void clay (Graphics& g, Rectangle<int> area, float radius, Colour colour, bool pressed, float lift)
@@ -285,7 +358,7 @@ static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overvi
         p.lineTo (x (i), juce::jmax (y (shown[(size_t) i].getStart()), y (0) + 0.4f));
     p.closeSubPath();
 
-    g.setColour (juce::Colours::white.withAlpha (0.7f));
+    g.setColour (colour.getPerceivedBrightness() > 0.6f ? Colour (0xb30a0008) : juce::Colours::white.withAlpha (0.7f));
     g.fillPath (p, juce::AffineTransform::translation (0.6f, 1.4f));
     g.setColour (colour.withAlpha (0.85f));
     g.fillPath (p);
@@ -525,7 +598,7 @@ void MixPrepLook::drawProgressBar (Graphics& g, juce::ProgressBar& bar, int, int
     look::well (g, area, (float) area.getHeight() / 2, look::theme().groove);
     const auto inside = area.reduced (4);
     const auto full = juce::jmax (inside.getHeight(), juce::roundToInt (inside.getWidth() * juce::jlimit (0.0, 1.0, progress)));
-    look::clay (g, inside.withWidth (full), (float) inside.getHeight() / 2, look::coral, false, 0.3f);
+    look::clay (g, inside.withWidth (full), (float) inside.getHeight() / 2, look::theme().accent, false, 0.3f);
 }
 
 void MixPrepLook::drawPopupMenuBackground (Graphics& g, int width, int height)
@@ -533,6 +606,15 @@ void MixPrepLook::drawPopupMenuBackground (Graphics& g, int width, int height)
     g.fillAll (look::theme().menu);
     g.setColour (look::theme().soft.withAlpha (0.35f));
     g.drawRect (0, 0, width, height);
+}
+
+void MixPrepLook::drawCallOutBoxBackground (juce::CallOutBox&, Graphics& g, const Path& shape, juce::Image&)
+{
+    juce::DropShadow (look::theme().shadow, 14, { 0, 4 }).drawForPath (g, shape);
+    g.setColour (look::theme().menu);
+    g.fillPath (shape);
+    g.setColour (look::theme().edge);
+    g.strokePath (shape, juce::PathStrokeType (1.5f));
 }
 
 static juce::TextLayout tooltipLayout (const juce::String& text)

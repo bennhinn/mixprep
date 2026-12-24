@@ -105,7 +105,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     renameButton.setTooltip ("Or double-click a name");
     groupButton.setTooltip ("Or right-click, or drag stems to another group");
     undoButton.setTooltip ("Ctrl+Z, and Ctrl+Y to redo");
-        showButton.setTooltip ("Opens the export folder");
+    showButton.setTooltip ("Opens the export folder");
     stopButton.onClick = [this]
     {
         worker.signalThreadShouldExit();
@@ -155,6 +155,21 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         beforeChange = nullptr;
     };
     addChildComponent (mixer);
+    stems.onColour = mixer.onColour = [this] (const std::vector<int>& files, const String& group, bool wholeGroup, juce::Rectangle<int> at)
+    {
+        chooseColour (files, group, wholeGroup, at);
+    };
+    stemColour.setTooltip ("Choose a colour for this stem or its group. It goes into the song file too.");
+    stemColour.onClick = [this]
+    {
+        if (const auto files = selectedFiles(); ! files.empty())
+            chooseColour (files, session->files[(size_t) files[0]].name.group, false, stemColour.getScreenBounds());
+    };
+    addChildComponent (stemColour);
+    appColour.setPalette();
+    appColour.setTooltip ("Choose a colour for MixPrep itself");
+    appColour.onClick = [this] { chooseAppColour(); };
+    addAndMakeVisible (appColour);
     addAndMakeVisible (progressBar);
     addAndMakeVisible (themeSwitch);
     themeSwitch.onClick = [this]
@@ -204,7 +219,8 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
 
 void MainComponent::applyTheme()
 {
-    look::setDark (themeSwitch.getToggleState());
+    const auto colour = mixprep::colourFrom (settings.getValue ("appColour"));
+    look::setTheme (themeSwitch.getToggleState(), colour.isEmpty() ? std::nullopt : std::optional<juce::Colour> (look::colourFrom (colour)));
     if (auto* l = dynamic_cast<MixPrepLook*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
         l->applyTheme();
 
@@ -212,8 +228,8 @@ void MainComponent::applyTheme()
     status.setColour (juce::Label::textColourId, look::colourFor (statusTone));
     for (auto* b : { &exportButton, &confirmButton })
     {
-        b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::coral : look::mint);
-        b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::coralInk : look::ink);
+        b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::theme().accent : look::mint);
+        b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::theme().accentInk : look::ink);
     }
     scene = {};
     applyThemeToWindow();
@@ -222,6 +238,96 @@ void MainComponent::applyTheme()
         top->sendLookAndFeelChange();
         top->repaint();
     }
+}
+
+void MainComponent::chooseAppColour()
+{
+    ColourPicker::Subject app { "Colour of the app", look::theme().accent, settings.getValue ("appColour").isEmpty(), [safe = SafePointer<MainComponent> (this)] (std::optional<juce::Colour> c, bool done)
+    {
+        // Everything is drawn again for this, so it waits until the mouse lets go.
+        if (safe == nullptr || ! done)
+            return c.value_or (look::coral);
+        safe->settings.setValue ("appColour", c.has_value() ? "#" + c->toDisplayString (false).toLowerCase() : String());
+        safe->applyTheme();
+        return look::theme().accent;
+    } };
+    ColourPicker::show (*this, appColour.getBounds(), { app });
+}
+
+/** For these stems, or for a whole group. The other one is a click away. */
+void MainComponent::chooseColour (const std::vector<int>& files, const String& group, bool wholeGroup, juce::Rectangle<int> onScreen)
+{
+    if (busy || ! hasSession())
+        return;
+    juce::StringArray paths;
+    for (auto f : files)
+        if (session->files[(size_t) f].audio.readable)
+            paths.add (session->files[(size_t) f].relativePath);
+    if (paths.isEmpty())
+        return;
+
+    // Dragging through colours is one step to undo.
+    const auto before = std::make_shared<std::unique_ptr<Session>>();
+    const auto change = [safe = SafePointer<MainComponent> (this), before] (bool done, const std::function<void (Session&)>& what)
+    {
+        if (safe == nullptr || safe->busy || ! safe->hasSession())
+            return;
+        auto& s = *safe->session;
+        if (*before == nullptr)
+            *before = std::make_unique<Session> (s);
+        what (s);
+        safe->showColours();
+        if (! done)
+            return;
+        auto previous = std::move (**before);
+        *before = nullptr;
+        if (editsToJson (previous) == editsToJson (s) && previous.groupColours == s.groupColours)
+            return;
+        safe->undoSteps.push_back (std::move (previous));
+        safe->redoSteps.clear();
+        safe->saveEdits();
+        safe->updateControls();
+    };
+    const auto code = [] (std::optional<juce::Colour> c) { return c.has_value() ? "#" + c->toDisplayString (false).toLowerCase() : String(); };
+
+    const auto first = indicesOf (paths).front();
+    const auto& stem = session->files[(size_t) first];
+    const SafePointer<MainComponent> safe (this);
+    ColourPicker::Subject own { paths.size() == 1 ? stem.name.cleanName : String (paths.size()) + " stems", StemList::colourOf (stem).clay, stem.colour.isEmpty(),
+                                [safe, change, code, paths, group] (std::optional<juce::Colour> c, bool done)
+                                {
+                                    change (done, [&] (Session& s)
+                                    {
+                                        for (auto& f : s.files)
+                                            if (paths.contains (f.relativePath))
+                                                f.colour = code (c);
+                                    });
+                                    return c.value_or (look::groupColour (group, true).clay);
+                                } };
+    ColourPicker::Subject all { "All of " + (group.isEmpty() ? String ("Unsorted") : group), look::groupColour (group, true).clay, session->groupColours.count (group) == 0,
+                                [change, code, group] (std::optional<juce::Colour> c, bool done)
+                                {
+                                    change (done, [&] (Session& s)
+                                    {
+                                        if (c.has_value())
+                                            s.groupColours[group] = code (c);
+                                        else
+                                            s.groupColours.erase (group);
+                                    });
+                                    return look::groupColour (group, true).clay;
+                                } };
+    ColourPicker::show (*this, getLocalArea (nullptr, onScreen), { own, all }, wholeGroup ? 1 : 0);
+}
+
+/** After any change to the colours of stems or groups. */
+void MainComponent::showColours()
+{
+    look::setGroupColours (session->groupColours);
+    stems.repaint();
+    mixer.refresh();
+    showWave();
+    const auto files = selectedFiles();
+    stemColour.setColour (files.empty() ? look::cream : StemList::colourOf (session->files[(size_t) files[0]]).clay);
 }
 
 void MainComponent::applyThemeToWindow()
@@ -345,6 +451,8 @@ void MainComponent::showSession (Session&& s)
     mixer.setHighlighted ({});
     mixer.forgetPeak();
     session = std::make_unique<Session> (std::move (s));
+    applyGroupColours (*session, settings.getValue ("groupColours"));
+    look::setGroupColours (session->groupColours);
     suggested = std::make_unique<Session> (*session);
     undoSteps.clear();
     redoSteps.clear();
@@ -355,7 +463,6 @@ void MainComponent::showSession (Session&& s)
     stems.setOnlyToCheck (false);
     stems.setSession (session.get(), { 0 });
     mixer.setSession (session.get(), { 0 });
-    openButton.setButtonText ("Open another folder");
     destination = suggestExportFolder (*session);
     updateCounts();
 
@@ -467,6 +574,7 @@ void MainComponent::resetEdits()
         *session = *suggested;
         session->buses = previous.buses;
         session->mainFader = previous.mainFader;
+        session->groupColours = previous.groupColours;
         for (auto& s : session->files)
             for (auto& p : previous.files)
                 if (p.relativePath == s.relativePath)
@@ -474,11 +582,13 @@ void MainComponent::resetEdits()
     }
     edited (std::move (previous), indicesOf (paths));
     setStatus (mixing() ? "Everything in the mixer is back at zero. Undo brings your mix back."
-                        : "Back to the suggested names, groups and order. Undo brings your changes back.", look::Tone::text);
+                        : "Back to the suggested names, groups, order and colours. Undo brings your changes back.", look::Tone::text);
 }
 
 void MainComponent::saveEdits()
 {
+    settings.setValue ("groupColours", groupColoursToJson (*session));     // these count for every song
+    look::setGroupColours (session->groupColours);
     const auto edits = editsToJson (*session);
     hasEdits = edits != editsToJson (*suggested);
 
@@ -768,8 +878,8 @@ static std::vector<juce::Range<float>> combine (const std::vector<const StemFile
     return all;
 }
 
-/** Call this when what there is to hear may have changed. Playback goes on from the same moment. */
-void MainComponent::updateListening()
+/** All that can be heard, in the large waveform. */
+void MainComponent::showWave()
 {
     const auto files = stemsToPlay();
     listenLength = 0;
@@ -785,7 +895,12 @@ void MainComponent::updateListening()
         wave.show (files.front()->audio.overview, StemList::colourOf (*files.front()), id);
     else if (! files.empty())
         wave.show (combine (files, listenLength), look::groupColour (sameGroup ? files.front()->name.group : String(), true), "all" + String (id.hashCode64()));
+}
 
+/** Call this when what there is to hear may have changed. Playback goes on from the same moment. */
+void MainComponent::updateListening()
+{
+    showWave();
     if (player.isPlaying())
         play();
     updatePlayback();
@@ -918,6 +1033,8 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
     status.setColour (juce::Label::textColourId, look::colourFor (tone));
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);
+    if (mixing())
+        repaint (status.getBounds().expanded (16, 2));      // the glass behind it is as wide as the text
 }
 
 void MainComponent::updateDetails()
@@ -964,6 +1081,10 @@ void MainComponent::updateDetails()
     confirmButton.setButtonText (guess ? "Yes, " + s->name.group + " is right" : String());
     confirmButton.setVisible (guess && ! mixing());
     confirmButton.setEnabled (! busy);
+    stemColour.setVisible (hasSession() && ! mixing() && usable > 0);
+    stemColour.setEnabled (! busy);
+    if (usable > 0)
+        stemColour.setColour (StemList::colourOf (session->files[(size_t) selected[0]]).clay);
     renameButton.setEnabled (! busy && usable == 1 && selected.size() == 1);
     groupButton.setEnabled (! busy && usable > 0);
     resized();
@@ -989,7 +1110,7 @@ void MainComponent::updateControls()
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! undoSteps.empty());
     resetButton.setEnabled (! busy && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
-    resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups and order that MixPrep suggests for this folder");
+    resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups, order and colours that MixPrep suggests for this folder");
     stems.setEditable (! busy);
 
     progressBar.setVisible (busy);
@@ -1019,6 +1140,7 @@ void MainComponent::resized()
     status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
     auto area = getLocalBounds().reduced (24, 20);
     themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
+    appColour.setBounds (themeSwitch.getX() - 42, themeSwitch.getY(), 32, 32);
 
     if (! hasSession())
     {
@@ -1046,8 +1168,10 @@ void MainComponent::resized()
     auto top = area.removeFromTop (52);
     logo = top.removeFromLeft (52);
     top.removeFromLeft (16);
-    top.removeFromRight (58 + 14);          // the theme switch
-    openButton.setBounds (top.removeFromRight (198).expanded (6, 4));
+    top.removeFromRight (58 + 42 + 14);     // the theme switch and the app's colour
+    const bool narrow = getWidth() < 1120;      // the song's name needs the room more
+    openButton.setButtonText (narrow ? "Open..." : "Open another folder");
+    openButton.setBounds (top.removeFromRight (narrow ? 90 : 190).expanded (6, 4));
     top.removeFromRight (14);
     resetButton.setBounds (top.removeFromRight (84).expanded (6, 0));
     top.removeFromRight (10);
@@ -1134,7 +1258,13 @@ void MainComponent::resized()
     auto inListenTabs = listenTabs;
     selectedButton.setBounds (inListenTabs.removeFromLeft (84).withTrimmedBottom (-2));
     songButton.setBounds (inListenTabs.withTrimmedBottom (-2));
-    stemName.setBounds (right.removeFromTop (juce::jlimit (32, 36, right.getHeight() / 2)));
+    auto nameRow = right.removeFromTop (juce::jlimit (32, 36, right.getHeight() / 2));
+    if (stemColour.isVisible())
+    {
+        stemColour.setBounds (nameRow.removeFromRight (34).withSizeKeepingCentre (30, 30));
+        nameRow.removeFromRight (8);
+    }
+    stemName.setBounds (nameRow);
     stemInfo.setBounds (right.removeFromTop (infoHeight));
     right.removeFromTop (juce::jlimit (0, 10, right.getHeight() - 24));
     notes.setBounds (right);
@@ -1170,7 +1300,7 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
             message.removeFromRight (8);
         }
     }
-    status.setBounds (message.reduced (4, 0));
+    status.setBounds (message.withTrimmedLeft (14).withTrimmedRight (4));
 
     auto listen = area.removeFromBottom (tight ? 48 : 60).withTrimmedBottom (tight ? 0 : 4);
     playButton.setBounds (listen.removeFromLeft (listen.getHeight()));
@@ -1219,6 +1349,16 @@ void MainComponent::paint (juce::Graphics& g)
     }
 
     look::well (g, tabs, 23.0f, look::theme().groove);
+    if (mixing() && status.getText().isNotEmpty())
+    {
+        // The message is outside the panels here, so it gets a piece of glass to be read on.
+        int width = 0;
+        for (auto& line : juce::StringArray::fromLines (status.getText()))
+            width = juce::jmax (width, (int) std::ceil (juce::GlyphArrangement::getStringWidth (status.getFont(), line)));
+        const auto area = status.getBounds().withWidth (juce::jmin (width, status.getWidth())).expanded (14, 0).toFloat();
+        g.setColour (look::theme().glass);
+        g.fillRoundedRectangle (area, 14.0f);
+    }
     if (! listenTabs.isEmpty())
         look::well (g, listenTabs, 16.0f, look::theme().groove);
 }
@@ -1234,7 +1374,7 @@ void MainComponent::paintOverChildren (juce::Graphics& g)
 {
     if (! dragging)
         return;
-    g.setColour (look::coral);
+    g.setColour (look::theme().accent);
     for (auto& panel : hasSession() ? std::vector<juce::Rectangle<int>> { getLocalBounds().reduced (4) } : glass)
         g.drawRoundedRectangle (panel.toFloat().reduced (2.0f), look::glassRadius - 2.0f, 4.0f);
 }

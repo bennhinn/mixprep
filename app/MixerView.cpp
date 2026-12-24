@@ -1,4 +1,5 @@
 #include "MixerView.h"
+#include "StemList.h"
 #include <cmath>
 
 using namespace mixprep;
@@ -89,7 +90,7 @@ struct MixerView::Strip final : public juce::Component,
     float faderValue() const        { return kind == Kind::stem ? stem().mix.fader : kind == Kind::bus ? bus().fader : view.session->mainFader; }
     look::GroupColour colours() const
     {
-        return kind == Kind::main ? look::GroupColour { look::cream, look::ink } : look::groupColour (kind == Kind::stem ? stem().name.group : group(), true);
+        return kind == Kind::main ? look::GroupColour { look::cream, look::ink } : kind == Kind::stem ? StemList::colourOf (stem()) : look::groupColour (group(), true);
     }
     std::vector<int> filesOfGroup() const
     {
@@ -304,8 +305,8 @@ struct MixerView::Strip final : public juce::Component,
         if (silent)
             g.setOpacity (0.5f);
         const auto c = cap (p);
-        look::clay (g, c, 9.0f, kind == Kind::stem ? look::cream : kind == Kind::bus ? colours().clay : look::coral, dragging == Part::fader, 0.6f);
-        g.setColour (look::ink.withAlpha (0.7f));
+        look::clay (g, c, 9.0f, kind == Kind::stem ? look::cream : kind == Kind::bus ? colours().clay : look::theme().accent, dragging == Part::fader, 0.6f);
+        g.setColour ((kind == Kind::stem ? look::ink : kind == Kind::bus ? colours().ink : look::theme().accentInk).withAlpha (0.8f));
         g.fillRect (c.getX() + 6, c.getCentreY() - 1, c.getWidth() - 12, 2);
     }
 
@@ -318,9 +319,13 @@ struct MixerView::Strip final : public juce::Component,
         const auto part = partAt (e.getPosition());
         const bool control = part != Part::none && part != Part::value;
         const bool among = kind == Kind::stem && std::find (view.selected.begin(), view.selected.end(), index) != view.selected.end();
-        if (kind == Kind::stem && (! control || ! among))
-            view.select (index, control ? juce::ModifierKeys() : e.mods);
+        const bool rightClick = e.mods.isPopupMenu();
+        if (kind == Kind::stem && ! (among && (control || rightClick)))
+            view.select (index, control || rightClick ? juce::ModifierKeys() : e.mods);
         dragging = Part::none;
+        if (rightClick && kind != Kind::main && view.editable && view.onColour)
+            view.onColour (kind == Kind::stem ? view.targetsFor (index) : filesOfGroup(), kind == Kind::stem ? stem().name.group : group(), kind == Kind::bus,
+                           Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
         if (! view.editable || ! e.mods.isLeftButtonDown())
             return;
 
@@ -448,7 +453,8 @@ struct MixerView::Strip final : public juce::Component,
                     : part == Part::fader   ? both
                     : part == Part::value   ? String ("Double-click to type a level")
                     : kind == Kind::stem    ? nameOf() + "\nAverage " + inDecibels (stem().audio.average + stem().mix.trim) + " dB, peak "
-                                                  + inDecibels (juce::Decibels::gainToDecibels (stem().audio.peak) + stem().mix.trim) + " dB, after trim"
+                                                  + inDecibels (juce::Decibels::gainToDecibels (stem().audio.peak) + stem().mix.trim) + " dB, after trim\nRight-click to choose a colour"
+                    : kind == Kind::bus     ? String ("Right-click to choose a colour")
                                             : String());
     }
 
@@ -538,7 +544,8 @@ struct MixerView::Strip final : public juce::Component,
 
 //==============================================================================
 /** All the strips next to each other, with a heading over every group. */
-struct MixerView::Strips final : public juce::Component
+struct MixerView::Strips final : public juce::Component,
+                                 public juce::SettableTooltipClient
 {
     explicit Strips (MixerView& v) : view (v)  { setPaintingIsUnclipped (true); }
 
@@ -595,6 +602,28 @@ struct MixerView::Strips final : public juce::Component
         if (! groups.empty())
             groups[g].area.setRight (x);
         setSize (juce::jmax (1, x), height);
+    }
+
+    const Group* groupAt (juce::Point<int> at) const
+    {
+        const auto found = std::find_if (groups.begin(), groups.end(), [&] (auto& x) { return x.area.contains (at); });
+        return found != groups.end() ? &*found : nullptr;
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto* over = groupAt (e.getPosition());
+        setMouseCursor (over != nullptr ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        setTooltip (over != nullptr ? "Click to choose a colour for the whole group" : "");
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const auto* over = groupAt (e.getPosition());
+        if (over == nullptr || e.mouseWasDraggedSinceMouseDown() || ! view.editable || ! view.onColour)
+            return;
+        const auto& bus = *buses[(size_t) (over - groups.data())];
+        view.onColour (bus.filesOfGroup(), bus.group(), true, Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
     }
 
     void paint (Graphics& g) override

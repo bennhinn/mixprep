@@ -51,6 +51,8 @@ public:
     std::function<void()> onSelectionChange;
     std::function<void (int file, const juce::String& name)> onRename;
     std::function<void (const std::vector<int>& files, const juce::String& group, int before)> onMove;
+    /** To choose a colour for these files or for a whole group, with a bubble at this place on the screen. */
+    std::function<void (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> at)> onColour;
 
     void resized() override;
     void paint (juce::Graphics&) override;

@@ -21,7 +21,15 @@ juce::String renameStem (Session&, int index, const juce::String& newName);
     Returns the first moved stem's new index, or -1 if nothing changed. */
 int moveStems (Session&, std::vector<int> indices, const juce::String& group, int before = -1);
 
-/** The names, groups, order and mix as text, to keep for the next time this folder is opened. */
+/** The colour as "#rrggbb" in small letters, or empty when the text isn't one. */
+juce::String colourFrom (const juce::String& text);
+
+/** The colours the user chose for groups, as text and back. They count for every song,
+    so they aren't among the edits of one folder. */
+juce::String groupColoursToJson (const Session&);
+void applyGroupColours (Session&, const juce::String& json);
+
+/** The names, groups, order, colours and mix as text, to keep for the next time this folder is opened. */
 juce::String editsToJson (const Session&, bool withMix = true);
 
 /** Puts saved names, groups and order back. Files that are new since then keep their

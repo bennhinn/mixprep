@@ -82,7 +82,12 @@ bool StemList::needsCheck (const StemFile& s)
     return ! s.issues.empty() || ! s.audio.readable || s.name.confidence != Confidence::sure;
 }
 
-look::GroupColour StemList::colourOf (const StemFile& s)  { return look::groupColour (s.name.group, s.audio.readable); }
+look::GroupColour StemList::colourOf (const StemFile& s)
+{
+    return s.audio.readable && s.colour.isNotEmpty() ? look::clayWithInk (look::colourFrom (s.colour)) : look::groupColour (s.name.group, s.audio.readable);
+}
+
+static look::GroupColour blockColour (const StemFile& s)  { return look::groupColour (s.name.group, s.audio.readable); }
 
 String StemList::headingOf (const StemFile& s)
 {
@@ -205,6 +210,12 @@ void StemList::showGroupMenu()
     juce::PopupMenu menu;
     menu.addItem ("Rename", files.size() == 1 && session->files[(size_t) files[0]].audio.readable, false,
                   [safe = SafePointer<StemList> (this)] { if (safe != nullptr) safe->startRenaming(); });
+    if (const auto* s = &session->files[(size_t) files[0]]; s->audio.readable)
+        menu.addItem ("Colour...", [safe = SafePointer<StemList> (this), files, group = s->name.group, at = juce::Rectangle<int> (juce::Desktop::getMousePosition(), juce::Desktop::getMousePosition()).expanded (4)]
+        {
+            if (safe != nullptr && safe->editable && safe->onColour)
+                safe->onColour (files, group, false, at);
+        });
     menu.addSectionHeader (files.size() == 1 ? String ("Move to group") : "Move " + String ((int) files.size()) + " stems to group");
 
     auto groups = session->groups;
@@ -238,7 +249,12 @@ void StemList::listBoxItemClicked (int row, const juce::MouseEvent& e)
     if (stemAt (row) == nullptr)
         return;
     const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight });
-    if (e.mods.isPopupMenu())
+    if (e.mods.isPopupMenu() && c.group.contains (e.getPosition()))
+    {
+        if (const auto* s = stemAt (row); s->audio.readable && editable && onColour)
+            onColour (getSelectedFiles(), s->name.group, true, juce::Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
+    }
+    else if (e.mods.isPopupMenu())
         showGroupMenu();
     else if (wholeSong && c.mute.expanded (2, 6).contains (e.getPosition()))
         mute ({ rows[(size_t) row].file });
@@ -337,7 +353,7 @@ void StemList::paintOverChildren (juce::Graphics& g)
     const juce::Rectangle<int> line (c.row.getX(), juce::jlimit (0, getHeight() - 6, y - 3), c.row.getWidth(), 6);
     g.setColour (look::cream);
     g.fillRoundedRectangle (line.expanded (2, 1).toFloat(), 4.0f);
-    g.setColour (colourOf (*stemAt (drop.row)).ink);
+    g.setColour (blockColour (*stemAt (drop.row)).clay.darker (0.6f));
     g.fillRoundedRectangle (line.toFloat(), 3.0f);
 }
 
@@ -423,7 +439,7 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
     {
         const auto& r = rows[(size_t) ofRow];
         const auto area = c.group.withY ((r.first - index) * height).withHeight (r.count * height).reduced (0, 4);
-        look::clay (g, area, 18.0f, colourOf (*stemAt (ofRow)).clay, false, 0.6f);
+        look::clay (g, area, 18.0f, blockColour (*stemAt (ofRow)).clay, false, 0.6f);
         return area;
     };
     if (! takingDragImage)
@@ -437,7 +453,7 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
         const auto seen = block.getIntersection (block.withY (view.getY()).withHeight (view.getHeight()));
         const auto label = seen.getHeight() >= 32 ? seen : seen.getY() > block.getY() ? block.withTop (block.getBottom() - 32) : block.withHeight (32);
         g.setFont (look::font (16.0f, true));
-        look::embossedText (g, headingOf (*s), label.reduced (5, 0), juce::Justification::centred, colours.ink, 0.5f, row.count > 1 ? 2 : 1, 0.7f);
+        look::embossedText (g, headingOf (*s), label.reduced (5, 0), juce::Justification::centred, blockColour (*s).ink, 0.5f, row.count > 1 ? 2 : 1, 0.7f);
     }
 
     if (selected)
@@ -510,6 +526,9 @@ String StemList::getTooltipForRow (int index)
     if (const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight }); wholeSong && mouse >= c.mute.getX() - 2 && mouse < c.solo.getRight() + 2)
         return mouse < c.solo.getX() - 2 ? "Mute (M). Also muted in the song file."
                                          : "Solo (S). Only for listening.";
+
+    if (mouse < columnsFor ({ list.getVisibleRowWidth(), rowHeight }).group.getRight() && stemAt (index) != nullptr && stemAt (index)->audio.readable)
+        return "Right-click to choose a colour for " + headingOf (*stemAt (index));
 
     juce::StringArray lines;
     if (auto* s = stemAt (index))

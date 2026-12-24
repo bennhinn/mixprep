@@ -110,7 +110,8 @@ namespace
                 continue;
             const auto& audio = f.stem->audio;
             const auto& group = f.stem->name.group;
-            const auto colour = groupColour (session.groups.indexOf (group));
+            const auto chosen = session.groupColours.find (group);
+            const auto colour = chosen != session.groupColours.end() ? chosen->second : groupColour (session.groups.indexOf (group));
 
             if (folder == nullptr || group != folderGroup)
             {
@@ -131,7 +132,7 @@ namespace
                 }
             }
 
-            auto* track = addTrack (*folder, ids, f.stem->name.cleanName, "audio", colour);
+            auto* track = addTrack (*folder, ids, f.stem->name.cleanName, "audio", f.stem->colour.isNotEmpty() ? f.stem->colour : colour);
             const auto channels = f.madeMono ? 1 : audio.channels;
             addChannel (*track, ids, channels, "regular", ids.next(), output, f.stem->mix.fader, f.stem->mix.pan, f.stem->mix.mute);
 
