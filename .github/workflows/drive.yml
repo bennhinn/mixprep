@@ -1,0 +1,17 @@
+name: Drive test
+on: push
+permissions:
+  contents: read
+jobs:
+  drive:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
+          Get-Volume | Format-Table DriveLetter, FileSystem, Size
+          $env:PYTHONUTF8 = 1
+          $folders = @("C:\drive test"); if (Test-Path D:\) { $folders += "D:\drive test" }
+          python tools/drive.py @folders
