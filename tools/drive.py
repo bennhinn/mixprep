@@ -30,12 +30,24 @@ for folder in sys.argv[1:]:
     os.makedirs(folder, exist_ok=True); files = [os.path.join(folder, "%d.bin" % i) for i in range(40)]; b = os.urandom(1 << 20)
     for f in files:
         with open(f, "wb") as o:
-            for i in range(24): o.write(b)
+            for i in range(48): o.write(b)
     fd = [os.open(f, os.O_RDWR) for f in files]; [os.fsync(x) for x in fd]; [os.close(x) for x in fd]
     mb = 1 << 20; out = []
-    for name, flags, small, chunk, rounds, threads in [
-        ("as 0.19.1, 48 KB parts", SEQ, 5760, 5760 * 8, 4, 1), ("as 0.19.1, 576 KB parts", SEQ, 5760, 5760 * 100, 4, 1), ("one 48 KB request", SEQ, 0, 48 * 1024, 4, 1),
-        ("one 512 KB request", SEQ, 0, mb // 2, 4, 1), ("one 512 KB request, 4 threads", SEQ, 0, mb // 2, 4, 4), ("one 512 KB request, no hint", 0, 0, mb // 2, 4, 1),
-        ("one 512 KB request past the cache", RAW, 0, mb // 2, 4, 1), ("the same, 4 threads", RAW, 0, mb // 2, 4, 4), ("the same, 1 MB, 4 threads", RAW, 0, mb, 4, 4)]:
-        line = "%s %s: %s" % (folder[:2], name, run(files, flags, small, chunk, rounds, threads, 4 * mb)); print(line, flush=True); out.append(line)
-    print("::notice title=Drive %s::%s" % (folder[:2], "%0A".join(out)))
+    def everything(flags, size):
+        t = time.perf_counter(); buf = k.VirtualAlloc(None, 1 << 21, 0x3000, 4); got = W.DWORD()
+        for f in files:
+            h = opened(f, flags)
+            while k.ReadFile(h, buf, size, C.byref(got), None) and got.value: pass
+            k.CloseHandle(h)
+        return time.perf_counter() - t
+    for name, flags in [("with the hint for reading in order", SEQ), ("without", 0), ("hint for reading anywhere", 0x10000000)]:
+        forget(files); first = everything(flags, mb); second = everything(flags, mb)
+        # jumping back and forth in all of them, as a loop does
+        hs = [opened(f, flags) for f in files]; buf = k.VirtualAlloc(None, 1 << 21, 0x3000, 4); got = W.DWORD(); worst = 0
+        for r in range(12):
+            t = time.perf_counter()
+            for h in hs: k.SetFilePointerEx(h, (r % 6 * 7 + 1) * mb, None, 0); k.ReadFile(h, buf, mb // 2, C.byref(got), None)
+            worst = max(worst, time.perf_counter() - t)
+        [k.CloseHandle(h) for h in hs]
+        line = "%s %s: all %.1f s, all again %.1f s, worst round after that %.0f ms" % (folder[:2], name, first, second, worst * 1000); print(line, flush=True); out.append(line)
+    print("::notice title=Remembered %s::%s" % (folder[:2], "%0A".join(out)))
