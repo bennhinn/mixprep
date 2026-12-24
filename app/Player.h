@@ -26,6 +26,8 @@ public:
     /** Pauses, lets go of the files and goes back to the start. */
     void reset();
     void seek (double seconds);
+    /** Goes around in this section. The same start and end turn it off. */
+    void setLoop (double startSeconds, double endSeconds);
 
     bool isPlaying() const              { return playing; }
     double getPosition() const          { return mixer.getPosition(); }
@@ -46,6 +48,7 @@ private:
     void reportTrim();
 
     std::vector<juce::File> files;
+    double loopStart = 0, loopEnd = 0;
     float songTrim = 1.0f, reportedTrim = 1.0f;
     bool playing = false, outputOpen = false, song = false, toldUnreadable = false;
     juce::uint32 pausedAt = 0;

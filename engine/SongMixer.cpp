@@ -1,5 +1,6 @@
 #include "SongMixer.h"
 #include <cmath>
+#include <limits>
 
 namespace mixprep
 {
@@ -42,11 +43,91 @@ struct SongMixer::Track
     juce::AudioBuffer<float> buffer;
     juce::int64 from = 0, to = 0;               // what the buffer holds
 
-    bool has (juce::int64 start, int num) const
+    bool has (juce::int64 start, int num, const Timeline& timeline) const
     {
-        return unreadable || (length >= 0 && (start >= length || (from <= start && to >= juce::jmin (start + num, length))));
+        const auto end = timeline.endOf (length);
+        return unreadable || (length >= 0 && (start >= end || (from <= start && to >= juce::jmin (start + num, end))));
     }
 };
+
+//==============================================================================
+juce::int64 SongMixer::Timeline::placeAt (juce::int64 m) const
+{
+    const auto p = place + m - moment;
+    return ! loops() || p < loopEnd ? p : loopStart + (p - loopStart) % (loopEnd - loopStart);
+}
+
+juce::int64 SongMixer::Timeline::blend() const  { return juce::jmin ((juce::int64) fadeLength, (loopEnd - loopStart) / 4); }
+
+juce::int64 SongMixer::Timeline::straightFor (juce::int64 m) const
+{
+    return loops() ? juce::jmax ((juce::int64) 0, loopEnd - blend() - placeAt (m)) : std::numeric_limits<juce::int64>::max() / 4;
+}
+
+juce::int64 SongMixer::Timeline::endOf (juce::int64 fileLength) const
+{
+    return loops() ? std::numeric_limits<juce::int64>::max() / 4 : fileLength - place + moment;
+}
+
+SongMixer::Timeline SongMixer::timelineFrom (juce::int64 moment, juce::int64 place) const
+{
+    const auto r = rate > 0 ? rate : 48000.0;
+    return { moment, place, (juce::int64) std::llround (loopFrom * r), (juce::int64) std::llround (loopTo * r) };
+}
+
+/** Call this with the lock, while there is no sound. */
+void SongMixer::goTo (juce::int64 place)
+{
+    position = place;
+    timeline = timelineFrom (place, place);
+    const bool looping = loopTo > loopFrom;
+    if (! plain || looping)
+    {
+        ++timelineVersion;
+        for (auto& t : tracks)
+            t->from = t->to = place;
+    }
+    plain = ! looping;
+}
+
+void SongMixer::setLoop (double start, double end, bool on)
+{
+    start = juce::jmax (0.0, start);
+    if (! on || end - start < shortestLoop)
+        start = end = 0;
+    {
+        const juce::ScopedLock sl (lock);
+        if (juce::exactlyEqual (start, loopFrom) && juce::exactlyEqual (end, loopTo))
+            return;
+        loopFrom = start;
+        loopTo = end;
+        if (seekTo >= 0)
+            return;             // the new loop starts to count when it gets there
+        const auto place = timeline.placeAt (position);
+        if (! running || fade <= 0)
+            goTo (place);
+        else
+        {
+            // What was read ahead stays good until the first of the two would turn back.
+            const auto next = timelineFrom (position, place);
+            const auto same = juce::jmin (timeline.straightFor (position), next.straightFor (position));
+            if (same < 4096)
+            {
+                seekTo = place;
+                together = true;
+            }
+            else
+            {
+                timeline = next;
+                plain = false;
+                ++timelineVersion;
+                for (auto& t : tracks)
+                    t->to = juce::jmax (t->from, juce::jmin (t->to, position + same));
+            }
+        }
+    }
+    notify();
+}
 
 SongMixer::SongMixer() : Thread ("MixPrep playback")
 {
@@ -142,7 +223,7 @@ void SongMixer::setPosition (double seconds)
             seekTo = target;        // after a short fade
         else
         {
-            position = target;
+            goTo (target);
             seekTo = -1;
         }
         together = true;
@@ -153,7 +234,7 @@ void SongMixer::setPosition (double seconds)
 double SongMixer::getPosition() const
 {
     const juce::ScopedLock sl (lock);
-    return (double) (seekTo >= 0 ? seekTo : position) / (rate > 0 ? rate : 48000.0);
+    return (double) (seekTo >= 0 ? seekTo : timeline.placeAt (position)) / (rate > 0 ? rate : 48000.0);
 }
 
 int SongMixer::getNumUnreadable() const
@@ -169,10 +250,12 @@ void SongMixer::prepareToPlay (int, double newRate)
         if (newRate > 0 && ! juce::approximatelyEqual (newRate, rate))
         {
             const auto change = newRate / (rate > 0 ? rate : 48000.0);
-            position = (juce::int64) std::llround ((double) position * change);
+            const auto place = (juce::int64) std::llround ((double) timeline.placeAt (position) * change);
             if (seekTo >= 0)
                 seekTo = (juce::int64) std::llround ((double) seekTo * change);
             rate = newRate;
+            goTo (place);
+            ++timelineVersion;
             together = true;
             for (auto& t : tracks)
             {
@@ -218,11 +301,15 @@ bool SongMixer::fillOne (const Tracks& current)
     std::shared_ptr<Track> neediest, unopened;
     juce::int64 least = bufferSize, target = 0;
     double currentRate = 0;
+    int versionBefore = 0;
     {
         const juce::ScopedLock sl (lock);
         if (rate <= 0)
             return false;
         currentRate = rate;
+        versionBefore = timelineVersion;
+        if (seekTo >= 0 && (! plain || loopTo > loopFrom))
+            return false;       // what is there still fades out; the rest is read once it has moved
         target = seekTo >= 0 ? seekTo : position;
         for (auto& t : current)
         {
@@ -236,7 +323,7 @@ bool SongMixer::fillOne (const Tracks& current)
             }
             const auto held = target >= t->from && target <= t->to ? t->to - target : (juce::int64) 0;
             const auto end = juce::jmax (target, t->from <= target && target <= t->to ? t->to : target);
-            if (end < t->length && held < least && held <= bufferSize - bigChunk)
+            if (end < timeline.endOf (t->length) && held < least && held <= bufferSize - bigChunk)
             {
                 least = held;
                 neediest = t;
@@ -271,23 +358,27 @@ bool SongMixer::fillOne (const Tracks& current)
 
     auto& t = *neediest;
     juce::int64 start = 0;
-    int num = 0;
+    int num = 0, version = 0;
+    Timeline readAlong;
     {
         const juce::ScopedLock sl (lock);
+        if (seekTo >= 0 ? seekTo != target : target > position || timelineVersion != versionBefore)
+            return true;        // it moved meanwhile
+        version = timelineVersion;
+        readAlong = timeline;
         if (target < t.from || target > t.to)
             t.from = t.to = target;
         start = t.to;
-        num = (int) juce::jmin ((juce::int64) (least < firstChunk ? firstChunk : bigChunk), target + bufferSize - start, t.length - start);
+        num = (int) juce::jmin ((juce::int64) (least < firstChunk ? firstChunk : bigChunk), target + bufferSize - start, timeline.endOf (t.length) - start);
     }
     if (num <= 0)
         return false;
     if (chunk.getNumSamples() < bigChunk)
         chunk.setSize (2, bigChunk);
-    t.source->setNextReadPosition (start);
-    t.source->getNextAudioBlock ({ &chunk, 0, num });
+    read (*t.source, readAlong, start, num);
 
     const juce::ScopedLock sl (lock);
-    if (t.to != start || ! juce::approximatelyEqual (rate, t.preparedRate) || t.length < 0)
+    if (t.to != start || version != timelineVersion || ! juce::approximatelyEqual (rate, t.preparedRate) || t.length < 0)
         return true;            // things changed meanwhile
     const auto at = (int) (start % bufferSize), part = juce::jmin (num, bufferSize - at);
     for (int ch = 0; ch < 2; ++ch)
@@ -301,6 +392,37 @@ bool SongMixer::fillOne (const Tracks& current)
     return true;
 }
 
+/** Reads into the chunk what is heard from this moment on. */
+void SongMixer::read (PlaybackSource& source, const Timeline& along, juce::int64 moment, int num)
+{
+    for (int done = 0; done < num;)
+    {
+        const auto place = along.placeAt (moment + done);
+        const auto n = along.loops() ? (int) juce::jmin ((juce::int64) (num - done), along.loopEnd - place) : num - done;
+        source.setNextReadPosition (place);
+        source.getNextAudioBlock ({ &chunk, done, n });
+
+        // Just before the loop turns back, it blends into what comes before its start. That way there
+        // is no click, and the first beat of the loop is always complete.
+        const auto blendLength = along.blend(), blendStart = along.loopEnd - blendLength;
+        if (along.loops() && place + n > blendStart)
+        {
+            const auto first = juce::jmax (place, blendStart);
+            const auto count = (int) (place + n - first);
+            blended.setSize (2, fadeLength, false, false, true);
+            source.setNextReadPosition (first - (along.loopEnd - along.loopStart));
+            source.getNextAudioBlock ({ &blended, 0, count });
+            const auto share = [&] (juce::int64 p) { return (float) (p - blendStart) / (float) blendLength; };
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                chunk.applyGainRamp (ch, done + (int) (first - place), count, 1.0f - share (first), 1.0f - share (first + count));
+                chunk.addFromWithRamp (ch, done + (int) (first - place), blended.getReadPointer (ch), count, share (first), share (first + count));
+            }
+        }
+        done += n;
+    }
+}
+
 //==============================================================================
 bool SongMixer::canPlay (juce::int64 from, int num)
 {
@@ -309,7 +431,7 @@ bool SongMixer::canPlay (juce::int64 from, int num)
     {
         if (t->leaving)
             continue;
-        if (t->has (from, num))
+        if (t->has (from, num, timeline))
         {
             t->joined = true;
             anyJoined = true;
@@ -428,7 +550,7 @@ void SongMixer::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
         if (num <= 0 || (! soundOn && fade <= 0))
         {
             if (seekTo >= 0)
-                position = std::exchange (seekTo, -1);
+                goTo (std::exchange (seekTo, -1));
             return;
         }
 
@@ -438,9 +560,9 @@ void SongMixer::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
         if (soundOn || seekTo < 0)
             position += soundOn ? num : juce::jmin (num, fadeLength);
         if (! soundOn && seekTo >= 0)
-            position = std::exchange (seekTo, -1);
+            goTo (std::exchange (seekTo, -1));
 
-        if (soundOn && (double) position >= length * rate)
+        if (soundOn && ! timeline.loops() && (double) timeline.placeAt (position) >= length * rate)
         {
             running = false;
             finished = true;

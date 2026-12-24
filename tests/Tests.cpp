@@ -447,6 +447,162 @@ struct ScanTests : juce::UnitTest
         }
         fresh();
 
+        beginTest ("A loop is exact, has no gap, and can change while it plays");
+        fresh();
+        {
+            const auto value = [] (int stem, juce::int64 i) { return i < 0 ? 0.0f : (float) ((i * (7919 + 104 * stem) + 31 * stem) % 20011) / 20011.0f * 0.2f - 0.1f; };
+            const int rate = 48000, lengths[] = { 600000, 100000 };      // the second one ends inside some of the loops
+            std::vector<SongMixer::Stem> stems;
+            for (int k = 0; k < 2; ++k)
+            {
+                const auto file = "Stem " + String (k) + ".wav";
+                write (file, 1, lengths[k], [&] (int, int i) { return value (k, i); }, rate, 32);
+                stems.push_back ({ dir.getChildFile (file), (double) lengths[k] / rate, true });
+            }
+            const auto song = [&] (juce::int64 i) { return (i < lengths[0] ? value (0, i) : 0.0f) + (i < lengths[1] ? value (1, i) : 0.0f); };
+            SongMixer mixer;
+            juce::AudioBuffer<float> block (2, 512);
+            juce::int64 from = 0, to = 0, place = 0;
+            const auto secondsAt = [&] (juce::int64 i) { return (double) i / rate; };
+            const auto loop = [&] (juce::int64 a, juce::int64 b)
+            {
+                from = a;
+                to = b;
+                mixer.setLoop (secondsAt (a), secondsAt (b), b > a);
+            };
+            int waits = 0;
+            /** Counts samples that aren't what the loop should sound like. The first block may still fade. */
+            const auto play = [&] (int blocks)
+            {
+                int wrong = 0;
+                waits = 0;
+                for (int done = 0, tries = 0; done < blocks && tries < 20000; ++tries)
+                {
+                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    const auto now = (juce::int64) std::llround (mixer.getPosition() * rate);
+                    if (now == place)
+                    {
+                        ++waits;
+                        juce::Thread::sleep (1);
+                        continue;
+                    }
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        auto expected = (double) song (place);
+                        if (to > from && place < to && place >= to - 256)
+                        {
+                            const auto share = (double) (place - (to - 256)) / 256.0;
+                            expected = expected * (1 - share) + (double) song (place - (to - from)) * share;
+                        }
+                        if (done > 0)
+                            wrong += std::abs (expected - block.getSample (0, i)) > 2.0e-6;
+                        place = place + 1 == to && to > from ? from : place + 1;
+                    }
+                    wrong += now != place;
+                    if (done++ % 8 == 0)
+                        juce::Thread::sleep (1);        // this is much faster than a sound card
+                }
+                return wrong;
+            };
+
+            mixer.prepareToPlay (512, rate);
+            mixer.setStems (stems);
+            loop (30011, 95003);
+            mixer.start();
+            expectEquals (play (900), 0);               // plays into it, then around it about six times
+            expect (place >= from && place < to);
+
+            const auto settle = [&] { for (int i = 0; i < 40; ++i) juce::Thread::sleep (5); };
+            settle();
+            loop (30011, 170000);                       // longer, while it plays: goes on without a break
+            expectEquals (play (300), 0);
+            expectEquals (waits, 0);
+            settle();
+            loop (0, 0);                                // off: plays on
+            expectEquals (play (100), 0);
+            expectEquals (waits, 0);
+
+            // Going to another place: one fade, and right from there.
+            const auto jump = [&] (juce::int64 where)
+            {
+                mixer.setPosition (secondsAt (where));
+                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                place = where;
+                expectEquals ((juce::int64) std::llround (mixer.getPosition() * rate), where);
+            };
+            jump (200000);
+            expectEquals (play (100), 0);
+            loop (90000, 96000);                        // a place after the loop plays on
+            expectEquals (play (100), 0);
+            expect (place > to);
+            jump (92000);
+            expectEquals (play (200), 0);
+            expect (place >= from && place < to);
+
+            // Changed right in front of its end, and to a loop that is behind the place already.
+            for (int i = 0; i < 12; ++i)
+            {
+                mixer.setLoop (secondsAt (from), secondsAt (to - 100 * i - 1), true);
+                to -= 100 * i + 1;
+                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                juce::Thread::sleep (3);
+            }
+            jump (from);
+            expectEquals (play (100), 0);
+            loop (200, 1000);                           // much too short is the same as off
+            to = from = 0;
+            jump (590000);
+            for (int i = 0; i < 200 && ! mixer.hasFinished(); ++i, juce::Thread::sleep (1))
+                mixer.getNextAudioBlock ({ &block, 0, 512 });
+            expect (mixer.hasFinished());
+
+            // Set while paused, right from the start of the file, and at another sample rate.
+            mixer.setPosition (0);
+            place = 0;
+            loop (0, 50000);
+            mixer.start();
+            expectEquals (play (300), 0);
+            mixer.prepareToPlay (512, 44100);
+            const auto at = mixer.getPosition();
+            for (int i = 0; i < 400; ++i)
+            {
+                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                expect (mixer.getPosition() < secondsAt (50000));
+                if (i % 8 == 0)
+                    juce::Thread::sleep (1);
+            }
+            expect (at < secondsAt (50000));
+
+            // A steady tone doesn't click where the loop turns back.
+            write ("Tone.wav", 1, 200000, sine (100, 0.5), rate, 32);
+            SongMixer tone;
+            tone.prepareToPlay (512, rate);
+            tone.setStems ({ { dir.getChildFile ("Tone.wav"), 200000.0 / rate, true } });
+            tone.setLoop (0.5, 1.0037, true);           // turns back in the middle of a wave
+            tone.setPosition (0.5);
+            tone.start();
+            float last = 0, most = 0;
+            for (int done = 0, tries = 0; done < 200 && tries < 5000; ++tries)
+            {
+                const auto before = tone.getPosition();
+                tone.getNextAudioBlock ({ &block, 0, 512 });
+                if (juce::exactlyEqual (before, tone.getPosition()))
+                {
+                    juce::Thread::sleep (1);
+                    continue;
+                }
+                for (int i = 0; i < 512; ++i)
+                {
+                    const auto x = block.getSample (0, i);
+                    if (done > 0)
+                        most = juce::jmax (most, std::abs (x - last));
+                    last = x;
+                }
+                ++done;
+            }
+            expect (most < 0.012f, String (most));      // the tone itself moves up to 0.0065 per sample
+        }
+
         beginTest ("Playback follows the mix, and measures it");
         fresh();
         {

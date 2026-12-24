@@ -21,7 +21,10 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
   right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
   file. A group keeps its colour in every song; a stem's own colour belongs to that folder.
 - Space plays and pauses. Click in the large waveform to listen from there.
-  **Selected** plays the stems you select, and picking others while it plays goes on from the same
+- Drag across the waveform to loop that part, in the mixer too. Drag its ends to change it, or the bar
+  along its top to move it. The loop button (or L) turns it on and off, `[` and `]` set its start and end to
+  what you hear right now, and Shift+Space goes back to its start. The loop is only for listening.
+- **Selected** plays the stems you select, and picking others while it plays goes on from the same
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only
   changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together, playback is
   turned down, never the files.

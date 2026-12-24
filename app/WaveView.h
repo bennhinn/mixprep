@@ -1,59 +1,61 @@
 #pragma once
 #include "Look.h"
 
-/** The large waveform of the selected stem. Click or drag in it to choose where to listen. */
+/** The large waveform of the selected stem. Click in it to choose where to listen, or drag
+    across it to choose a section to loop. A loop has a bar along the top that moves it, and
+    its two ends can be dragged. */
 class WaveView final : public juce::Component,
                        public juce::SettableTooltipClient
 {
 public:
-    WaveView()
-    {
-        setPaintingIsUnclipped (true);      // its shadow
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
-        setTooltip ("Click to listen from there");
-        setTitle ("Waveform");
-    }
+    WaveView();
 
-    void show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId)
-    {
-        if (id == newId && colours.clay == newColours.clay)
-            return;
-        overview = newOverview;
-        colours = newColours;
-        id = newId;
-        repaint();
-    }
+    void show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId);
 
-    /** From 0 to 1. */
-    void setPlayhead (double where)
-    {
-        if (! juce::approximatelyEqual (std::exchange (playhead, where), where))
-            repaint();
-    }
+    /** All of these go from 0 to 1. */
+    void setPlayhead (double where);
+    /** Nothing is drawn for an empty section. One that is off stays visible, but quietly. */
+    void setLoop (juce::Range<double> section, bool on);
+    /** For writing down how long a section is. */
+    void setLength (double seconds)     { length = seconds; }
 
     std::function<void (double)> onSeek;
+    std::function<void (juce::Range<double>)> onLoop;       // when the mouse is let go
 
-    void paint (juce::Graphics& g) override
-    {
-        const auto radius = juce::jmin (22.0f, (float) getHeight() / 2);
-        look::clip (g, getLocalBounds(), radius, colours, overview, "big" + id);
-        look::playhead (g, getLocalBounds().toFloat(), radius, playhead);
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override     { seek (e); }
-    void mouseDrag (const juce::MouseEvent& e) override     { seek (e); }
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
-    void seek (const juce::MouseEvent& e)
-    {
-        if (isEnabled() && onSeek && e.mods.isLeftButtonDown())
-            onSeek (juce::jlimit (0.0, 1.0, (double) e.x / juce::jmax (1, getWidth())));
-    }
+    enum class Part { wave, start, end, bar };
+    Part partAt (juce::Point<int>) const;
+    double whereAt (int x) const        { return juce::jlimit (0.0, 1.0, (x - 2.5) / juce::jmax (1.0, getWidth() - 5.0)); }
+    float xOf (double where) const      { return 2.5f + (float) (where * (getWidth() - 5.0)); }
 
     std::vector<juce::Range<float>> overview;
     look::GroupColour colours;
     juce::String id;
-    double playhead = 0;
+    double playhead = 0, length = 0;
+    juce::Range<double> loop, before;
+    bool looping = false, dragging = false;
+    Part part = Part::wave;
+};
+
+/** Two arrows that go around. It lights up while a section loops. */
+class LoopButton final : public juce::Button
+{
+public:
+    LoopButton() : Button ("Loop")
+    {
+        setPaintingIsUnclipped (true);
+        setMouseClickGrabsKeyboardFocus (false);
+        setClickingTogglesState (true);
+        setTooltip ("Loop a part of the song (L)\nDrag across the waveform to choose which");
+    }
+
+    void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
 /** A round piece of clay with a play or pause sign pressed into it. */

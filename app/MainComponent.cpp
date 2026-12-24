@@ -186,6 +186,9 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     {
         player.seek (where * listenLength);
     };
+    wave.onLoop = [this] (juce::Range<double> part) { loopSection (part.getStart() * listenLength, part.getEnd() * listenLength); };
+    addChildComponent (loopButton);
+    loopButton.onClick = [this] { toggleLoop (loopButton.getToggleState()); };
     player.onMove = [this] { updatePlayback(); };
     player.onProblem = [this] (const String& text) { setStatus (text + ".", look::Tone::warning); };
     player.onTurnedDown = [this] (double decibels)
@@ -413,6 +416,9 @@ void MainComponent::openFolder (const File& folder)
     splash = nullptr;
 
     stems.finishRenaming (true);
+    loopStart = loopEnd = 0;
+    loopButton.setToggleState (false, juce::dontSendNotification);
+    applyLoop();
     player.reset();
     lastExport = File();
     ScanOptions options;
@@ -629,6 +635,20 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         (mixing() ? stemsButton : mixerButton).setToggleState (true, juce::sendNotificationSync);
     else if (key == juce::KeyPress::spaceKey && hasSession())
         togglePlayback();
+    else if (key == juce::KeyPress (juce::KeyPress::spaceKey, juce::ModifierKeys::shiftModifier, 0) && hasSession())
+        replay();
+    else if (loopButton.isShowing() || playButton.isShowing())
+    {
+        const auto now = juce::jmin (player.getPosition(), listenLength);
+        if (key == juce::KeyPress ('l'))
+            toggleLoop (! loopButton.getToggleState());
+        else if (key.getTextCharacter() == '[')
+            loopSection (now, loopEnd > now + SongMixer::shortestLoop ? loopEnd : listenLength);
+        else if (key.getTextCharacter() == ']')
+            loopSection (loopStart < now - SongMixer::shortestLoop ? loopStart : 0.0, now);
+        else
+            return false;
+    }
     else
         return false;
     return true;
@@ -663,6 +683,45 @@ void MainComponent::play()
     updateMix();
     if (const auto error = player.play (wanted, wholeSong()); error.isNotEmpty())
         setStatus ("Can't play this. " + error + ".", look::Tone::warning);
+}
+
+void MainComponent::loopSection (double from, double to)
+{
+    if (to - from < SongMixer::shortestLoop)
+        return;
+    loopStart = from;
+    loopEnd = to;
+    toggleLoop (true);
+}
+
+void MainComponent::toggleLoop (bool on)
+{
+    if (on && loopEnd <= loopStart)
+    {
+        // Nothing was chosen yet, so it starts with what is playing now.
+        constexpr double usual = 10.0;
+        loopStart = juce::jmax (0.0, juce::jmin (player.getPosition(), listenLength - usual));
+        loopEnd = juce::jmin (listenLength, loopStart + usual);
+    }
+    loopButton.setToggleState (on, juce::dontSendNotification);
+    applyLoop();
+    if (const auto now = player.getPosition(); on && (now < loopStart || now >= loopEnd))
+        player.seek (loopStart);
+    updatePlayback();
+}
+
+/** A section that starts after the end of what there is to hear is left alone, but doesn't loop. */
+void MainComponent::applyLoop()
+{
+    const bool on = loopButton.getToggleState() && loopStart < listenLength - SongMixer::shortestLoop;
+    player.setLoop (on ? loopStart : 0.0, on ? loopEnd : 0.0);
+}
+
+void MainComponent::replay()
+{
+    player.seek (loopButton.getToggleState() && loopStart < listenLength ? loopStart : 0.0);
+    if (! player.isPlaying())
+        play();
 }
 
 /** In the order of the list, which is also the order of the mixer's strips. */
@@ -901,6 +960,7 @@ void MainComponent::showWave()
 void MainComponent::updateListening()
 {
     showWave();
+    applyLoop();
     if (player.isPlaying())
         play();
     updatePlayback();
@@ -919,6 +979,9 @@ void MainComponent::updatePlayback()
         meterFall.startTimerHz (30);
     const auto now = juce::jmin (player.getPosition(), listenLength);
     wave.setPlayhead (listenLength > 0 ? now / listenLength : 0.0);
+    wave.setLength (listenLength);
+    const auto place = [this] (double seconds) { return listenLength > 0 ? juce::jlimit (0.0, 1.0, seconds / listenLength) : 0.0; };
+    wave.setLoop ({ place (loopStart), place (loopEnd) }, loopButton.getToggleState());
     stems.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
     playTime.setText (formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
 }
@@ -1130,7 +1193,7 @@ void MainComponent::resized()
     glass.clear();
     logo = tabs = listenTabs = {};
     const bool canListen = ! stemsToPlay().empty();
-    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &playTime })
+    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &loopButton, &playTime })
         c->setVisible (canListen);
     for (auto* b : { &selectedButton, &songButton })
         b->setVisible (canListen && ! mixing());
@@ -1238,6 +1301,7 @@ void MainComponent::resized()
             const auto large = right.removeFromTop (juce::jmin (132, room));
             wave.setBounds (large);
             playButton.setBounds (large.getX() + 14, large.getBottom() - 32, 64, 64);
+            loopButton.setBounds (playButton.getRight() + 8, large.getBottom() - 32, 40, 40);
             const auto below = right.removeFromTop (44);
             listenTabs = below.withTrimmedLeft (below.getWidth() - 144).withTrimmedTop (6).withHeight (32);
             playTime.setBounds (below.withTrimmedLeft (86).withTrimmedRight (144 + 4).withTrimmedTop (11).withHeight (22));
@@ -1246,6 +1310,7 @@ void MainComponent::resized()
         else
         {
             auto row = right.removeFromTop (46);
+            loopButton.setVisible (false);      // no room; L still works
             playButton.setBounds (row.removeFromLeft (46));
             listenTabs = row.removeFromRight (144).withSizeKeepingCentre (144, 32);
             wave.setBounds (row.withTrimmedLeft (10).withTrimmedRight (10));
@@ -1304,6 +1369,8 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
 
     auto listen = area.removeFromBottom (tight ? 48 : 60).withTrimmedBottom (tight ? 0 : 4);
     playButton.setBounds (listen.removeFromLeft (listen.getHeight()));
+    listen.removeFromLeft (8);
+    loopButton.setBounds (listen.removeFromLeft (44).withSizeKeepingCentre (44, 44));
     listen.removeFromLeft (12);
     playTime.setBounds (listen.removeFromRight (92).withSizeKeepingCentre (92, 22));
     playTime.setVisible (playButton.isVisible());

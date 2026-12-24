@@ -50,8 +50,8 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
     double length = 0;
     for (auto& s : stems)
         length = juce::jmax (length, s.seconds);
-    if (mixer.getPosition() >= length - 0.05)
-        mixer.setPosition (0);
+    if (const auto now = mixer.getPosition(); now >= length - 0.05 && ! (loopEnd > loopStart && now < loopEnd))
+        mixer.setPosition (loopStart);
     mixer.setStems (stems);
     if (! playing)
         mixer.start();
@@ -109,6 +109,13 @@ void Player::seek (double seconds)
     mixer.setPosition (seconds);
     if (onMove)
         onMove();
+}
+
+void Player::setLoop (double start, double end)
+{
+    loopStart = end > start ? start : 0.0;
+    loopEnd = end > start ? end : 0.0;
+    mixer.setLoop (loopStart, loopEnd, loopEnd > loopStart);
 }
 
 void Player::reportTrim()
@@ -170,7 +177,7 @@ void Player::timerCallback()
     if (mixer.hasFinished())
     {
         pause();
-        mixer.setPosition (0);
+        mixer.setPosition (loopStart);
     }
     if (onMove)
         onMove();

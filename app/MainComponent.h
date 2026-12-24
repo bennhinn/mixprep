@@ -58,6 +58,12 @@ private:
     void togglePlayback();
     void play();
     void updatePlayback();
+    /** Turns the loop on for this section, and goes there. */
+    void loopSection (double startSeconds, double endSeconds);
+    void toggleLoop (bool on);
+    void applyLoop();
+    /** From the start of the loop, or of the song. */
+    void replay();
     void updateListening();
     void showWave();
     std::vector<const mixprep::StemFile*> stemsToPlay() const;      // all, or the selected ones
@@ -119,6 +125,7 @@ private:
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
     WaveView wave;
     PlayButton playButton;
+    LoopButton loopButton;
     ThemeSwitch themeSwitch;
     ColourDot appColour { "App colour" }, stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
@@ -137,6 +144,7 @@ private:
     juce::TooltipWindow tooltips { this };
 
     double listenLength = 0;        // seconds
+    double loopStart = 0, loopEnd = 0;      // seconds; stays when the loop is off
     juce::Rectangle<int> logo, tabs, listenTabs;
     std::vector<juce::Rectangle<int>> glass, sceneGlass;
     juce::Image scene;

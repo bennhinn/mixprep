@@ -56,6 +56,12 @@ public:
     void setPosition (double seconds);
     double getPosition() const;
 
+    /** Plays this section again and again, without a gap and exactly as long as it is. A place
+        before it plays on into it, and one after it plays on to the end. Sections that are too
+        short to loop count as off. */
+    void setLoop (double startSeconds, double endSeconds, bool on);
+    static constexpr double shortestLoop = 0.1;     // seconds
+
     /** How much the playback is turned down, 1 = not at all. */
     float getTrim() const               { return trim; }
     void setTrim (float t)              { trim = t; }
@@ -69,10 +75,28 @@ public:
     void getNextAudioBlock (const juce::AudioSourceChannelInfo&) override;
 
 private:
+    /** Which place in the files is heard at which moment. The moments count on while the places
+        go around in the loop, so reading ahead goes through its end as if nothing was there. */
+    struct Timeline
+    {
+        juce::int64 moment = 0, place = 0;      // these belong together, and everything after follows from them
+        juce::int64 loopStart = 0, loopEnd = 0; // the same when there is no loop
+        bool loops() const                      { return place < loopEnd; }
+        juce::int64 placeAt (juce::int64 atMoment) const;
+        /** How long it goes straight on from here, until the end of the loop starts to blend into its start. */
+        juce::int64 straightFor (juce::int64 fromMoment) const;
+        juce::int64 blend() const;
+        /** The moment when a file of this length is over. */
+        juce::int64 endOf (juce::int64 length) const;
+    };
+
     struct Track;
     using Tracks = std::vector<std::shared_ptr<Track>>;
 
     void run() override;
+    Timeline timelineFrom (juce::int64 moment, juce::int64 place) const;
+    void goTo (juce::int64 place);
+    void read (PlaybackSource&, const Timeline&, juce::int64 moment, int num);
     bool fillOne (const Tracks&);
     void mix (juce::AudioBuffer<float>&, int start, int num, bool soundOn);
     bool canPlay (juce::int64 from, int num);
@@ -80,7 +104,11 @@ private:
     juce::AudioFormatManager formats;
     juce::CriticalSection lock;                 // for everything below; never held while reading files
     Tracks tracks;
-    juce::int64 position = 0, seekTo = -1;
+    juce::int64 position = 0, seekTo = -1;      // position is a moment, seekTo a place in the files
+    Timeline timeline;
+    int timelineVersion = 0;                    // goes up when what was read ahead may be wrong
+    bool plain = true;                          // everything that was read has its moment equal to its place
+    double loopFrom = 0, loopTo = 0;            // seconds; the same when off
     double rate = 0, length = 0;
     struct Bus
     {
@@ -98,7 +126,7 @@ private:
     std::atomic<bool> running { false }, finished { false }, mono { false };
     std::atomic<float> trim { 1.0f };
     std::atomic<int> activity { 0 };
-    juce::AudioBuffer<float> chunk, scratch, single;
+    juce::AudioBuffer<float> chunk, blended, scratch, single;
 };
 
 } // namespace mixprep

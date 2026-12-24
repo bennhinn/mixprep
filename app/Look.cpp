@@ -681,6 +681,45 @@ void PlayButton::paintButton (Graphics& g, bool over, bool down)
     g.fillPath (sign, place);
 }
 
+void LoopButton::paintButton (Graphics& g, bool over, bool down)
+{
+    const auto area = getLocalBounds();
+    const auto size = (float) area.getWidth();
+    const bool on = getToggleState();
+    const auto& t = look::theme();
+    const auto clay = on ? t.accent : t.key;
+    look::clay (g, area, size / 2, over && ! down ? clay.interpolatedWith (juce::Colours::white, 0.3f) : clay, down);
+    if (hasKeyboardFocus (false))
+        drawFocus (g, area);
+
+    // A flat ring that is open at two places, with an arrowhead at each.
+    Path line, heads;
+    for (int side = 0; side < 2; ++side)
+    {
+        const auto turn = juce::AffineTransform::rotation (juce::MathConstants<float>::pi * (float) side);
+        Path half;
+        half.startNewSubPath (-10.0f, 2.0f);
+        half.lineTo (-10.0f, 0.0f);
+        half.quadraticTo (-10.0f, -7.0f, -3.0f, -7.0f);
+        half.lineTo (5.0f, -7.0f);
+        line.addPath (half, turn);
+        Path head;
+        head.addTriangle (4.0f, -12.0f, 4.0f, -2.0f, 11.0f, -7.0f);
+        heads.addPath (head, turn);
+    }
+    Path sign;
+    juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (sign, line);
+    sign.addPath (heads);
+    const auto place = juce::AffineTransform::scale (size / 44.0f).translated (area.toFloat().getCentre().translated (0, down ? 1.0f : 0.0f));
+    if (! on)
+    {
+        g.setColour (t.dark ? Colour (0xb00a0008) : juce::Colours::white);
+        g.fillPath (sign, place.translated (0, 1.2f));
+    }
+    g.setColour (on ? t.accentInk : t.text);
+    g.fillPath (sign, place);
+}
+
 void ThemeSwitch::paintButton (Graphics& g, bool over, bool)
 {
     const auto area = getLocalBounds();
