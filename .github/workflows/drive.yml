@@ -1,18 +1,27 @@
-name: Drive test
+name: Try the installer
 on: push
 permissions:
   contents: read
+  actions: read
 jobs:
-  drive:
+  try:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          Get-CimInstance Win32_OperatingSystem | Format-Table TotalVisibleMemorySize, FreePhysicalMemory
-          Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
-          Get-Volume | Format-Table DriveLetter, FileSystem, Size
-          $env:PYTHONUTF8 = 1
-          $folders = @("C:\drive test"); if (Test-Path D:\) { $folders += "D:\drive test" }
-          python tools/drive.py @folders
+          gh run download 51597712245 -n MixPrep-Windows -D got
+          New-Item -ItemType Directory -Force build/MixPrepApp_artefacts/Release | Out-Null
+          Copy-Item got/MixPrep.exe build/MixPrepApp_artefacts/Release/
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\MixPrep.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem out-installer
+      - name: Pictures
+        shell: pwsh
+        run: ./shots.ps1
+      - name: Test
+        if: always()
+        shell: pwsh
+        run: installer/test.ps1 (Resolve-Path out-installer/MixPrep-Setup.exe).Path (Resolve-Path build/MixPrepApp_artefacts/Release/MixPrep.exe).Path
