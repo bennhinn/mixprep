@@ -1,12 +1,11 @@
 #pragma once
-#include "Compare.h"
+#include "MixFollower.h"
 #include <juce_events/juce_events.h>
 #include <atomic>
 
 /** Finished songs to compare the mix with. They are only listened to, and never part of an export.
 
-    Songs and the mix are measured in the background. When a fader moves, the comparison follows
-    at once. Once nothing plays, the mix is measured again, so it is exact. */
+    Songs are measured in the background, and the mix comes from the follower. */
 class References final : private juce::Timer
 {
 public:
@@ -21,7 +20,7 @@ public:
         bool loops = false;
     };
 
-    References();
+    explicit References (MixFollower&);
     ~References() override;
 
     juce::String toText() const;
@@ -35,14 +34,12 @@ public:
     void remove (int);
     void choose (int);
 
-    /** Nothing is measured while this is off. */
+    /** Nothing is read while this is off. */
     void setActive (bool);
-    /** Call this whenever something in the mix may have changed. nullptr forgets the mix. */
-    void follow (const mixprep::Session*, bool original);
+    /** Call this when the follower has something new. */
+    void mixChanged()                           { compare(); }
     /** The part of each to compare; empty for all of it. */
     void setSections (juce::Range<double> mix, juce::Range<double> song);
-    /** Then measuring takes its time, so the playback has the drive to itself. */
-    void setPlaying (bool p)                    { playing = p; }
 
     struct Comparison
     {
@@ -52,8 +49,6 @@ public:
         double difference (int range) const     { return mix.range[(size_t) range] - song.range[(size_t) range]; }
     };
     const Comparison& get() const               { return comparison; }
-    bool isMeasuring() const                    { return measuring; }
-    double getProgress() const                  { return progress; }
 
     /** What makes the song as loud as the mix, without distorting it. */
     float getGain() const;
@@ -64,31 +59,23 @@ public:
     std::vector<Carrier> carriersOf (int range) const;
 
     std::function<void()> onChange;                     // any of this
-    std::function<mixprep::Session()> copySession;      // for measuring in the background
     std::function<bool()> mayRead;                      // asked in the background: false while the playback needs the drive
 
 private:
     void timerCallback() override;
     void load (const std::shared_ptr<Song>&);
     bool waitsOrStops (const std::atomic<bool>& stop) const;
-    void measure();
     void compare();
     void tell()     { if (onChange) onChange(); }
 
+    MixFollower& follower;
     std::vector<std::shared_ptr<Song>> songs;
     int current = -1;
-    bool active = false, original = false, dirty = false, measuring = false;
-    std::shared_ptr<const mixprep::MixMeasurement> measurement;
-    std::vector<mixprep::SideGains> gains;      // in the order of the measurement
-    std::vector<juce::String> names;
-    juce::StringArray paths;                    // of the session, to see when other files are there
-    juce::uint32 changedAt = 0;
+    bool active = false, dirty = false;
     juce::Range<double> mixPart, songPart;
     Comparison comparison;
 
-    std::atomic<bool> playing { false };
-    std::atomic<double> progress { 0.0 };
-    std::shared_ptr<std::atomic<bool>> stopAll = std::make_shared<std::atomic<bool>> (false), stopMix;
+    std::shared_ptr<std::atomic<bool>> stopAll = std::make_shared<std::atomic<bool>> (false);
     juce::ThreadPool pool;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (References)

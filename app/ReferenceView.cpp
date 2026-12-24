@@ -24,7 +24,7 @@ namespace
     }
 }
 
-ReferenceView::ReferenceView (References& r) : references (r)
+ReferenceView::ReferenceView (References& r, const MixFollower& f) : references (r), follower (f)
 {
     for (auto* b : { &mixButton, &songButton })
     {
@@ -177,7 +177,7 @@ void ReferenceView::paint (Graphics& g)
         g.setColour (song->error.isNotEmpty() ? t.warning : t.soft);
         const auto text = song->error.isNotEmpty() ? "Can't use this song. " + song->error + "."
                         : ! song->ready            ? String ("Listening to the reference...")
-                        : references.isMeasuring() ? "Listening to your mix... " + String (juce::roundToInt (references.getProgress() * 100.0)) + "%"
+                        : follower.get() == nullptr ? "Listening to your mix... " + String (juce::roundToInt (follower.getProgress() * 100.0)) + "%"
                         : c.mix.any                ? String ("This part of the reference is silent")
                                                    : String ("This part of your mix is silent");
         g.drawFittedText (text, rows, juce::Justification::centred, 3, 0.9f);

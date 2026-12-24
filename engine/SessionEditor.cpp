@@ -248,6 +248,8 @@ String editsToJson (const Session& session, bool withMix)
             root->setProperty ("buses", held);
         if (! juce::exactlyEqual (session.mainFader, 0.0f))
             root->setProperty ("mainFader", session.mainFader);
+        if (! session.fine.isEmpty())
+            root->setProperty ("fine", juce::var (session.fine));
     }
     return juce::JSON::toString (juce::var (root));
 }
@@ -297,6 +299,10 @@ bool applyEdits (Session& session, const String& json)
                 session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"] };
         }
     session.mainFader = numberFrom (root["mainFader"], faderOff, faderTop);
+    session.fine.clear();
+    if (auto* fine = root["fine"].getArray())
+        for (auto& id : *fine)
+            session.fine.addIfNotAlreadyThere (id.toString());
 
     session.files = std::move (known);
     for (auto& s : fresh)

@@ -1,6 +1,7 @@
 #pragma once
 #include "ColourPicker.h"
 #include "Exporter.h"
+#include "FinalCheckView.h"
 #include "LevelsView.h"
 #include "PanView.h"
 #include "ReferenceView.h"
@@ -91,8 +92,13 @@ private:
     void chooseReference (const std::function<void()>& change);
     bool hearsReference() const         { return player.isReference(); }
     bool showsReference() const         { return mixing() && ! trying() && referenceButton.getToggleState(); }
+    bool showsFinalCheck() const        { return mixing() && ! trying() && finalButton.getToggleState(); }
+    void updateFinalCheck();
+    void markPoint (bool scroll);
+    void listenToPoint (const mixprep::CheckPoint&);
+    void setFine (const mixprep::CheckPoint&, bool fine);
     void updateReference();
-    int referenceWidth() const;
+    int sidePanelWidth() const;
     void checkPolarity();
     void showPolarityProblem();
     void answerPolarity (bool flip);
@@ -145,8 +151,11 @@ private:
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
     Player player;
-    References references;      // after the player, which it asks in the background
-    ReferenceView referenceView { references };
+    MixFollower follower;       // these two come after the player, which they ask in the background
+    References references { follower };
+    ReferenceView referenceView { references, follower };
+    FinalCheckView finalCheck;
+    juce::String markedPoint;   // the one whose stems are marked in the mixer
     struct Loop { double start = 0, end = 0; bool on = false; } mixLoop;      // kept here while the reference plays
     juce::File lastReference;
     WaveView wave;
@@ -161,7 +170,7 @@ private:
     juce::TextButton openButton { "Choose a folder" }, stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
-                     levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" },
+                     levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ToggleButton songToggle { "Song file for Studio One" },
                        monoToggle { "Fake stereo to mono" },

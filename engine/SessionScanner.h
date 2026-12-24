@@ -65,6 +65,7 @@ struct Session
     std::map<juce::String, BusSettings> buses;      // by group
     float mainFader = 0;
     std::map<juce::String, juce::String> groupColours;      // "#rrggbb" by group; only those the user chose
+    juce::StringArray fine;         // what the final check found and the user is fine with, by CheckPoint::id
     int otherFiles = 0;             // non-audio files that were skipped
 };
 

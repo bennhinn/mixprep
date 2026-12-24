@@ -1,29 +1,14 @@
 #include "References.h"
 #include <cmath>
-#include <thread>
 
 using namespace mixprep;
 using juce::String;
 
-namespace
-{
-    bool same (const std::vector<SideGains>& a, const std::vector<SideGains>& b)
-    {
-        return a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (auto& x, auto& y)
-        {
-            return juce::exactlyEqual (x.left, y.left) && juce::exactlyEqual (x.right, y.right)
-                   && juce::exactlyEqual (x.leftFromRight, y.leftFromRight) && juce::exactlyEqual (x.rightFromLeft, y.rightFromLeft);
-        });
-    }
-}
-
-References::References() : pool (juce::ThreadPoolOptions().withNumberOfThreads (2).withThreadName ("MixPrep listening").withDesiredThreadPriority (juce::Thread::Priority::low)) {}
+References::References (MixFollower& f) : follower (f), pool (juce::ThreadPoolOptions().withNumberOfThreads (1).withThreadName ("MixPrep listening").withDesiredThreadPriority (juce::Thread::Priority::low)) {}
 
 References::~References()
 {
     *stopAll = true;
-    if (stopMix != nullptr)
-        *stopMix = true;
     pool.removeAllJobs (true, -1);
 }
 
@@ -166,58 +151,11 @@ void References::setActive (bool a)
     {
         if (auto* s = getCurrent(); s != nullptr && ! s->asked)
             load (songs[(size_t) current]);
-        dirty = true;
         startTimerHz (10);
     }
     else
         stopTimer();
-}
-
-void References::follow (const Session* session, bool isOriginal)
-{
-    if (session == nullptr)
-    {
-        if (stopMix != nullptr)
-            *stopMix = true;
-        measurement = nullptr;
-        paths.clear();
-        comparison = {};
-        return;
-    }
-    juce::StringArray now;
-    for (auto& s : session->files)
-        now.add (s.relativePath);
-    now.sort (false);
-    if (now != paths)
-    {
-        paths = now;
-        if (stopMix != nullptr)
-            *stopMix = true;
-        measuring = false;
-        measurement = nullptr;
-        comparison = {};
-    }
-    original = isOriginal;
-    if (measurement == nullptr)
-        return;
-
-    // Stems can be in another order than when they were measured.
-    const auto all = gainsInMix (*session, original);
-    std::vector<SideGains> wanted (measurement->stems.size(), SideGains { 0, 0 });
-    names.assign (measurement->stems.size(), {});
-    for (size_t i = 0; i < measurement->stems.size(); ++i)
-        for (size_t k = 0; k < session->files.size(); ++k)
-            if (session->files[k].relativePath == measurement->stems[i].path)
-            {
-                wanted[i] = all[k];
-                names[i] = session->files[k].name.cleanName;
-            }
-    if (! same (wanted, gains))
-    {
-        gains = std::move (wanted);
-        changedAt = juce::Time::getMillisecondCounter();
-        dirty = true;
-    }
+    compare();
 }
 
 void References::setSections (juce::Range<double> mix, juce::Range<double> song)
@@ -233,50 +171,17 @@ void References::timerCallback()
 {
     if (dirty)
         compare();
-    else if (measuring)
-        tell();         // how far it is
-    if (measuring || getCurrent() == nullptr || paths.isEmpty())
-        return;
-    if (measurement == nullptr || (! playing && ! same (gains, measurement->gains) && juce::Time::getMillisecondCounter() - changedAt > 1500))
-        measure();
-}
-
-void References::measure()
-{
-    if (! copySession)
-        return;
-    measuring = true;
-    progress = 0;
-    stopMix = std::make_shared<std::atomic<bool>> (false);
-    pool.addJob ([safe = juce::WeakReference<References> (this), this, session = std::make_shared<Session> (copySession()), isOriginal = original, stop = stopMix]
-    {
-        // This object waits for its jobs before it goes away.
-        auto result = std::make_shared<MixMeasurement> (measureMix (*session, isOriginal, [this] (double p) { progress = p; }, [this, stop] { return waitsOrStops (*stop); },
-                                                                    [this] { return playing ? 1 : juce::jmax (1, (int) std::thread::hardware_concurrency() - 1); }));
-        juce::MessageManager::callAsync ([safe, result, session, isOriginal, stop]
-        {
-            if (safe == nullptr || stop->load())
-                return;
-            safe->measuring = false;
-            safe->measurement = result;
-            safe->gains.clear();
-            // The mix may have changed meanwhile.
-            const auto now = safe->copySession();
-            safe->follow (&now, safe->original);
-            safe->compare();
-        });
-    });
 }
 
 void References::compare()
 {
     dirty = false;
     comparison = {};
-    if (auto* s = getCurrent(); s != nullptr && s->ready && measurement != nullptr && gains.size() == measurement->stems.size())
+    if (auto* s = getCurrent(); active && s != nullptr && s->ready && follower.get() != nullptr)
     {
         comparison.mixLoops = ! mixPart.isEmpty();
         comparison.songLoops = ! songPart.isEmpty();
-        comparison.mix = soundOf (mapOfMix (*measurement, gains), mixPart.getStart(), mixPart.getEnd());
+        comparison.mix = soundOf (mapOfMix (*follower.get(), follower.getGains()), mixPart.getStart(), mixPart.getEnd());
         comparison.song = soundOf (s->map, songPart.getStart(), songPart.getEnd());
         comparison.ready = comparison.mix.any && comparison.song.any;
     }
@@ -303,8 +208,8 @@ bool References::isGainLimited() const
 std::vector<References::Carrier> References::carriersOf (int range) const
 {
     std::vector<Carrier> all;
-    if (comparison.ready && measurement != nullptr)
-        for (auto& share : strongestIn (*measurement, gains, range, comparison.mix.counts))
-            all.push_back ({ measurement->stems[(size_t) share.stem].path, names[(size_t) share.stem] });
+    if (const auto* mix = follower.get(); comparison.ready && mix != nullptr)
+        for (auto& share : strongestIn (*mix, follower.getGains(), range, comparison.mix.counts))
+            all.push_back ({ mix->stems[(size_t) share.stem].path, follower.nameOf (share.stem) });
     return all;
 }

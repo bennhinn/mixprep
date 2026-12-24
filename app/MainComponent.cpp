@@ -28,7 +28,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -75,8 +75,26 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     {
         if (! referenceButton.getToggleState())
             listenToReference (false);
+        else
+            finalButton.setToggleState (false, juce::dontSendNotification);
         mixer.setHighlighted ({});
         referenceView.forgetRow();
+        updateControls();
+    };
+    finalButton.setTooltip ("One last look at the whole mix before you export: levels, lead vocal, low end, mono and more. It only makes suggestions.");
+    finalButton.setClickingTogglesState (true);
+    finalButton.onClick = [this]
+    {
+        if (finalButton.getToggleState())
+        {
+            listenToReference (false);
+            referenceButton.setToggleState (false, juce::dontSendNotification);
+            if (! busy)
+                setStatus ("Click a line to see what it is about, and to listen to it. Nothing moves by itself.", look::Tone::text);
+        }
+        mixer.setHighlighted ({});
+        markedPoint = {};
+        finalCheck.forgetChoice();
         updateControls();
     };
     flipButton.onClick = [this] { answerPolarity (true); };
@@ -177,9 +195,25 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     levels.isSoloed = [this] (int file) { return stems.isSoloed (session->files[(size_t) file]); };
     addChildComponent (places);
     addChildComponent (referenceView);
+    addChildComponent (finalCheck);
+    finalCheck.onChoose = [this] { markPoint (true); };
+    finalCheck.onListen = [this] (const CheckPoint& point) { listenToPoint (point); };
+    finalCheck.onFine = [this] (const CheckPoint& point, bool fine) { setFine (point, fine); };
     references.fromText (settings.getValue ("references"));
-    references.copySession = [this] { return hasSession() ? *session : Session(); };
-    references.mayRead = [this] { return player.hasPlenty(); };
+    follower.copySession = [this] { return hasSession() ? *session : Session(); };
+    follower.mayRead = references.mayRead = [this] { return player.hasPlenty(); };
+    follower.onChange = [this]
+    {
+        references.mixChanged();
+        updateFinalCheck();
+    };
+    follower.onProgress = [this]
+    {
+        if (follower.get() != nullptr)      // it is only made exact, so what is there stays
+            return;
+        referenceView.refresh();
+        updateFinalCheck();
+    };
     references.onChange = [this] { updateReference(); };
     referenceView.onListen = [this] (bool on) { listenToReference (on); };
     referenceView.onAdd = [this] { addReference(); };
@@ -475,7 +509,8 @@ void MainComponent::openFolder (const File& folder)
     stopTrying (false);
 
     listenToReference (false);
-    references.follow (nullptr, false);
+    follower.follow (nullptr, false);
+    finalCheck.forgetChoice();
     stems.finishRenaming (true);
     loopStart = loopEnd = 0;
     loopButton.setToggleState (false, juce::dontSendNotification);
@@ -644,11 +679,16 @@ void MainComponent::resetEdits()
         *session = *suggested;
         session->buses = previous.buses;
         session->mainFader = previous.mainFader;
+        session->fine = previous.fine;
         session->groupColours = previous.groupColours;
         for (auto& s : session->files)
             for (auto& p : previous.files)
                 if (p.relativePath == s.relativePath)
+                {
                     s.mix = p.mix;
+                    s.instrument = p.instrument;
+                    s.link = p.link;
+                }
     }
     edited (std::move (previous), indicesOf (paths));
     setStatus (mixing() ? "Everything in the mixer is back at zero. Undo brings your mix back."
@@ -666,7 +706,8 @@ void MainComponent::saveEdits()
     const bool saved = hasEdits ? file.getParentDirectory().createDirectory() && file.replaceWithText (edits)
                                 : file.deleteFile();
     if (saved)
-        setStatus ("Ready to export.\nYour original files are never changed.", look::Tone::soft);
+        setStatus (mixing() ? "Your mix is saved for this folder. Your original files are never changed."
+                            : "Ready to export.\nYour original files are never changed.", look::Tone::soft);
     else
         setStatus ("Your changes will be exported, but couldn't be saved for the next time you open this folder.", look::Tone::warning);
 }
@@ -837,7 +878,7 @@ void MainComponent::updateMix()
         }
     player.setBuses (buses, original ? 1.0f : faderGain (session->mainFader));
     player.update (playerStems());
-    references.follow (session.get(), original);
+    follower.follow (session.get(), original && ! showsFinalCheck());
 }
 
 void MainComponent::mixEdited (Session previous)
@@ -858,6 +899,7 @@ void MainComponent::mixEdited (Session previous)
     undoButton.setEnabled (! busy);
     resetButton.setEnabled (! busy && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
     updateMix();
+    updateFinalCheck();
 }
 
 void MainComponent::toggleMute (const std::vector<int>& files)
@@ -1001,7 +1043,7 @@ void MainComponent::stopTrying (bool keep)
         mixer.grabKeyboardFocus();
 }
 
-int MainComponent::referenceWidth() const   { return getWidth() < 1100 ? 272 : 312; }
+int MainComponent::sidePanelWidth() const   { return getWidth() < 1100 ? 272 : 312; }
 
 void MainComponent::listenToReference (bool on)
 {
@@ -1072,7 +1114,61 @@ void MainComponent::updateReference()
     references.setSections (hearsReference() ? part (mixLoop.start, mixLoop.end, mixLoop.on) : now,
                             hearsReference() ? now : song != nullptr ? part (song->loopStart, song->loopEnd, song->loops) : juce::Range<double>());
     player.setReferenceGain (references.getGain());
+    follower.setActive (showsFinalCheck() || (showsReference() && song != nullptr));
     referenceView.refresh();
+}
+
+//==============================================================================
+void MainComponent::updateFinalCheck()
+{
+    if (! showsFinalCheck())
+    {
+        markedPoint = {};
+        return;
+    }
+    if (const auto* measured = follower.get())
+        finalCheck.show (checkMix (*session, *measured, targets.genre), session->fine);
+    else
+        finalCheck.showProgress (follower.getProgress());
+    // Once it is solved, its stems aren't marked any more.
+    if (const auto* p = finalCheck.getPoint(); markedPoint.isNotEmpty() && (p == nullptr || p->id != markedPoint))
+        markPoint (false);
+}
+
+/** Shows in the mixer which stems the chosen point is about. */
+void MainComponent::markPoint (bool scroll)
+{
+    const auto* p = finalCheck.getPoint();
+    markedPoint = p != nullptr ? p->id : String();
+    mixer.setHighlighted (p != nullptr ? p->stems : juce::StringArray());
+    if (p != nullptr && scroll)
+        if (const auto files = indicesOf (p->stems); ! files.empty())
+            mixer.scrollTo (files.front());
+}
+
+void MainComponent::listenToPoint (const CheckPoint& p)
+{
+    if (busy || p.to <= p.from)
+        return;
+    if (originalButton.getToggleState())        // it is about the mix
+        originalButton.setToggleState (false, juce::sendNotificationSync);
+    markPoint (true);
+    loopSection (p.from, juce::jmin (p.to, listenLength));
+    player.seek (loopStart);
+    play();
+}
+
+/** This can be undone like any other change. */
+void MainComponent::setFine (const CheckPoint& p, bool fine)
+{
+    if (busy || ! hasSession())
+        return;
+    auto previous = *session;
+    if (fine)
+        session->fine.addIfNotAlreadyThere (p.id);
+    else
+        session->fine.removeString (p.id);
+    mixEdited (std::move (previous));
 }
 
 void MainComponent::checkPolarity()
@@ -1202,7 +1298,7 @@ void MainComponent::updateListening()
 void MainComponent::updatePlayback()
 {
     playButton.setPlaying (player.isPlaying());
-    references.setPlaying (player.isPlaying());
+    follower.setPlaying (player.isPlaying());
     if (player.isPlaying() && ! hearsReference())
     {
         meterFall.stopTimer();
@@ -1409,7 +1505,7 @@ void MainComponent::updateControls()
     for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
                                                              &showButton, &songToggle, &monoToggle, &muteToggle })
         c->setVisible (loaded && ! mixing());
-    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton })
+    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton })
     {
         b->setVisible (mixing() && ! trying());
         b->setEnabled (! busy);
@@ -1420,11 +1516,12 @@ void MainComponent::updateControls()
     levels.setVisible (trying() && ! placing);
     places.setVisible (trying() && placing);
     referenceView.setVisible (showsReference());
-    mixer.setRoom (showsReference() ? referenceWidth() + 16 : 0);
+    finalCheck.setVisible (showsFinalCheck());
+    if (showsReference() || showsFinalCheck())
+        follower.follow (session.get(), originalButton.getToggleState() && ! showsFinalCheck());
     references.setActive (showsReference());
-    if (showsReference())
-        references.follow (session.get(), originalButton.getToggleState());
     updateReference();
+    updateFinalCheck();
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! trying() && ! undoSteps.empty());
@@ -1604,12 +1701,18 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
         b.setBounds (tools.removeFromLeft (width).expanded (6, 0));
         tools.removeFromLeft (10);
     };
-    place (levelsButton, 112);
-    place (panButton, 124);
-    place (polarityButton, 140);
+    const bool narrow = getWidth() < 1200;
+    levelsButton.setButtonText (narrow ? "Levels" : "Set levels");
+    panButton.setButtonText (narrow ? "Panning" : "Set panning");
+    polarityButton.setButtonText (narrow ? "Polarity" : "Check polarity");
+    originalButton.setButtonText (narrow ? "Original" : "Compare original");
+    place (levelsButton, narrow ? 82 : 112);
+    place (panButton, narrow ? 92 : 124);
+    place (polarityButton, narrow ? 92 : 140);
     place (monoButton, 72);
-    place (originalButton, 162);
+    place (originalButton, narrow ? 94 : 162);
     place (referenceButton, 108);
+    place (finalButton, 116);
     exportButton.setBounds (tools.removeFromRight (juce::jmin (190, tools.getWidth())).expanded (6, 0));
     auto working = exportButton.getBounds().withLeft (juce::jmax (tools.getX(), exportButton.getRight() - 340));
     stopButton.setBounds (working.removeFromRight (96));
@@ -1644,13 +1747,15 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     auto strips = area;
     glass.push_back (strips.removeFromRight (MixerView::mainWidth));
     strips.removeFromRight (16);
-    if (showsReference())
+    if (showsReference() || showsFinalCheck())
     {
-        glass.push_back (strips.removeFromRight (referenceWidth()));
+        glass.push_back (strips.removeFromRight (sidePanelWidth()));
         referenceView.setBounds (glass.back());
+        finalCheck.setBounds (glass.back());
         strips.removeFromRight (16);
     }
     glass.push_back (strips);
+    mixer.setRoom (showsReference() || showsFinalCheck() ? sidePanelWidth() + 16 : 0);
     mixer.setBounds (area.withTrimmedLeft (12).withTrimmedTop (10).withTrimmedBottom (8));
     if (trying())
         (placing ? (juce::Component&) places : levels).setBounds (glass.back().withTop (toolsTop));

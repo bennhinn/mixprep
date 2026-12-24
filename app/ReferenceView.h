@@ -8,7 +8,7 @@ class ReferenceView final : public juce::Component,
                             public juce::SettableTooltipClient
 {
 public:
-    explicit ReferenceView (References&);
+    ReferenceView (References&, const MixFollower&);
 
     void setListening (bool toReference);
     /** Call this when the comparison has changed. */
@@ -42,6 +42,7 @@ private:
     juce::Rectangle<int> rowArea (int) const;
 
     References& references;
+    const MixFollower& follower;
     int row = -1;
     juce::TextButton addButton { "Add a song" }, mixButton { "Your mix" }, songButton { "Reference" };
     juce::Rectangle<int> choice, tabs, rows, words;
