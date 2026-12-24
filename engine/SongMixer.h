@@ -9,8 +9,9 @@ namespace mixprep
 /** Plays any number of files together, all from the same start and exactly in step.
 
     A thread of its own reads ahead for every file, also for silent ones, so a file can be
-    heard or silenced at once. If the drive can't keep up, everything waits together, until enough
-    was read to go on without another break. How much that is depends on how fast the drive turns out to be.
+    heard or silenced at once. But only the files that are heard can hold up the others. If the drive
+    can't keep up with them, they wait together until enough was read to go on without another break.
+    How much that is depends on how fast the drive turns out to be.
     The sum can go over full scale. Then either the playback, and only that, is turned down,
     or it distorts like the output of a DAW. */
 class SongMixer final : public juce::AudioSource,
@@ -25,6 +26,7 @@ public:
         float left = 1, right = 1;      // gains; negative turns the polarity around
         int bus = 0;
         float leftFromRight = 0, rightFromLeft = 0;     // what each side gets of the other
+        bool standby = false;           // not part of what plays, only kept ready so it can start at once
     };
 
     /** What went through since the last time this was asked. */
@@ -47,7 +49,7 @@ public:
     explicit SongMixer (Opener = {});
     ~SongMixer() override;
 
-    /** Files that were there already keep playing without a break. */
+    /** Files that were there already keep playing without a break. The ones on standby come last. */
     void setStems (const std::vector<Stem>&);
     /** Every bus has a gain, and so has everything together. */
     void setBuses (const std::vector<float>& gains, float main);
@@ -57,6 +59,9 @@ public:
 
     void start();
     void stop();                        // fades out quickly
+    /** Closes the files, so other programs can do with them what they like. What was read ahead stays,
+        so it can go on at once, unless a file has changed. */
+    void rest();
     bool isRunning() const              { return running; }
     bool hasFinished() const            { return finished; }
 
@@ -82,6 +87,17 @@ public:
     /** Goes up every time the sound card asks for audio. */
     int getActivity() const             { return activity; }
     int getNumUnreadable() const;
+    /** It plays, but nothing can be heard until more was read. */
+    bool isWaiting() const              { return waiting; }
+    struct DriveSpeed
+    {
+        int breaks = 0;                 // how often it had to wait in the middle of playing
+        int numHeard = 0;
+        double inTime = 0;              // how many files like these the drive can read as fast as they play
+        double partSeconds = 0;         // what one part of a file takes
+    };
+    /** Since it was started. */
+    DriveSpeed getDriveSpeed() const;
     /** Enough was read ahead to go on for this long. */
     bool isReady (int numSamples) const;
     /** Other things can use the drive now, without the risk of a break in what plays. */
@@ -117,9 +133,12 @@ private:
     bool fillOne (const Tracks&);
     void mix (juce::AudioBuffer<float>&, int start, int num, bool soundOn);
     bool canPlay (juce::int64 from, int num);
+    bool openTrack (Track&, double currentRate);
+    /** Samples that pass while a part of every file that is heard is read. */
+    juce::int64 roundTime() const       { return (juce::int64) (readTime * juce::jmax (1, numHeard) * rate); }
     /** What a file needs before it can start: more than it takes to read some for all the others. */
     juce::int64 neededToStart (int num) const;
-    void learnReadTime (double seconds, int numFiles);
+    void learnReadTime (double seconds, int num);
 
     Opener open;
     juce::AudioFormatManager formats;
@@ -141,14 +160,15 @@ private:
     float mainTarget = 1, mainGain = 1;
     Level mainLevel;
     double mainLeft = 0, mainRight = 0, mainShared = 0;
-    int numStems = 0;
+    int numStems = 0;                           // without the ones on standby
     float fade = 0, volume = 1;                 // where the last block ended
     bool together = true;                       // wait until every file is ready
-    juce::int64 roundTime = 0;                  // samples that pass while a part of every file is read
-    double readTime = 0;                        // seconds for one part, only for the reading thread
-    int timesRead = 0;
+    double readTime = 0;                        // seconds for one part of a file
+    int timesRead = 0, numHeard = 0, breaks = 0;
+    double secondsRead = 0, secondsReading = 0; // of audio, and what that took
+    bool resting = false;
 
-    std::atomic<bool> running { false }, finished { false }, mono { false }, clips { false };
+    std::atomic<bool> running { false }, finished { false }, waiting { false }, mono { false }, clips { false };
     std::atomic<float> trim { 1.0f }, listening { 1.0f };
     float heard = 1.0f;                         // the volume where the last block ended
     std::atomic<int> activity { 0 };

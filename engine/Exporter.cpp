@@ -1,4 +1,5 @@
 #include "Exporter.h"
+#include "AudioFile.h"
 #include "Mix.h"
 #include "Report.h"
 #include "SongFile.h"
@@ -206,8 +207,7 @@ namespace
     /** Reads the new file back: same length and rate, every sample outside the gaps as it should be. */
     String checkProcessed (juce::AudioFormatReader& source, const File& written, const ExportedFile& job)
     {
-        juce::WavAudioFormat wav;
-        Reader result (wav.createReaderFor (written.createInputStream().release(), true));
+        const Reader result (juce::WavAudioFormat().createReaderFor (std::make_unique<LargeReads> (written).release(), true));
         const auto outChannels = job.madeMono ? 1 : (int) source.numChannels;
         const bool trimmed = job.becomesFloat();
 
@@ -378,7 +378,7 @@ namespace
 
         if (wantsMono || wantsMute || wantsLevel)
         {
-            const Reader reader (formats.createReaderFor (stem.file));
+            const Reader reader = openAudioFile (stem.file, formats);
             if (reader == nullptr || reader->lengthInSamples != stem.audio.lengthInSamples)
             {
                 job.error = "Changed or disappeared after it was scanned; scan again";

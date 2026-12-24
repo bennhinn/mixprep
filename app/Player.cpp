@@ -57,8 +57,8 @@ juce::String Player::openOutput()
 juce::String Player::play (const Stems& stems, bool wholeSong)
 {
     auto error = openOutput();
-    if (error.isEmpty() && std::none_of (stems.begin(), stems.end(), [] (auto& s) { return s.file.existsAsFile(); }))
-        error = stems.size() == 1 ? "The file isn't there any more" : "The files aren't there any more";
+    if (error.isEmpty() && std::none_of (stems.begin(), stems.end(), [] (auto& s) { return ! s.standby && s.file.existsAsFile(); }))
+        error = std::count_if (stems.begin(), stems.end(), [] (auto& s) { return ! s.standby; }) == 1 ? "The file isn't there any more" : "The files aren't there any more";
     if (error.isNotEmpty())
     {
         pause();
@@ -70,18 +70,20 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
     // The song, and stems that are played again, stay as quiet as they had to be before.
     std::vector<juce::File> wanted;
     for (auto& s : stems)
-        wanted.push_back (s.file);
+        if (! s.standby)
+            wanted.push_back (s.file);
     if (isReference())
         deck->mixer.setTrim (1.0f);
     else if (wholeSong || song || wanted != deck->files)
         deck->mixer.setTrim (wholeSong ? songTrim : 1.0f);
     deck->files = std::move (wanted);
     song = wholeSong && ! isReference();
-    toldUnreadable = false;
+    toldUnreadable = toldSlow = false;
 
     double length = 0;
     for (auto& s : stems)
-        length = juce::jmax (length, s.seconds);
+        if (! s.standby)
+            length = juce::jmax (length, s.seconds);
     if (const auto now = deck->mixer.getPosition(); now >= length - 0.05 && ! (deck->loopEnd > deck->loopStart && now < deck->loopEnd))
         deck->mixer.setPosition (deck->loopStart);
     deck->mixer.setStems (stems);
@@ -122,10 +124,16 @@ void Player::pause()
         return;
     playing = false;
     deck->mixer.stop();
-    pausedAt = juce::Time::getMillisecondCounter();
-    startTimer (1000);
+    waitedSince = 0;
+    letGoLater();
     if (onMove)
         onMove();
+}
+
+void Player::letGoLater()
+{
+    pausedAt = juce::Time::getMillisecondCounter();
+    startTimer (1000);
 }
 
 void Player::reset()
@@ -136,6 +144,7 @@ void Player::reset()
         juce::Thread::sleep (30);       // for the short fade
     }
     closeAll();
+    mix.mixer.setStems ({});
     mix.mixer.setPosition (0);
     songTrim = reportedTrim = 1.0f;
     mix.files.clear();
@@ -146,6 +155,8 @@ void Player::reset()
 void Player::seek (double seconds)
 {
     deck->mixer.setPosition (seconds);
+    if (! playing)
+        letGoLater();       // it reads what is there now, so it can start at once
     if (onMove)
         onMove();
 }
@@ -176,15 +187,16 @@ void Player::closeAll()
         devices.removeAudioCallback (&output);
     outputOpen = false;
     devices.closeAudioDevice();
-    mix.mixer.setStems ({});
-    reference.mixer.setStems ({});
+    mix.mixer.rest();
+    reference.mixer.rest();
 }
 
 void Player::timerCallback()
 {
     if (! playing)
     {
-        // After a while the output and the files are free for other programs again. The place is kept.
+        // After a while the output and the files are free for other programs again. The place is kept, and
+        // so is what was read ahead.
         if (juce::Time::getMillisecondCounter() - pausedAt > 5000)
             closeAll();
         return;
@@ -214,6 +226,15 @@ void Player::timerCallback()
                                        : juce::String (unreadable) + " stems can't be opened any more, so you don't hear them");
     }
     reportTrim();
+
+    waitedSince = ! deck->mixer.isWaiting() ? 0 : waitedSince != 0 ? waitedSince : juce::jmax (1u, juce::Time::getMillisecondCounter());
+    if (const auto speed = deck->mixer.getDriveSpeed(); speed.breaks >= 2 && ! toldSlow && speed.inTime < speed.numHeard * 1.5)
+    {
+        toldSlow = true;
+        if (onProblem)
+            onProblem ("Playback has to wait, because the drive with your stems is slow right now. It can read about " + juce::String (juce::jmax (1, (int) speed.inTime)) + " stems in time ("
+                       + juce::String (speed.partSeconds * 1000.0, 1) + " ms each), and " + juce::String (speed.numHeard) + " play");
+    }
 
     if (deck->mixer.hasFinished())
     {

@@ -412,6 +412,14 @@ void MainComponent::start (const String& text, std::function<void()> job)
     worker.startThread();
 }
 
+/** For the worker. Playback goes first when both need the drive, but with a slow one this still has to get done. */
+bool MainComponent::waitsOrStops() const
+{
+    for (int k = 0; k < 50 && ! worker.threadShouldExit() && ! player.hasPlenty(); ++k)
+        juce::Thread::sleep (20);
+    return worker.threadShouldExit();
+}
+
 void MainComponent::finish()
 {
     busy = false;
@@ -806,6 +814,10 @@ Player::Stems MainComponent::playerStems() const
         const bool heard = ! wholeSong() || (stems.isAnySoloed() ? stems.isSoloed (*s) : original || ! s->mix.mute);
         wanted.push_back ({ s->file, s->audio.seconds(), heard, gains.left, gains.right, busOf (*session, *s), gains.leftFromRight, gains.rightFromLeft });
     }
+    if (! wanted.empty())       // the others stay ready, so nothing has to load when they are chosen
+        for (auto& s : session->files)
+            if (s.audio.readable && std::none_of (wanted.begin(), wanted.end(), [&] (auto& w) { return w.file == s.file; }))
+                wanted.push_back ({ s.file, s.audio.seconds(), false, 0.0f, 0.0f, 0, 0.0f, 0.0f, true });
     return wanted;
 }
 
@@ -1072,7 +1084,7 @@ void MainComponent::checkPolarity()
     mixer.setHighlighted ({});
     start ("Checking polarity...", [safe = SafePointer<MainComponent> (this), this, checked = session.get(), report = progressReporter ("Checking polarity")]
     {
-        auto found = std::make_shared<std::vector<PolarityProblem>> (findPolarityProblems (*checked, report, [this] { return worker.threadShouldExit(); }));
+        auto found = std::make_shared<std::vector<PolarityProblem>> (findPolarityProblems (*checked, report, [this] { return waitsOrStops(); }));
         const bool stopped = worker.threadShouldExit();
         juce::MessageManager::callAsync ([safe, found, stopped]
         {
@@ -1205,6 +1217,8 @@ void MainComponent::updatePlayback()
                 setStatus ("Main is too loud, so you may hear it distort, just as in Studio Pro. " + String (trying() ? "You can pull it down when you are done here." : "Pull Main or the loudest faders down."), look::Tone::warning);
             }
         }
+        else if (mixing() && player.isWaiting())
+            mixer.setLevels ({});       // they fall, as nothing is heard
     }
     else if (mixing() && ! meterFall.isTimerRunning())
         meterFall.startTimerHz (30);
@@ -1214,7 +1228,7 @@ void MainComponent::updatePlayback()
     const auto place = [this] (double seconds) { return listenLength > 0 ? juce::jlimit (0.0, 1.0, seconds / listenLength) : 0.0; };
     wave.setLoop ({ place (loopStart), place (loopEnd) }, loopButton.getToggleState());
     stems.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
-    playTime.setText (formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
+    playTime.setText (player.isWaiting() ? String ("Loading...") : formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
 }
 
 void MainComponent::startExport()
@@ -1228,7 +1242,7 @@ void MainComponent::startExport()
     options.fakeStereoToMono = monoToggle.getToggleState();
     options.muteGaps = muteToggle.getToggleState();
     options.onProgress = progressReporter ("Exporting");
-    options.shouldStop = [this] { return worker.threadShouldExit(); };
+    options.shouldStop = [this] { return waitsOrStops(); };
 
     // Nothing replaces the session while busy, so the worker can read it safely.
     start ("Exporting...", [safe = SafePointer<MainComponent> (this), stemsToExport = session.get(), to = destination, options]

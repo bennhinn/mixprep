@@ -28,6 +28,9 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only
   changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together here, playback is
   turned down, never the files. In the mixer it isn't.
+- All stems of the folder stay ready while you change between the list, the mixer, **Selected** and **Song**, so
+  nothing has to load again. When the time shows *Loading...*, playback waits for the drive, and MixPrep
+  tells you when the drive is too slow for that many stems.
 - The opening animation can be skipped with a click or a key, and turned off on the start screen.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions, or puts the mixer back at zero.
 
@@ -117,6 +120,7 @@ libxrender-dev libfreetype-dev libfontconfig1-dev`.
     mixprep scan "path/to/stems"                report only
     mixprep export "path/to/stems"              export without asking
     mixprep export "path/to/stems" --to "D:/Mix" --mono --mute-gaps
+    mixprep drive "path/to/stems"               is this drive fast enough to play them all together?
     mixprep rules > my-rules.json               then use --rules my-rules.json
 
 On Windows you can also drop a folder of stems onto `mixprep.exe`.

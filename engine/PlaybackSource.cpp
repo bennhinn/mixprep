@@ -1,4 +1,5 @@
 #include "PlaybackSource.h"
+#include "AudioFile.h"
 #include <cmath>
 #include <map>
 #include <numeric>
@@ -140,6 +141,7 @@ void PlaybackSource::getNextAudioBlock (const juce::AudioSourceChannelInfo& info
     const auto channels = juce::jmin (2, (int) reader->numChannels);
     input.setSize (channels, needed, false, false, true);
     input.clear();
+    expectToRead (*reader, needed);
     reader->read (&input, 0, needed, first, true, true);
 
     for (int ch = 0; ch < channels; ++ch)

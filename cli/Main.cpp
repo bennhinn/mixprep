@@ -1,5 +1,7 @@
+#include "AudioFile.h"
 #include "Exporter.h"
 #include "Report.h"
+#include "SongMixer.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,8 @@ static const char* const usage =
     "      --no-buses              leave the group buses out of the song file\n"
     "      --mono                  turn stereo files with two identical sides into mono\n"
     "      --mute-gaps             silence steady background noise between parts\n"
+    "  mixprep drive <folder>      check whether the drive is fast enough to play all stems\n"
+    "                              together. Takes half a minute, and makes no sound\n"
     "  mixprep rules               print the built-in naming rules, to save and edit\n"
     "\n"
     "  Options for all of them:\n"
@@ -232,6 +236,67 @@ static int process (Mode mode, const juce::StringArray& args)
     return result.succeeded() ? 0 : 1;
 }
 
+/** Plays all stems together the way the app does, but to nowhere, and jumps around in them.
+    Returns 1 when playback would have breaks. */
+static int checkDrive (const juce::StringArray& args)
+{
+    if (args.size() != 1)
+        return fail ("which folder? Try: mixprep drive \"path/to/stems\"");
+    const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (args[0]);
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::vector<mixprep::SongMixer::Stem> stems;
+    double seconds = 0, rate = 48000;
+    for (auto& f : folder.findChildFiles (juce::File::findFiles, true, formats.getWildcardForAllFormats()))
+        if (const auto reader = mixprep::openAudioFile (f, formats); reader != nullptr && reader->sampleRate > 0 && reader->lengthInSamples > 0)
+        {
+            rate = reader->sampleRate;
+            stems.push_back ({ f, (double) reader->lengthInSamples / rate, true });
+            seconds = juce::jmax (seconds, stems.back().seconds);
+        }
+    if (stems.empty())
+        return fail ("no audio files in " + folder.getFullPathName());
+
+    constexpr int blockSize = 480;
+    mixprep::SongMixer mixer;
+    juce::AudioBuffer<float> block (2, blockSize);
+    mixer.prepareToPlay (blockSize, rate);
+    mixer.setStems (stems);
+    int breaks = 0;
+    double longest = 0;
+    print (stdout, String ((int) stems.size()) + " stems, " + String (seconds, 0) + " seconds\n");
+    for (const auto place : { 0.0, 0.5, 0.2, 0.8, 0.4 })
+    {
+        mixer.setPosition (place * seconds);
+        mixer.start();
+        const auto begin = juce::Time::getMillisecondCounterHiRes();
+        const auto now = [&] { return (juce::Time::getMillisecondCounterHiRes() - begin) / 1000.0; };
+        double started = -1, silent = 0;
+        for (int n = 0; n * blockSize / rate < 6.0; ++n)
+        {
+            while (now() < n * blockSize / rate)        // no sooner than a sound card would ask for it
+                juce::Thread::sleep (1);
+            mixer.getNextAudioBlock ({ &block, 0, blockSize });
+            if (! mixer.isWaiting() && started < 0)
+                started = now();
+            else if (mixer.isWaiting() && started >= 0)
+                silent += blockSize / rate;
+        }
+        const auto speed = mixer.getDriveSpeed();
+        breaks += speed.breaks + (started < 0);
+        longest = juce::jmax (longest, started < 0 ? 6.0 : started);
+        print (stdout, "From " + String (place * seconds, 1) + " s: " + (started < 0 ? String ("never started") : "started after " + String (started, 2) + " s")
+                       + ", " + String (speed.breaks) + " breaks" + (silent > 0 ? " of " + String (silent, 1) + " s together" : String())
+                       + ". One part of a stem took " + String (speed.partSeconds * 1000.0, 1) + " ms; it could read " + String ((int) juce::jmin (9999.0, speed.inTime)) + " stems in time\n");
+        std::fflush (stdout);
+        mixer.stop();
+        mixer.getNextAudioBlock ({ &block, 0, blockSize });
+    }
+    print (stdout, breaks > 0 ? "This drive is too slow for these stems: playback would have breaks. Copy them to a faster one\n"
+                              : "Fast enough: no breaks, and at most " + String (longest, 2) + " s until it starts\n");
+    return breaks > 0 ? 1 : 0;
+}
+
 static int run (juce::StringArray args)
 {
     if (args.isEmpty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help")
@@ -245,6 +310,11 @@ static int run (juce::StringArray args)
     {
         args.remove (0);
         return process (command == "scan" ? Mode::scan : Mode::exportNow, args);
+    }
+    if (command == "drive")
+    {
+        args.remove (0);
+        return checkDrive (args);
     }
     if (command == "rules")
     {

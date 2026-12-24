@@ -44,6 +44,8 @@ public:
     void setLoop (double startSeconds, double endSeconds);
 
     bool isPlaying() const              { return playing; }
+    /** It has been silent for a moment, because the drive hasn't given enough yet. */
+    bool isWaiting() const              { return playing && waitedSince != 0 && juce::Time::getMillisecondCounter() - waitedSince > 250; }
     double getPosition() const          { return deck->mixer.getPosition(); }
 
     std::function<void()> onMove;                           // the position or state changed
@@ -54,6 +56,7 @@ public:
 private:
     juce::String openOutput();
     void closeAll();
+    void letGoLater();
     void timerCallback() override;
 
     struct Deck
@@ -81,7 +84,7 @@ private:
     void reportTrim();
 
     float songTrim = 1.0f, reportedTrim = 1.0f;
-    bool playing = false, outputOpen = false, song = false, toldUnreadable = false;
-    juce::uint32 pausedAt = 0;
+    bool playing = false, outputOpen = false, song = false, toldUnreadable = false, toldSlow = false;
+    juce::uint32 pausedAt = 0, waitedSince = 0;
     int activity = 0, stuckFor = 0;     // timer calls without the output asking for sound
 };

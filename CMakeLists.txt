@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.19.1 LANGUAGES C CXX)
+project(MixPrep VERSION 0.20.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ juce_add_binary_data(MixPrepImages NAMESPACE MixPrepImages HEADER_NAME MixPrepIm
 # The engine has no UI code, so the app and a later plugin can share it.
 set(ENGINE_SOURCES
     engine/NamingRules.cpp
+    engine/AudioFile.cpp
     engine/PlaybackSource.cpp
     engine/SongMixer.cpp
     engine/NameParser.cpp

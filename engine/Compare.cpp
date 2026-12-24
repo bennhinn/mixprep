@@ -1,4 +1,5 @@
 #include "Compare.h"
+#include "AudioFile.h"
 #include "PlaybackSource.h"
 #include <atomic>
 #include <cmath>
@@ -274,7 +275,7 @@ SoundMap SoundMeter::finish()   { return pimpl->finish(); }
 
 SoundMap mapOfFile (const juce::File& file, juce::AudioFormatManager& formats, const std::function<bool()>& shouldStop)
 {
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    auto reader = openAudioFile (file, formats);
     if (reader == nullptr || reader->sampleRate <= 0)
         return {};
     SoundMeter meter (reader->sampleRate);
@@ -337,7 +338,7 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
         result.stems.push_back ({ s.relativePath, s.name.cleanName, {} });
         if (! s.audio.readable || s.audio.isSilent())
             continue;
-        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (s.file));
+        auto reader = openAudioFile (s.file, formats);
         if (reader == nullptr)
             continue;
         auto& r = all[i];

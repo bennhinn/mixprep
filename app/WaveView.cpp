@@ -26,8 +26,13 @@ void WaveView::show (const std::vector<juce::Range<float>>& newOverview, look::G
 
 void WaveView::setPlayhead (double where)
 {
-    if (! juce::approximatelyEqual (std::exchange (playhead, where), where))
-        repaint();
+    // Only around the line, many times a second.
+    const auto refresh = [this] { repaint (juce::roundToInt (xOf (playhead)) - 8, 0, 16, getHeight()); };
+    if (juce::approximatelyEqual (playhead, where))
+        return;
+    refresh();
+    playhead = where;
+    refresh();
 }
 
 void WaveView::setLoop (juce::Range<double> section, bool on)

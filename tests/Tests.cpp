@@ -1,3 +1,4 @@
+#include "AudioFile.h"
 #include "Levels.h"
 #include "Mix.h"
 #include "Panning.h"
@@ -383,6 +384,176 @@ struct ScanTests : juce::UnitTest
             const auto breaks = play (3.5);
             expect (breaks <= 1, String (breaks) + " breaks");
             expect (waited < 2.0, "waited " + String (waited));
+        }
+
+        beginTest ("Large requests to the drive, and still the same bytes");
+        fresh();
+        {
+            const int rate = 48000, length = 20 * rate;
+            write ("Large.wav", 2, length, [this] (int, int) { return random.nextFloat() - 0.5f; }, rate);
+            const auto file = dir.getChildFile ("Large.wav");
+            juce::MemoryBlock all;
+            expect (file.loadFileAsData (all));
+            LargeReads stream (file);
+            expectEquals (stream.getTotalLength(), (juce::int64) all.getSize());
+            juce::HeapBlock<char> part (3000000);
+            int wrong = 0;
+            for (int k = 0; k < 300; ++k)
+            {
+                if (k % 3 != 0)
+                    stream.setPosition (random.nextInt ((int) all.getSize() + 1000));
+                if (k % 5 == 0)
+                    stream.expect (random.nextInt (2000000));
+                const auto at = stream.getPosition();
+                const auto wanted = k % 7 == 0 ? 2500000 : random.nextInt (20000);
+                const auto n = stream.read (part, wanted);
+                wrong += n != (int) juce::jmin ((juce::int64) wanted, stream.getTotalLength() - at)
+                         || std::memcmp (part, juce::addBytesToPointer (all.getData(), at), (size_t) n) != 0 || stream.getPosition() != at + n;
+            }
+            expectEquals (wrong, 0);
+            expect (! LargeReads (dir.getChildFile ("Not there.wav")).isOpen());
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            expect (openAudioFile (dir.getChildFile ("Not there.wav"), formats) == nullptr);
+            auto reader = openAudioFile (file, formats);
+            auto* requests = dynamic_cast<LargeReads*> (reader->input);
+            expect (requests != nullptr);
+            PlaybackSource source (std::move (reader));
+            source.prepareToPlay (0, rate);
+            juce::AudioBuffer<float> chunk (2, 98304);
+            // What playback reads at a time is one request. As small ones it would be a hundred.
+            for (const auto place : { 500000, 100000, 598304 })
+            {
+                const auto before = requests->getNumRequests();
+                source.setNextReadPosition (place);
+                source.getNextAudioBlock (juce::AudioSourceChannelInfo (chunk));
+                expect (requests->getNumRequests() - before <= 2, String (requests->getNumRequests() - before) + " requests");
+            }
+            const auto before = requests->getNumRequests();
+            openAudioFile (file, formats);
+            auto whole = openAudioFile (file, formats);
+            juce::AudioBuffer<float> block (2, 65536);
+            for (int pos = 0; pos + 65536 <= length; pos += 65536)
+                whole->read (block.getArrayOfWritePointers(), 2, pos, 65536);
+            expect (dynamic_cast<LargeReads*> (whole->input)->getNumRequests() < 20);
+            expectEquals (requests->getNumRequests(), before);
+        }
+
+        beginTest ("Stems that aren't heard are kept ready, and hold up nobody");
+        fresh();
+        {
+            const int rate = 48000;
+            std::atomic<int> reads { 0 }, opened { 0 }, milliseconds { 0 };
+            /** Counts, and can be slow. */
+            struct Counted final : juce::AudioFormatReader
+            {
+                Counted (std::unique_ptr<juce::AudioFormatReader> r, std::atomic<int>& n, std::atomic<int>& o, std::atomic<int>& ms)
+                    : AudioFormatReader (nullptr, "Counted"), reader (std::move (r)), reads (n), opened (o), milliseconds (ms)
+                {
+                    sampleRate = reader->sampleRate;
+                    bitsPerSample = reader->bitsPerSample;
+                    lengthInSamples = reader->lengthInSamples;
+                    numChannels = reader->numChannels;
+                    usesFloatingPointData = reader->usesFloatingPointData;
+                    ++opened;
+                }
+                ~Counted() override     { --opened; }
+                bool readSamples (int* const* to, int channels, int offset, juce::int64 start, int num) override
+                {
+                    ++reads;
+                    juce::Thread::sleep (milliseconds);
+                    return reader->readSamples (to, channels, offset, start, num);
+                }
+                std::unique_ptr<juce::AudioFormatReader> reader;
+                std::atomic<int> &reads, &opened, &milliseconds;
+            };
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            // The level tells which stems play: 0.01, 0.02, 0.04 and 0.08.
+            std::vector<SongMixer::Stem> all;
+            for (int k = 0; k < 4; ++k)
+            {
+                write ("Ready " + String (k) + ".wav", 1, 40 * rate, [k] (int, int) { return 0.01f * (float) (1 << k); }, rate, 32);
+                all.push_back ({ dir.getChildFile ("Ready " + String (k) + ".wav"), 40.0, true });
+            }
+            auto one = all;
+            for (size_t k = 0; k < 4; ++k)
+            {
+                one[k].audible = k == 1;
+                one[k].standby = k != 1;
+            }
+            SongMixer mixer ([&] (const File& f) { return std::make_unique<Counted> (std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (f)), reads, opened, milliseconds); });
+            juce::AudioBuffer<float> block (2, 480);
+            const auto level = [&] { mixer.getNextAudioBlock ({ &block, 0, 480 }); return block.getSample (0, 479); };
+            const auto waitFor = [&] (float wanted)     // in seconds
+            {
+                const auto begin = juce::Time::getMillisecondCounterHiRes();
+                while (std::abs (level() - wanted) > 0.0005f && juce::Time::getMillisecondCounterHiRes() - begin < 5000)
+                    juce::Thread::sleep (1);
+                return (juce::Time::getMillisecondCounterHiRes() - begin) / 1000.0;
+            };
+            /** Until nothing more is read. */
+            const auto settle = [&]
+            {
+                for (int before = -1, k = 0; before != reads && k < 100; ++k)
+                {
+                    before = reads;
+                    juce::Thread::sleep (120);
+                }
+            };
+            mixer.prepareToPlay (480, rate);
+            mixer.setStems (one);
+            mixer.start();
+            expect (waitFor (0.02f) < 2.0);
+            expectEquals ((int) mixer.takeLevels().stems.size(), 1);
+            settle();
+
+            // All of them at once: they are there already.
+            milliseconds = 400;
+            mixer.setStems (all);
+            expect (waitFor (0.15f) < 0.2, "the others weren't ready");
+            mixer.setStems (one);
+            expect (waitFor (0.02f) < 0.2);
+            expectEquals (mixer.getDriveSpeed().breaks, 0);
+
+            // After a jump the drive is so slow that the others aren't there yet. The one that is heard starts all the same.
+            settle();
+            milliseconds = 250;
+            mixer.setPosition (30.0);
+            level();
+            expect (waitFor (0.0f) < 0.1);
+            expect (mixer.isWaiting());
+            const auto waited = waitFor (0.02f);
+            expect (waited < 1.2, "waited " + String (waited));
+            expect (! mixer.isWaiting());
+
+            // Closed for a while: the files are free, and it goes on at once.
+            milliseconds = 0;
+            settle();
+            mixer.stop();
+            level();
+            mixer.rest();
+            for (int k = 0; k < 100 && opened > 0; ++k)
+                juce::Thread::sleep (10);
+            expectEquals (opened.load(), 0);
+            milliseconds = 400;
+            mixer.setStems (one);
+            mixer.start();
+            expect (waitFor (0.02f) < 0.2, "what was read is gone");
+            mixer.stop();
+            level();
+            mixer.rest();
+            for (int k = 0; k < 100 && opened > 0; ++k)
+                juce::Thread::sleep (10);
+            // One that was replaced meanwhile isn't played from memory.
+            milliseconds = 0;
+            write ("Ready 1.wav", 1, 40 * rate, [] (int, int) { return 0.05f; }, rate, 32);
+            dir.getChildFile ("Ready 1.wav").setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5));
+            mixer.setStems (one);
+            mixer.start();
+            juce::Thread::sleep (300);
+            expect (waitFor (0.05f) < 2.0);
         }
 
         beginTest ("Stems play together, exactly in step");

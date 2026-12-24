@@ -1,4 +1,5 @@
 #include "SongMixer.h"
+#include "AudioFile.h"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -31,11 +32,14 @@ namespace
 struct SongMixer::Track
 {
     juce::File file;
-    std::unique_ptr<PlaybackSource> source;     // only the reading thread uses it
+    // Only the reading thread uses these.
+    std::unique_ptr<PlaybackSource> source;     // nullptr while the file is closed
     double preparedRate = 0;
+    juce::Time changedAt;
+    juce::int64 fileSize = -1;
 
     // The rest is protected by the lock.
-    bool audible = true, leaving = false, joined = false, unreadable = false;
+    bool audible = true, leaving = false, joined = false, unreadable = false, standby = false;
     using Gains = std::array<float, 4>;         // left, right, left from right, right from left
     Gains wanted { 1, 1, 0, 0 }, now {};        // now: where the last block ended
     int bus = 0, index = 0;
@@ -135,7 +139,7 @@ SongMixer::SongMixer (Opener o) : Thread ("MixPrep playback"), open (std::move (
 {
     formats.registerBasicFormats();
     if (! open)
-        open = [this] (const juce::File& file) { return std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (file)); };
+        open = [this] (const juce::File& file) { return openAudioFile (file, formats); };
 }
 
 SongMixer::~SongMixer()
@@ -152,10 +156,12 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
         length = 0;
         for (auto& t : tracks)
             t->leaving = true;
-        numStems = 0;
+        numStems = numHeard = 0;
+        resting = false;
         for (auto& s : stems)
         {
-            length = juce::jmax (length, s.seconds);
+            if (! s.standby)
+                length = juce::jmax (length, s.seconds);
             const auto found = std::find_if (tracks.begin(), tracks.end(), [&] (auto& t) { return t->file == s.file; });
             auto track = found != tracks.end() ? *found : std::make_shared<Track>();
             if (found == tracks.end())
@@ -163,15 +169,17 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
                 track->file = s.file;
                 tracks.push_back (track);
             }
-            track->audible = s.audible;
+            track->audible = s.audible && ! s.standby;
+            track->standby = s.standby;
+            numHeard += track->audible;
             track->wanted = { s.left, s.right, s.leftFromRight, s.rightFromLeft };
             track->bus = juce::jmax (0, s.bus);
-            track->index = numStems++;
+            track->index = s.standby ? -1 : numStems++;
             track->leaving = false;
         }
     }
     if (! stems.empty())
-        startThread();
+        startThread (Priority::high);       // it mostly waits for the drive, and must not wait for anything else
     notify();
 }
 
@@ -198,7 +206,7 @@ SongMixer::Levels SongMixer::takeLevels()
     const juce::ScopedLock sl (lock);
     levels.stems.resize ((size_t) numStems);
     for (auto& t : tracks)
-        if (! t->leaving)
+        if (! t->leaving && ! t->standby)
             levels.stems[(size_t) t->index] = std::exchange (t->level, {});
     for (auto& b : buses)
         levels.buses.push_back (std::exchange (b.level, {}));
@@ -215,16 +223,38 @@ void SongMixer::start()
     finished = false;
     together = true;
     running = true;
+    resting = false;
+    breaks = 0;
+    secondsRead = secondsReading = 0;
+    notify();
 }
 
-void SongMixer::stop()  { running = false; }
+void SongMixer::stop()  { running = waiting = false; }
+
+void SongMixer::rest()
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (running)
+            return;
+        resting = true;
+        fade = 0;
+    }
+    notify();
+}
+
+SongMixer::DriveSpeed SongMixer::getDriveSpeed() const
+{
+    const juce::ScopedLock sl (lock);
+    return { breaks, numHeard, secondsReading > 0 ? secondsRead / secondsReading : 1000.0, readTime };
+}
 
 void SongMixer::setPosition (double seconds)
 {
     {
         const juce::ScopedLock sl (lock);
         const auto target = (juce::int64) std::llround (juce::jmax (0.0, seconds) * (rate > 0 ? rate : 48000.0));
-        finished = false;
+        finished = resting = false;
         if (running && fade > 0)
             seekTo = target;        // after a short fade
         else
@@ -246,7 +276,7 @@ double SongMixer::getPosition() const
 int SongMixer::getNumUnreadable() const
 {
     const juce::ScopedLock sl (lock);
-    return (int) std::count_if (tracks.begin(), tracks.end(), [] (auto& t) { return t->unreadable && ! t->leaving; });
+    return (int) std::count_if (tracks.begin(), tracks.end(), [] (auto& t) { return t->unreadable && ! t->leaving && ! t->standby; });
 }
 
 bool SongMixer::isReady (int num) const
@@ -254,7 +284,7 @@ bool SongMixer::isReady (int num) const
     const juce::ScopedLock sl (lock);
     return seekTo >= 0 || std::all_of (tracks.begin(), tracks.end(), [&] (auto& t)
     {
-        return t->leaving || t->has (position, together || ! t->joined ? (int) neededToStart (num) : num + fadeLength, timeline);
+        return t->leaving || t->standby || t->has (position, together || ! t->joined ? (int) neededToStart (num) : num + fadeLength, timeline);
     });
 }
 
@@ -263,22 +293,23 @@ bool SongMixer::hasPlenty() const
     if (! running)
         return true;
     const juce::ScopedLock sl (lock);
-    const auto plenty = (int) juce::jlimit ((juce::int64) firstChunk * 4, (juce::int64) bufferSize - bigChunk, 2 * roundTime);
-    return seekTo < 0 && ! together && std::all_of (tracks.begin(), tracks.end(), [&] (auto& t) { return t->leaving || t->has (position, plenty, timeline); });
+    const auto plenty = (int) juce::jlimit ((juce::int64) firstChunk * 4, (juce::int64) bufferSize - bigChunk, 2 * roundTime());
+    return seekTo < 0 && ! together && std::all_of (tracks.begin(), tracks.end(), [&] (auto& t) { return t->leaving || ! t->audible || t->has (position, plenty, timeline); });
 }
 
 juce::int64 SongMixer::neededToStart (int num) const
 {
-    return juce::jmax ((juce::int64) num + fadeLength, juce::jmin ((juce::int64) bigChunk, roundTime + roundTime / 4));
+    return juce::jmax ((juce::int64) num + fadeLength, juce::jmin ((juce::int64) bigChunk, roundTime() * 5 / 4));
 }
 
 /** A drive that has to look for its place takes much the same time for a short part as for a long one.
     With many files, parts that are too short would then take longer to read than to play. */
-void SongMixer::learnReadTime (double seconds, int numFiles)
+void SongMixer::learnReadTime (double seconds, int num)
 {
-    readTime += (seconds - readTime) * juce::jmax (0.1, 1.0 / ++timesRead);
     const juce::ScopedLock sl (lock);
-    roundTime = (juce::int64) (readTime * numFiles * rate);
+    readTime += (seconds - readTime) * juce::jmax (0.1, 1.0 / ++timesRead);
+    secondsReading += seconds;
+    secondsRead += num / rate;
 }
 
 void SongMixer::prepareToPlay (int, double newRate)
@@ -328,17 +359,62 @@ void SongMixer::run()
             const juce::ScopedUnlock unlocked (lock);
             gone.clear();
         }
-        if (! fillOne (current))
-            wait (current.empty() ? -1 : 20);
+        const bool closed = [&]
+        {
+            const juce::ScopedLock sl (lock);
+            if (resting)
+                for (auto& t : current)
+                    if (std::exchange (t->unreadable, false))   // it may be there the next time
+                        t->length = -1;
+            return resting;
+        }();
+        if (closed)
+            for (auto& t : current)
+                t->source = nullptr;
+        if (closed || ! fillOne (current))
+            wait (closed || current.empty() ? -1 : 20);
     }
+}
+
+/** Gets a file ready for reading at this rate. */
+bool SongMixer::openTrack (Track& t, double currentRate)
+{
+    const auto changedAt = t.file.getLastModificationTime();
+    const auto fileSize = t.file.getSize();
+    if (t.source == nullptr)
+        if (auto reader = open (t.file); reader != nullptr && reader->sampleRate > 0)
+            t.source = std::make_unique<PlaybackSource> (std::move (reader));
+    if (t.source != nullptr)
+        t.source->prepareToPlay (0, currentRate);
+    const bool same = juce::approximatelyEqual (t.preparedRate, currentRate) && t.changedAt == changedAt && t.fileSize == fileSize;
+    t.preparedRate = currentRate;
+    t.changedAt = changedAt;
+    t.fileSize = fileSize;
+    if (t.buffer.getNumSamples() == 0 && t.source != nullptr)
+    {
+        juce::AudioBuffer<float> fresh (2, bufferSize);
+        const juce::ScopedLock sl (lock);
+        t.buffer = std::move (fresh);
+    }
+    const juce::ScopedLock sl (lock);
+    t.unreadable = t.source == nullptr;
+    if (! juce::approximatelyEqual (rate, currentRate))
+        return true;        // this changed meanwhile, so it comes back here
+    const auto before = std::exchange (t.length, t.source != nullptr ? t.source->getTotalLength() : 0);
+    if (! same || before != t.length)
+        t.from = t.to = 0;
+    return true;
 }
 
 /** Opens a file or reads one chunk, whatever is most urgent. */
 bool SongMixer::fillOne (const Tracks& current)
 {
-    std::shared_ptr<Track> neediest, neediestPlaying, unopened;
-    juce::int64 least = bufferSize, leastPlaying = bufferSize, target = 0, longEnough = 0;
-    int numFiles = 0;
+    // What plays goes first, then what has to start, then everything that is only kept ready.
+    enum { playing, toOpen, toStart, laterToOpen, rest, numKinds };
+    std::array<std::shared_ptr<Track>, numKinds> found;
+    std::array<juce::int64, numKinds> leastHeld;
+    leastHeld.fill (bufferSize);
+    juce::int64 target = 0, longEnough = 0;
     double currentRate = 0;
     int versionBefore = 0;
     {
@@ -350,66 +426,30 @@ bool SongMixer::fillOne (const Tracks& current)
         if (seekTo >= 0 && (! plain || loopTo > loopFrom))
             return false;       // what is there still fades out; the rest is read once it has moved
         target = seekTo >= 0 ? seekTo : position;
-        longEnough = juce::jmin ((juce::int64) bigChunk, 2 * roundTime);
+        longEnough = juce::jmin ((juce::int64) bigChunk, 2 * roundTime());
         for (auto& t : current)
         {
             if (t->leaving || t->unreadable)
                 continue;
-            ++numFiles;
-            if (t->length < 0)
+            const auto held = t->length >= 0 && target >= t->from && target <= t->to ? t->to - target : (juce::int64) 0;
+            if (t->length >= 0 && (target + held >= timeline.endOf (t->length) || held > bufferSize - bigChunk))
+                continue;       // it has enough
+            const bool soon = t->audible && held <= juce::jmax ((juce::int64) currentRate, longEnough);
+            const auto kind = t->length < 0 ? (t->audible ? toOpen : laterToOpen) : ! soon ? rest : t->joined && ! together ? playing : toStart;
+            if (found[(size_t) kind] == nullptr || held < leastHeld[(size_t) kind])
             {
-                if (unopened == nullptr)
-                    unopened = t;
-                continue;
-            }
-            const auto held = target >= t->from && target <= t->to ? t->to - target : (juce::int64) 0;
-            const auto end = juce::jmax (target, t->from <= target && target <= t->to ? t->to : target);
-            if (end >= timeline.endOf (t->length) || held > bufferSize - bigChunk)
-                continue;
-            if (t->joined && ! together && held < leastPlaying)
-            {
-                leastPlaying = held;
-                neediestPlaying = t;
-            }
-            if (held < least)
-            {
-                least = held;
-                neediest = t;
+                found[(size_t) kind] = t;
+                leastHeld[(size_t) kind] = held;
             }
         }
     }
-
-    // What plays already goes first. Otherwise every file is opened before any is read, so they start together.
-    const bool urgent = leastPlaying <= juce::jmax ((juce::int64) currentRate, longEnough);
-    if (urgent)
-    {
-        neediest = neediestPlaying;
-        least = leastPlaying;
-    }
-    if (unopened != nullptr && ! urgent)
-    {
-        auto& t = *unopened;
-        if (t.source == nullptr)
-            if (auto reader = open (t.file); reader != nullptr && reader->sampleRate > 0)
-                t.source = std::make_unique<PlaybackSource> (std::move (reader));
-        if (t.source != nullptr)
-            t.source->prepareToPlay (0, currentRate);
-        t.preparedRate = currentRate;
-        if (t.buffer.getNumSamples() == 0 && t.source != nullptr)
-        {
-            juce::AudioBuffer<float> fresh (2, bufferSize);
-            const juce::ScopedLock sl (lock);
-            t.buffer = std::move (fresh);
-        }
-        const juce::ScopedLock sl (lock);
-        t.unreadable = t.source == nullptr;
-        if (juce::approximatelyEqual (rate, currentRate))
-            t.length = t.source != nullptr ? t.source->getTotalLength() : 0;
-        t.from = t.to = 0;
-        return true;
-    }
-    if (neediest == nullptr)
+    const auto first = (size_t) std::distance (found.begin(), std::find_if (found.begin(), found.end(), [] (auto& t) { return t != nullptr; }));
+    if (first == numKinds)
         return false;
+    const auto neediest = found[first];
+    const auto least = leastHeld[first];
+    if (first == toOpen || first == laterToOpen || neediest->source == nullptr)
+        return openTrack (*neediest, currentRate);
 
     auto& t = *neediest;
     juce::int64 start = 0;
@@ -424,7 +464,7 @@ bool SongMixer::fillOne (const Tracks& current)
         if (target < t.from || target > t.to)
             t.from = t.to = target;
         start = t.to;
-        num = (int) juce::jmin ((juce::int64) juce::jlimit ((juce::int64) firstChunk, (juce::int64) bigChunk, juce::jmax (least, longEnough)), target + bufferSize - start, timeline.endOf (t.length) - start);
+        num = (int) juce::jmin ((juce::int64) t.audible ? juce::jlimit ((juce::int64) firstChunk, (juce::int64) bigChunk, juce::jmax (least, longEnough)) : (juce::int64) bigChunk, target + bufferSize - start, timeline.endOf (t.length) - start);
     }
     if (num <= 0)
         return false;
@@ -432,7 +472,7 @@ bool SongMixer::fillOne (const Tracks& current)
         chunk.setSize (2, bigChunk);
     const auto before = juce::Time::getMillisecondCounterHiRes();
     read (*t.source, readAlong, start, num);
-    learnReadTime ((juce::Time::getMillisecondCounterHiRes() - before) / 1000.0, numFiles);
+    learnReadTime ((juce::Time::getMillisecondCounterHiRes() - before) / 1000.0, num);
 
     const juce::ScopedLock sl (lock);
     if (t.to != start || version != timelineVersion || ! juce::approximatelyEqual (rate, t.preparedRate) || t.length < 0)
@@ -488,11 +528,17 @@ bool SongMixer::canPlay (juce::int64 from, int num)
     {
         if (t->leaving)
             continue;
+        if (! t->audible)       // it holds up nobody, and joins again when it is there
+        {
+            t->joined = t->has (from, num + (int) neededToStart (num), timeline);
+            continue;
+        }
         const bool playing = t->joined && ! together;
         const bool enough = t->has (from, playing ? num + fadeLength : (int) neededToStart (num), timeline);     // when it has to wait, there is enough left to fade out
         if (playing && ! enough)
         {
             together = true;    // everything waits, so the files stay in step
+            ++breaks;
             return false;
         }
         anyJoined = anyJoined || playing;
@@ -502,7 +548,7 @@ bool SongMixer::canPlay (juce::int64 from, int num)
     if (anyNew && newOnesReady)         // new ones start together too
     {
         for (auto& t : tracks)
-            t->joined = t->joined || ! t->leaving;
+            t->joined = t->joined || (t->audible && ! t->leaving);
         anyJoined = true;
     }
     if (anyNew && ! anyJoined)
@@ -634,6 +680,7 @@ void SongMixer::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
         const juce::ScopedLock sl (lock);
         const auto num = info.numSamples;
         const bool soundOn = running && seekTo < 0 && canPlay (position, num);
+        waiting = running && ! soundOn;
         if (num <= 0 || (! soundOn && fade <= 0))
         {
             if (seekTo >= 0)
@@ -651,7 +698,7 @@ void SongMixer::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
 
         if (soundOn && ! timeline.loops() && (double) timeline.placeAt (position) >= length * rate)
         {
-            running = false;
+            running = waiting = false;
             finished = true;
             fade = 0;
         }

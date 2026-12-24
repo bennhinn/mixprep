@@ -1,4 +1,5 @@
 #include "AudioAnalyzer.h"
+#include "AudioFile.h"
 #include "Levels.h"
 #include <cmath>
 #include <cstring>
@@ -61,7 +62,7 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
         return facts;
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    const auto reader = openAudioFile (file, formats);
     if (reader == nullptr)
     {
         facts.error = formats.findFormatForFileExtension (file.getFileExtension()) == nullptr

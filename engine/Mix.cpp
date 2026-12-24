@@ -1,4 +1,5 @@
 #include "Mix.h"
+#include "AudioFile.h"
 #include <cmath>
 
 namespace mixprep
@@ -71,7 +72,7 @@ namespace
     /** Both sides together, and only the low end. Empty when it can't be read. */
     std::vector<float> readLowEnd (const StemFile& s, juce::AudioFormatManager& formats, const std::function<bool()>& shouldStop)
     {
-        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (s.file));
+        const auto reader = openAudioFile (s.file, formats);
         if (reader == nullptr || reader->lengthInSamples != s.audio.lengthInSamples)
             return {};
         // By time, so files with different sample rates still line up.

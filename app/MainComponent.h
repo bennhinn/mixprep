@@ -55,6 +55,7 @@ private:
 
     void start (const juce::String& status, std::function<void()> job);
     void finish();
+    bool waitsOrStops() const;
     std::function<void (int, int, const juce::String&)> progressReporter (const juce::String& verb);
     void showSession (mixprep::Session&&);
     void startExport();
