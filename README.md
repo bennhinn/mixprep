@@ -43,15 +43,28 @@ the sound until you move it or press **Set levels**.
 | Pan, fader, mute | The static mix, also for buses and the main output | the song file |
 | Solo, Mono, Compare original | For listening | nowhere |
 
-- **Set levels** trims every stem, or the ones you select, to about -18 dB on average, or lower when
-  its peaks would go over -6 dB. Pauses don't count. To keep the balance, the faders go the other way.
+- **Set levels** suggests a trim for every stem, or the ones you select. Each kind of instrument has its own
+  target, so the stems don't all end up equally loud, and a trim is one steady gain, so the dynamics inside
+  a stem never change. Drums go by how high most of their hits reach, everything else by its average without
+  the pauses, and no peak goes above a ceiling. You hear every choice right away, and nothing counts until you
+  press **Use these levels**.
+  - Choose the kind of music, and check the instrument that MixPrep read from each name.
+  - Drag a target or a trim up or down to set your own; double-click for the usual one. Targets are kept for
+    each kind of music.
+  - **Link L + R?** gives both sides the same trim, so their balance stays. The instrument menu links any stems
+    of a group, such as the microphones on one drum.
+  - **Keep my balance** moves each fader the other way: the mix sounds the same, and only the level into your
+    plug-ins changes. Off, the faders stay and the levels become a new starting balance.
+  - The targets are general starting points, not rules. Averages are plain RMS, so a full-scale sine reads
+    -3 dB; some meters show 3 dB more.
 - **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
 - Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.
 - Playback in the mixer never changes its level by itself. When Main goes over 0 dB you hear it distort, as
   you would in Studio One, and a red sign shows by how much. The volume next to the time is only for your
   ears: it changes neither the meters nor the export.
-- The bar in a meter is the average, the line the peak. The small arrow marks -18 dB.
+- The bar in a meter is the average, the line the peak. The small arrow marks where a stem should be
+  with the right trim: its peaks for drums, its average for everything else.
 
 Without a song file, faders, pan and mutes aren't exported.
 

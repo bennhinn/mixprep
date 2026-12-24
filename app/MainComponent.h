@@ -1,6 +1,7 @@
 #pragma once
 #include "ColourPicker.h"
 #include "Exporter.h"
+#include "LevelsView.h"
 #include "MixerView.h"
 #include "Player.h"
 #include "SessionEditor.h"
@@ -76,7 +77,10 @@ private:
     void mixEdited (mixprep::Session previous);
     void toggleMute (const std::vector<int>& files);
     void chooseLevels();
-    void setLevels (bool keepBalance);
+    void applyLevels();
+    /** Keeps the levels or puts everything back. Does nothing when they aren't being set. */
+    void closeLevels (bool keep);
+    bool levelling() const  { return beforeLevels != nullptr; }
     void checkPolarity();
     void showPolarityProblem();
     void answerPolarity (bool flip);
@@ -120,6 +124,9 @@ private:
     StemList stems;
     MixerView mixer;
     std::unique_ptr<mixprep::Session> beforeChange;     // while a knob or fader moves
+    LevelsView levels;
+    mixprep::LevelTargets targets;
+    std::unique_ptr<mixprep::Session> beforeLevels;     // while levels are being set
     std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };

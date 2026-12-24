@@ -31,15 +31,6 @@ int busOf (const Session&, const StemFile&);
 /** "Drums" becomes "Drum Bus"; names such as "Keys" and "Bass" stay as they are. */
 juce::String busName (const juce::String& group);
 
-constexpr float targetAverage = -18.0f, highestPeak = -6.0f;
-
-struct LevelResult { int set = 0, heldBack = 0; float lowered = 0; };       // lowered: dB, all faders together
-
-/** Trims these stems to the target average, or a little lower when their peaks would get too high.
-    To keep the balance, each fader goes the other way by the same amount. If that puts one above
-    0 dB, all faders come down together. */
-LevelResult setLevels (Session&, const std::vector<int>& indices, bool keepBalance);
-
 struct PolarityProblem
 {
     juce::String stem, other;       // relative paths; flipping the first one helps

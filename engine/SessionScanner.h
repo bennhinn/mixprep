@@ -49,6 +49,8 @@ struct StemFile
     std::vector<Issue> issues;
     MixSettings mix;
     juce::String colour;            // "#rrggbb", or empty for its group's
+    juce::String instrument;        // for setting levels: an id from Levels.h, or empty to go by the name
+    int link = 0;                   // stems with the same number keep their balance when levels are set; 0 = none
 };
 
 struct Session

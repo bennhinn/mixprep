@@ -59,40 +59,6 @@ juce::String busName (const juce::String& group)
     return (group.isEmpty() ? juce::String ("Unsorted") : plurals.contains (group) ? group.dropLastCharacters (1) : group) + " Bus";
 }
 
-LevelResult setLevels (Session& session, const std::vector<int>& indices, bool keepBalance)
-{
-    LevelResult result;
-    for (auto i : indices)
-    {
-        if (! juce::isPositiveAndBelow (i, (int) session.files.size()))
-            continue;
-        auto& s = session.files[(size_t) i];
-        if (! s.audio.readable || s.audio.isSilent())
-            continue;
-        const auto wanted = targetAverage - s.audio.average;
-        const auto most = highestPeak - juce::Decibels::gainToDecibels (s.audio.peak);
-        const auto exact = juce::jlimit (-mostTrim, mostTrim, juce::jmin (wanted, most));
-        const auto trim = std::floor (exact * 10.0f + 0.001f) / 10.0f;
-        if (keepBalance && s.mix.fader > faderOff)
-            s.mix.fader = juce::jmax (faderOff + 1.0f, std::round ((s.mix.fader + s.mix.trim - trim) * 10.0f) / 10.0f);
-        s.mix.trim = trim;
-        ++result.set;
-        result.heldBack += most < wanted - 0.1f;
-    }
-    // Faders that would end up above 0 dB take all the others down with them, so the balance stays.
-    float highest = 0;
-    for (auto& s : session.files)
-        highest = juce::jmax (highest, s.audio.readable ? s.mix.fader : 0.0f);
-    if (keepBalance && highest > 0)
-    {
-        for (auto& s : session.files)
-            if (s.mix.fader > faderOff)
-                s.mix.fader = juce::jmax (faderOff + 1.0f, std::round ((s.mix.fader - highest) * 10.0f) / 10.0f);
-        result.lowered = highest;
-    }
-    return result;
-}
-
 //==============================================================================
 namespace
 {

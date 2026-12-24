@@ -295,7 +295,7 @@ struct MixerView::Strip final : public juce::Component,
         }
         if (kind == Kind::stem)     // where the average should be
         {
-            const auto y = at (targetAverage);
+            const auto y = at (view.targetOf (stem()) + juce::jmax (-60.0f, faderValue()));      // where it reads when its trim is right
             juce::Path arrow;
             arrow.addTriangle ((float) p.meter.getRight() + 6, y - 4, (float) p.meter.getRight() + 6, y + 4, (float) p.meter.getRight(), y);
             g.setColour (theme.text);

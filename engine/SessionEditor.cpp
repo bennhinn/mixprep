@@ -1,5 +1,6 @@
 #include "SessionEditor.h"
 #include "Mix.h"
+#include "Levels.h"
 #include <algorithm>
 #include <cmath>
 
@@ -217,6 +218,10 @@ String editsToJson (const Session& session, bool withMix)
             o->setProperty ("sure", s.name.confidence == Confidence::sure);
             if (s.colour.isNotEmpty())
                 o->setProperty ("colour", s.colour);
+            if (withMix && s.instrument.isNotEmpty())
+                o->setProperty ("instrument", s.instrument);
+            if (withMix && s.link > 0)
+                o->setProperty ("link", s.link);
             if (withMix && ! (s.mix == MixSettings()))
                 o->setProperty ("mix", mixToVar (s.mix));
             stems.add (juce::var (o));
@@ -268,6 +273,10 @@ bool applyEdits (Session& session, const String& json)
             it->name.cleanName = name;
         it->mix = mixFromVar (entry["mix"]);
         it->colour = colourFrom (entry["colour"].toString());
+        it->instrument = {};
+        if (const auto id = entry["instrument"].toString(); id == instrumentationOf (id).id)
+            it->instrument = id;
+        it->link = juce::jmax (0, (int) entry["link"]);
         known.push_back (*it);
         files.erase (it);
     }

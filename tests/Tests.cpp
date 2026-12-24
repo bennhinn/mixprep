@@ -1,3 +1,4 @@
+#include "Levels.h"
 #include "Mix.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
@@ -1322,29 +1323,187 @@ struct ScanTests : juce::UnitTest
             expectEquals (colours["Bass"], groupColour (s.groups.indexOf ("Bass")));
         }
 
-        beginTest ("Setting levels");
+        beginTest ("Measuring levels, and the trims that follow");
         freshBoth();
-        write ("Kick.wav", 1, n, sine (50, 0.9));
-        write ("Bass.wav", 2, n * 3, [&] (int, int i) { return i < n ? 0.02f * std::sin ((float) i * 0.05f) : 0.0f; });
-        write ("Gtr.wav", 1, n, [] (int, int i) { return i % 4410 < 30 ? 0.8f * std::sin ((float) i * 0.8f) : 0.0f; });
-        write ("Vox.wav", 1, n, [] (int, int) { return 0.0f; });
+        {
+            constexpr int second = 48000;
+            const auto at = [] (double db) { return std::pow (10.0, db / 20.0); };
+            const auto tone = [&] (double db) { return sine (1000, at (db)); };
+            const auto kicks = [&] (double db, double tenth)
+            {
+                return [=, this] (int, int i)
+                {
+                    const auto t = (double) (i % (second / 2)) / second;
+                    return t < 0.3 ? (float) (at (i / (second / 2) == 9 ? tenth : db) * std::exp (-t / 0.06) * std::cos (juce::MathConstants<double>::twoPi * 60.0 * t)) : 0.0f;
+                };
+            };
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            const auto measure = [&] (int channels, int length, const Signal& signal)
+            {
+                write ("Level.wav", channels, length, signal, second, 32);
+                return analyzeFile (dir.getChildFile ("Level.wav"), formats);
+            };
+            const auto advise = [] (const AudioFacts& a, const String& id) { return adviceFor (a, id, LevelTargets().get (id)); };
+            const auto noted = [] (const LevelAdvice& a, const String& words) { return std::any_of (a.notes.begin(), a.notes.end(), [&] (auto& n) { return n.text.contains (words); }); };
+            const auto near_ = [&] (double now, double wanted, double tolerance, const String& what) { expectWithinAbsoluteError (now, wanted, tolerance + 1.0e-4, what); };
+            const auto peakOf = [] (const AudioFacts& a) { return 20.0 * std::log10 ((double) a.peak); };
+
+            const auto one = measure (1, 10 * second, tone (-20));
+            near_ (peakOf (one), -20.0, 0.05, "1 peak");
+            near_ (one.average, -23.01, 0.05, "1 average");
+            near_ (advise (one, "bass").trim, 5.0, 0.1, "1 trim");
+            const auto both = measure (2, 10 * second, tone (-20)), left = measure (2, 10 * second, [&] (int c, int i) { return c == 0 ? tone (-20) (0, i) : 0.0f; });
+            near_ (both.average, -23.01, 0.05, "2");
+            near_ (left.average, -23.01, 0.05, "3");
+            near_ (advise (both, "bass").trim, 5.0, 0.1, "2 trim");
+            near_ (advise (left, "bass").trim, 5.0, 0.1, "3 trim");
+
+            const auto half = measure (1, 10 * second, [&] (int, int i) { return i < 5 * second ? tone (-20) (0, i) : 0.0f; });
+            near_ (half.average, -23.10, 0.05, "4 average");
+            near_ (advise (half, "bass").trim, 5.1, 0.1, "4 trim");
+            const auto silent = advise (measure (1, 5 * second, [] (int, int) { return 0.0f; }), "bass");
+            expect (silent.silent && juce::exactlyEqual (silent.trim, 0.0f) && silent.notes.empty());
+
+            const auto spike = measure (1, 10 * second, [&] (int, int i) { return i == 240012 ? (float) at (-10) : tone (-20) (0, i); });
+            near_ (spike.average, -23.01, 0.05, "6 average");
+            near_ (advise (spike, "bass").trim, 2.0, 0.1, "6 trim");
+            expect (advise (spike, "bass").limited);
+
+            const auto even = measure (1, 10 * second, kicks (-14, -14)), oneLoud = measure (1, 10 * second, kicks (-14, -8));
+            expectEquals (even.hits, 20);
+            near_ (even.hitLevel, -14.0, 0.05, "7 hits");
+            near_ (advise (even, "kick").trim, 6.0, 0.1, "7 trim");
+            near_ (oneLoud.hitLevel, -14.0, 0.05, "8 hits");
+            near_ (advise (oneLoud, "kick").trim, 2.0, 0.1, "8 trim");
+            expect (advise (oneLoud, "kick").limited && noted (advise (oneLoud, "kick"), "much louder") && ! noted (advise (even, "kick"), "much louder"));
+
+            const auto jump = measure (1, 20 * second, [&] (int, int i) { return tone (i < 10 * second ? -30 : -12) (0, i); });
+            near_ (jump.average, -15.05, 0.05, "9 average");
+            near_ (jump.range, 18.0, 0.05, "9 range");
+            near_ (advise (jump, "lead_vocal").trim, -2.9, 0.1, "9 trim");
+            expect (noted (advise (jump, "lead_vocal"), "Big jumps"));
+
+            const auto fine = measure (1, 10 * second, tone (-14.5)), quiet = measure (1, 10 * second, tone (-50));
+            near_ (fine.average, -17.51, 0.05, "10 average");
+            expect (juce::exactlyEqual (advise (fine, "bass").trim, 0.0f));
+            near_ (quiet.average, -53.01, 0.05, "11 average");
+            near_ (advise (quiet, "bass").trim, 24.0, 0.1, "11 trim");
+            expect (noted (advise (quiet, "bass"), "hiss"));
+
+            const auto offset = measure (1, 10 * second, [&] (int, int i) { return tone (-20) (0, i) + 0.05f; });
+            near_ (offset.average, -23.01, 0.05, "12 average");
+            near_ (peakOf (offset), -16.48, 0.05, "12 peak");
+            near_ (advise (offset, "bass").trim, 5.0, 0.1, "12 trim");
+            expect (noted (advise (offset, "bass"), "DC offset") && ! noted (advise (one, "bass"), "DC offset"));
+
+            expect (measure (1, second, hardClip (tone (6))).clippedPlaces > 0);
+            expectEquals (measure (1, second, tone (-1)).clippedPlaces, 0);
+            // Other sample rates and very short files.
+            write ("Level.wav", 1, 441000, sine (1000, at (-20), 44100), 44100, 24);
+            near_ (analyzeFile (dir.getChildFile ("Level.wav"), formats).average, -23.01, 0.05, "44.1");
+            near_ (measure (1, 4800, tone (-20)).average, -23.01, 0.05, "short");
+            expect (std::isfinite (measure (1, 3, tone (-20)).average) && std::isfinite (measure (1, 1, tone (-3)).hitLevel));
+        }
+
+        beginTest ("Every stem has its own target");
+        freshBoth();
+        {
+            for (auto* name : { "Kick In", "Snare Top", "OH L", "OH R", "808", "Bass DI", "Lead Gtr 1", "Acoustic Gtr", "Hammond", "Pad", "LeadVox", "BGV_Alto", "Choir", "Zzz" })
+                write (String (name) + ".wav", 1, 48000, sine (300, String (name) == "OH R" ? 0.05 : 0.1));
+            write ("Vox Silent.wav", 1, 48000, [] (int, int) { return 0.0f; });
+            auto s = scan();
+            const auto index = [&] (const String& file) { return (int) (&find (s, file + ".wav") - s.files.data()); };
+            const auto kind = [&] (const String& file) { return instrumentOf (s.files[(size_t) index (file)], Genre::pop).id; };
+            expectEquals (kind ("Kick In"), String ("kick"));
+            expectEquals (kind ("Snare Top"), String ("snare"));
+            expectEquals (kind ("OH L"), String ("cymbals"));
+            expectEquals (kind ("808"), String ("synth_bass"));
+            expectEquals (kind ("Bass DI"), String ("bass"));
+            expectEquals (kind ("Lead Gtr 1"), String ("gtr_clean"));
+            expectEquals (instrumentOf (s.files[(size_t) index ("Lead Gtr 1")], Genre::metal).id, String ("gtr_dist"));
+            expectEquals (kind ("Acoustic Gtr"), String ("gtr_clean"));
+            expectEquals (kind ("Hammond"), String ("organ"));
+            expectEquals (kind ("Pad"), String ("synth"));
+            expectEquals (kind ("LeadVox"), String ("lead_vocal"));
+            expectEquals (kind ("BGV_Alto"), String ("backing_vocal"));
+            expectEquals (kind ("Choir"), String ("backing_vocal"));
+            expect (kind ("Zzz") == "other" && ! instrumentOf (s.files[(size_t) index ("Zzz")], Genre::pop).sure);
+
+            LevelTargets targets;
+            const auto trimOf = [&] (const String& file)
+            {
+                for (auto& a : adviseLevels (s, targets))
+                    if (a.file == index (file))
+                        return a.trim;
+                return 99.0f;
+            };
+            const auto average = 20.0f * std::log10 (0.1f) - 3.01f;
+            expectWithinAbsoluteError (trimOf ("LeadVox"), -18.0f - average, 0.11f);
+            expectWithinAbsoluteError (trimOf ("BGV_Alto"), 0.0f, 0.01f + 1.0f);
+            targets.genre = Genre::gospel;
+            expectWithinAbsoluteError (targets.get ("backing_vocal"), -24.0f, 0.001f);
+            targets.set ("backing_vocal", -30.0f);
+            expectWithinAbsoluteError (trimOf ("BGV_Alto"), -30.0f - average, 0.11f);
+            const auto again = LevelTargets::fromText (targets.toText());
+            expect (again.genre == Genre::gospel && again.own == targets.own);
+            targets.set ("backing_vocal", -24.0f);
+            expect (! targets.isOwn ("backing_vocal"));
+            expect (LevelTargets::fromText ("nonsense").own.empty());
+
+            // Two sides of one thing: suggested, and only linked when asked.
+            const int l = index ("OH L"), r = index ("OH R");
+            expect (otherSideOf (s, l) == r && otherSideOf (s, r) == l && otherSideOf (s, index ("Pad")) == -1);
+            expectWithinAbsoluteError (trimOf ("OH R") - trimOf ("OH L"), 2.0f, 0.6f + 4.1f);
+            const auto lowest = juce::jmin (trimOf ("OH L"), trimOf ("OH R"));
+            linkLevels (s, l, r);
+            expect (juce::exactlyEqual (trimOf ("OH L"), lowest) && juce::exactlyEqual (trimOf ("OH R"), lowest));
+            s.files[(size_t) l].instrument = "toms";
+            auto restored = scan();
+            expect (applyEdits (restored, editsToJson (s)));
+            expect (restored.files[(size_t) l].link > 0 && restored.files[(size_t) l].link == restored.files[(size_t) r].link && restored.files[(size_t) l].instrument == "toms");
+            s.files[(size_t) l].instrument = {};
+            unlinkLevels (s, l);
+            expect (s.files[(size_t) r].link == 0 && trimOf ("OH R") > trimOf ("OH L"));
+
+            // The balance stays, and nothing goes over 0 dB on a fader.
+            targets.set ("backing_vocal", -30.0f);      // so one is turned down
+            const auto trims = [&]
+            {
+                std::vector<std::pair<int, float>> t;
+                for (auto& a : adviseLevels (s, targets))
+                    t.push_back ({ a.file, a.trim });
+                return t;
+            };
+            auto kept = s;
+            const auto result = setTrims (kept, trims(), true);
+            expect (result.set == (int) s.files.size() && result.lowered > 0);
+            for (auto& f : kept.files)
+                expect (std::abs (f.mix.trim + f.mix.fader + result.lowered) < 0.06f && f.mix.fader <= 0.001f);
+            const auto once = kept.files;
+            setTrims (kept, trims(), true);
+            for (size_t i = 0; i < once.size(); ++i)
+                expect (once[i].mix == kept.files[i].mix);          // doing it twice changes nothing
+            setTrims (s, trims(), false);
+            expect (juce::exactlyEqual (s.files[0].mix.fader, 0.0f) && ! juce::exactlyEqual (s.files[0].mix.trim, 0.0f));
+        }
+
+        beginTest ("The exported file has the level that was shown");
+        freshBoth();
+        write ("LeadVox.wav", 1, 96000, sine (300, 0.05));
         {
             auto s = scan();
-            // A sine is 3 dB below its peak, and pauses don't count.
-            expectWithinAbsoluteError (s.files[0].audio.average, 20.0f * std::log10 (0.9f) - 3.01f, 0.1f);
-            expectWithinAbsoluteError (s.files[1].audio.average, 20.0f * std::log10 (0.02f) - 3.01f, 0.6f);
-            const auto r = setLevels (s, { 0, 1, 2, 3, 99 }, true);
-            expect (r.set == 3 && r.heldBack == 1);
-            expectWithinAbsoluteError (s.files[0].audio.average + s.files[0].mix.trim, targetAverage, 0.11f);
-            expectWithinAbsoluteError (s.files[1].mix.trim, targetAverage - s.files[1].audio.average, 0.11f);
-            expect (juce::Decibels::gainToDecibels (s.files[2].audio.peak) + s.files[2].mix.trim <= highestPeak + 0.01f);
-            expect (juce::exactlyEqual (s.files[3].mix.trim, 0.0f));
-            for (int i : { 0, 1, 2 })
-                expectWithinAbsoluteError (s.files[(size_t) i].mix.trim + s.files[(size_t) i].mix.fader, -r.lowered, 0.06f);
-            expect (r.lowered > 10.0f && s.files[0].mix.fader <= 0.0f);
-            const auto first = s.files[0].mix;
-            setLevels (s, { 0 }, true);
-            expect (first == s.files[0].mix);           // doing it twice changes nothing
+            const auto advice = adviseLevels (s, {});
+            setTrims (s, { { 0, advice[0].trim } }, false);
+            const auto r = exportSession (s, out);
+            expect (r.error.isEmpty(), r.error);
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            const auto found = out.findChildFiles (File::findFiles, true, "*Lead Vocal*.wav");
+            expectEquals (found.size(), 1);
+            const auto a = analyzeFile (found[0], formats);
+            expectWithinAbsoluteError (a.average, advice[0].level + advice[0].trim, 0.1f);
+            expectEquals (a.lengthInSamples, s.files[0].audio.lengthInSamples);
         }
 
         beginTest ("Finding stems that work against each other");

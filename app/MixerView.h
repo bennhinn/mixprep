@@ -17,6 +17,8 @@ public:
     /** Shows changes to the mix that were made elsewhere. */
     void refresh()                                      { repaint(); }
     void setEditable (bool);
+    /** Leaves only the main output, so there is room for something else. */
+    void setOnlyMain (bool only)                        { viewport.setVisible (! only); }
     void setLevels (const mixprep::SongMixer::Levels&);
     /** Starts again with the room that is left on the main output. */
     void forgetPeak();
@@ -32,6 +34,8 @@ public:
     std::function<void()> onStart, onStep, onEnd;
     std::function<void()> onSelectionChange;
     std::function<bool (const mixprep::StemFile&)> isSoloed, isHeard;
+    /** The level this stem's trim should bring it to. */
+    std::function<float (const mixprep::StemFile&)> targetOf;
     std::function<void (const std::vector<int>& files)> onSolo;
 
     /** To choose a colour for these files or for a whole group, with a bubble at this place on the screen. */

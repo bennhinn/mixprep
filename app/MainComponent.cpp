@@ -63,7 +63,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     }
     monoButton.setTooltip ("Listen in mono, to check that nothing disappears. The export stays the same.");
     originalButton.setTooltip ("Listen to the stems exactly as they arrived, without your mix");
-    levelsButton.setTooltip ("Trims every stem, or the ones you select, to about -18 dB on average");
+    levelsButton.setTooltip ("Suggests a trim for every stem, or the ones you select, from what kind of instrument it is");
     polarityButton.setTooltip ("Finds stems in the same group that work against each other");
     levelsButton.onClick = [this] { chooseLevels(); };
     polarityButton.onClick = [this] { checkPolarity(); };
@@ -155,6 +155,14 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         beforeChange = nullptr;
     };
     addChildComponent (mixer);
+    addChildComponent (levels);
+    targets = LevelTargets::fromText (settings.getValue ("levelTargets"));
+    mixer.targetOf = [this] (const StemFile& s) { return targets.get (instrumentOf (s, targets.genre).id); };
+    levels.onChange = [this] { applyLevels(); };
+    levels.onUse = [this] { closeLevels (true); };
+    levels.onCancel = [this] { closeLevels (false); };
+    levels.onSolo = [this] (int file) { stems.toggleSolo ({ file }); };
+    levels.isSoloed = [this] (int file) { return stems.isSoloed (session->files[(size_t) file]); };
     stems.onColour = mixer.onColour = [this] (const std::vector<int>& files, const String& group, bool wholeGroup, juce::Rectangle<int> at)
     {
         chooseColour (files, group, wholeGroup, at);
@@ -422,6 +430,7 @@ void MainComponent::openFolder (const File& folder)
     if (busy)
         return;
     splash = nullptr;
+    closeLevels (false);
 
     stems.finishRenaming (true);
     loopStart = loopEnd = 0;
@@ -564,6 +573,8 @@ void MainComponent::edited (Session previous, const std::vector<int>& selection)
 void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session>& to)
 {
     stems.finishRenaming (true);
+    if (levelling())
+        return closeLevels (false);
     if (busy || ! hasSession() || from.empty())
         return;
     const auto paths = selectedPaths();
@@ -578,7 +589,7 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
 void MainComponent::resetEdits()
 {
     stems.finishRenaming (false);
-    if (busy || ! hasSession() || ! resetButton.isEnabled())
+    if (busy || levelling() || ! hasSession() || ! resetButton.isEnabled())
         return;
     const auto paths = selectedPaths();
     auto previous = *session;
@@ -640,6 +651,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         swapSession (undoSteps, redoSteps);
     else if (key == juce::KeyPress ('y', command, 0) || key == juce::KeyPress ('z', command | juce::ModifierKeys::shiftModifier, 0))
         swapSession (redoSteps, undoSteps);
+    else if (key == juce::KeyPress::escapeKey && levelling())
+        closeLevels (false);
     else if (key == juce::KeyPress::F3Key && hasSession())
         (mixing() ? stemsButton : mixerButton).setToggleState (true, juce::sendNotificationSync);
     else if (key == juce::KeyPress::spaceKey && hasSession())
@@ -799,6 +812,7 @@ void MainComponent::toggleMute (const std::vector<int>& files)
 /** Changes between the list and the mixer. The selection and the playback go along. */
 void MainComponent::showView()
 {
+    closeLevels (false);
     stems.finishRenaming (true);
     const auto selection = mixer.isVisible() ? mixer.getSelectedFiles() : stems.getSelectedFiles();
     player.setMixing (mixing());
@@ -829,37 +843,62 @@ void MainComponent::showView()
 //==============================================================================
 void MainComponent::chooseLevels()
 {
-    juce::PopupMenu menu;
-    const auto count = (int) mixer.getSelectedFiles().size();
-    menu.addSectionHeader (count > 1 ? "Set " + String (count) + " selected stems to about -18 dB" : String ("Set every stem to about -18 dB"));
-    menu.addItem ("Keep the balance: faders go the other way", [this] { setLevels (true); });
-    menu.addItem ("Leave the faders where they are", [this] { setLevels (false); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (levelsButton).withDeletionCheck (*this));
-}
-
-void MainComponent::setLevels (bool keepBalance)
-{
-    if (busy || ! hasSession())
+    if (busy || ! mixing() || levelling())
         return;
+    problems.clear();
+    mixer.setHighlighted ({});
+    beforeLevels = std::make_unique<Session> (*session);
+    levels.setTargets (targets);
+    levels.setKeepsBalance (settings.getBoolValue ("keepBalance", true));
     auto files = mixer.getSelectedFiles();
     if (files.size() < 2)
-    {
         files.clear();
-        for (int i = 0; i < (int) session->files.size(); ++i)
-            files.push_back (i);
-    }
-    auto previous = *session;
-    const auto r = mixprep::setLevels (*session, files, keepBalance);
-    mixEdited (std::move (previous));
+    levels.setSession (session.get(), files);
+    updateControls();
+    applyLevels();
+}
 
-    String text;
-    const auto reached = r.set - r.heldBack;
-    text << reached << (reached == 1 ? " stem averages" : " stems average") << " about -18 dB now.";
-    if (r.heldBack > 0)
-        text << " " << r.heldBack << (r.heldBack == 1 ? " has" : " have") << " sharp peaks and " << (r.heldBack == 1 ? "stays" : "stay") << " lower.";
-    if (keepBalance)
-        text << (r.lowered > 0 ? " Same balance, " + String (r.lowered, 1) + " dB quieter." : String (" Same balance."));
-    setStatus (text, look::Tone::good);
+/** Always from the mix as it was, so nothing adds up. */
+void MainComponent::applyLevels()
+{
+    for (size_t i = 0; i < session->files.size(); ++i)
+        session->files[i].mix = beforeLevels->files[i].mix;
+    if (! levels.isHearingBefore())
+        setTrims (*session, levels.getTrims(), levels.keepsBalance());
+    targets = levels.getTargets();
+    settings.setValue ("levelTargets", targets.toText());
+    settings.setValue ("keepBalance", levels.keepsBalance());
+    setStatus (levels.isHearingBefore() ? "This is the mix as it was."
+               : levels.keepsBalance() ? "You hear the same mix. Only the level into your plug-ins changes, stem by stem."
+                                       : "You hear a new starting balance. These are starting points, so trust your ears.", look::Tone::text);
+    player.forgetTrim();
+    mixer.forgetPeak();
+    updateMix();
+}
+
+void MainComponent::closeLevels (bool keep)
+{
+    if (! levelling())
+        return;
+    levels.hearAfter();
+    if (keep)
+        applyLevels();
+    auto previous = std::move (*beforeLevels);
+    beforeLevels = nullptr;
+    const auto count = (int) levels.getTrims().size();
+    levels.setSession (nullptr);
+    if (keep)
+        mixEdited (std::move (previous));
+    else
+    {
+        // The session object stays where it is, because others point to it.
+        *session = std::move (previous);
+        updateMix();
+    }
+    updateControls();
+    setStatus (keep ? "Levels are set for " + String (count) + (count == 1 ? " stem." : " stems.") + " Undo puts them back." : String ("Nothing was changed."), keep ? look::Tone::good : look::Tone::soft);
+    if (isShowing() && mixing())
+        mixer.grabKeyboardFocus();
 }
 
 void MainComponent::checkPolarity()
@@ -989,7 +1028,7 @@ void MainComponent::updatePlayback()
             if (mixer.isTooLoud() && ! toldTooLoud)
             {
                 toldTooLoud = true;
-                setStatus ("Main is too loud, so you may hear it distort, just as in Studio Pro. Pull Main or the loudest faders down.", look::Tone::warning);
+                setStatus ("Main is too loud, so you may hear it distort, just as in Studio Pro. " + String (levelling() ? "You can pull it down when the levels are set." : "Pull Main or the loudest faders down."), look::Tone::warning);
             }
         }
     }
@@ -1006,7 +1045,7 @@ void MainComponent::updatePlayback()
 
 void MainComponent::startExport()
 {
-    if (busy || ! hasSession())
+    if (busy || levelling() || ! hasSession())
         return;
 
     stems.finishRenaming (true);
@@ -1182,15 +1221,17 @@ void MainComponent::updateControls()
         c->setVisible (loaded && ! mixing());
     for (auto* b : { &levelsButton, &polarityButton, &monoButton, &originalButton })
     {
-        b->setVisible (mixing());
+        b->setVisible (mixing() && ! levelling());
         b->setEnabled (! busy);
     }
     mixer.setVisible (mixing());
-    mixer.setEditable (! busy);
+    mixer.setEditable (! busy && ! levelling());
+    mixer.setOnlyMain (levelling());
+    levels.setVisible (levelling());
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
-    undoButton.setEnabled (! busy && ! undoSteps.empty());
-    resetButton.setEnabled (! busy && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
+    undoButton.setEnabled (! busy && ! levelling() && ! undoSteps.empty());
+    resetButton.setEnabled (! busy && ! levelling() && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
     resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups, order and colours that MixPrep suggests for this folder");
     stems.setEditable (! busy);
 
@@ -1198,7 +1239,7 @@ void MainComponent::updateControls()
     stopButton.setVisible (busy);
     openButton.setVisible (loaded || ! busy);
     openingToggle.setVisible (! loaded && ! busy);
-    exportButton.setVisible (loaded && ! busy);
+    exportButton.setVisible (loaded && ! busy && ! levelling());
     showButton.setEnabled (! busy && (lastExport.isDirectory() || destination.isDirectory()));
     target.setText ("Exports to " + destination.getFileName(), juce::dontSendNotification);
     target.setTooltip (destination.getFullPathName() + (destination.isDirectory() ? "\nReplaces the last export" : ""));
@@ -1359,6 +1400,7 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
 {
     repaint();      // buttons that go away leave their shadows otherwise
     area.removeFromTop (8);
+    const auto toolsTop = area.getY();
     auto tools = area.removeFromTop (52);
     const auto place = [&tools] (juce::Button& b, int width)
     {
@@ -1404,6 +1446,8 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     glass.push_back (strips.removeFromRight (MixerView::mainWidth));
     glass.push_back (strips.withTrimmedRight (16));
     mixer.setBounds (area.withTrimmedLeft (12).withTrimmedTop (10).withTrimmedBottom (8));
+    if (levelling())
+        levels.setBounds (glass.back().withTop (toolsTop));
 }
 
 void MainComponent::paint (juce::Graphics& g)

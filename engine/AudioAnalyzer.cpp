@@ -1,4 +1,5 @@
 #include "AudioAnalyzer.h"
+#include "Levels.h"
 #include <cmath>
 #include <cstring>
 
@@ -8,50 +9,6 @@ namespace
 {
     constexpr float silencePeak = 1.0e-4f;          // -80 dBFS: leaves room for dither
     constexpr float fullScale   = 0.9999f;
-
-    /** The average level while there is something to hear: pauses don't count, as in a loudness meter. */
-    class AverageLevel
-    {
-    public:
-        explicit AverageLevel (double sampleRate) : length (juce::jmax (1, (int) (sampleRate * 0.3))) {}
-
-        void push (float x)
-        {
-            sum += (double) x * x;
-            if (++count == length)
-                next();
-        }
-        float finish()
-        {
-            if (count > length / 4 || parts.empty())
-                next();
-            const auto over = [this] (double least)
-            {
-                double all = 0;
-                int num = 0;
-                for (auto p : parts)
-                    if (p > least)
-                    {
-                        all += p;
-                        ++num;
-                    }
-                return num > 0 ? all / num : 0.0;
-            };
-            const auto mean = over (over (1.0e-7) * 0.1);
-            return mean > 0 ? (float) juce::jmax (-100.0, 10.0 * std::log10 (mean)) : -100.0f;
-        }
-
-    private:
-        void next()
-        {
-            parts.push_back (sum / juce::jmax (1, count));
-            sum = 0;
-            count = 0;
-        }
-        std::vector<double> parts;
-        double sum = 0;
-        int length, count = 0;
-    };
 
     /** Finds flat tops at full scale.
 
@@ -135,7 +92,7 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
     std::vector<double> sums (numChannels, 0.0);
     std::vector<float> channelPeaks (numChannels, 0.0f);
     std::vector<ClipDetector> clips (numChannels);
-    std::vector<AverageLevel> averages (numChannels, AverageLevel (facts.sampleRate));
+    LevelMeter meter (facts.sampleRate, facts.channels);
     double sumSquares = 0, differenceSquares = 0;
     float differencePeak = 0;
     juce::int64 firstClip = -1;
@@ -169,7 +126,6 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
                 hash = (hash ^ bits) * 1099511628211ull;
 
                 sums[ch] += x;
-                averages[ch].push (x);
                 channelPeaks[ch] = juce::jmax (channelPeaks[ch], std::abs (x));
 
                 if (clips[ch].push (x))
@@ -179,6 +135,7 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
                         firstClip = pos + i;
                 }
             }
+            meter.push ((int) ch, data, n);
         }
 
         for (auto column = pos * columns / facts.lengthInSamples; column < columns; ++column)
@@ -217,9 +174,9 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
     for (size_t ch = 0; ch < numChannels; ++ch)
     {
         facts.peak = juce::jmax (facts.peak, channelPeaks[ch]);
-        facts.average = juce::jmax (facts.average, averages[ch].finish());
         facts.dcOffset.push_back (sums[ch] / (double) facts.lengthInSamples);
     }
+    meter.finish (facts);
     if (firstClip >= 0)
         facts.firstClipSeconds = (double) firstClip / facts.sampleRate;
 

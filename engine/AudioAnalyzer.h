@@ -26,7 +26,10 @@ struct AudioFacts
     double seconds() const { return sampleRate > 0 ? (double) lengthInSamples / sampleRate : 0; }
 
     float peak = 0;                     // 1.0 = 0 dBFS
-    float average = -100;               // dBFS, of the louder side, without the pauses
+    float average = -100;               // dBFS, of the louder side, without the pauses; a full sine reads -3
+    float hitLevel = -100;              // dBFS, how high most hits of a drum go
+    int hits = 0;
+    float range = 0;                    // dB between its quiet and loud parts
     std::vector<double> dcOffset;       // per channel, 1.0 = full scale
     int clippedPlaces = 0;
     double firstClipSeconds = 0;
