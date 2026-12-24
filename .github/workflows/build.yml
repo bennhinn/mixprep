@@ -101,6 +101,14 @@ jobs:
           $lines
           "::notice title=Playback::" + ($lines -join "%0A")
           if ($code -ne 0) { throw "Playback has breaks" }
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\MixPrep.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer wasn't made" }
+      - name: Install, update and remove it
+        shell: pwsh
+        run: installer/test.ps1 (Resolve-Path out-installer/MixPrep-Setup.exe).Path (Resolve-Path build/MixPrepApp_artefacts/Release/MixPrep.exe).Path
       - name: Collect
         shell: bash
         run: |
@@ -112,3 +120,7 @@ jobs:
         with:
           name: MixPrep-Windows
           path: out
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out-installer/MixPrep-Setup.exe
+          archive: false

@@ -8,8 +8,17 @@ Originals are never changed, and every stem keeps its start point and length.
 
 ## Get the Windows app
 
-Open the latest successful run under **Actions**, download **MixPrep-Windows** at the bottom of
-the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into the window.
+Open the latest successful run under **Actions**, download **MixPrep-Setup.exe** at the bottom of the page and
+start it. It installs MixPrep for your Windows user, without an administrator. Then drop a folder of stems
+into the window.
+
+- Windows may say that it protected your PC, because the installer isn't signed yet. Choose **More info**, then
+  **Run anyway**.
+- To update, run the new installer. Your changes to songs, your colours and your reference tracks stay.
+- To remove it, go to **Settings > Apps > Installed apps**. Your stems, exports and MixPrep settings stay.
+- **MixPrep-Windows** on the same page is the app without an installer, together with the command-line tool.
+
+In the app:
 
 - Double-click a name (or press F2) to change it.
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
@@ -175,6 +184,7 @@ The second line makes a folder of generated stems with known problems to scan by
 - `engine/`: names, audio checks and reports; no interface code, so the app and a plugin can share it
 - `app/`: the window
 - `cli/`: the command-line tool
+- `installer/`: the Windows installer, made with [Inno Setup](https://jrsoftware.org/isinfo.php), and its test
 - `rules/`: the built-in naming rules
 
 JUCE is licensed under AGPLv3 or the commercial JUCE licence. Choose one before distributing.

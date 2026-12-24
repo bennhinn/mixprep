@@ -1,4 +1,10 @@
 #include "MainComponent.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 
 class MixPrepApplication final : public juce::JUCEApplication
 {
@@ -9,6 +15,9 @@ public:
 
     void initialise (const juce::String&) override
     {
+       #if JUCE_WINDOWS
+        CreateMutexW (nullptr, FALSE, L"MixPrepIsOpen");     // tells the uninstaller; Windows frees it when the app ends
+       #endif
         juce::LookAndFeel::setDefaultLookAndFeel (&look);
 
         juce::PropertiesFile::Options options;
