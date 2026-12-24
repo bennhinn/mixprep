@@ -493,6 +493,9 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
     }
     scratch.applyGainRamp (0, num, moves (std::exchange (mainGain, mainTarget), mainTarget), mainTarget);
     measure (mainLevel, scratch, num);
+    if (clips)
+        for (int ch = 0; ch < 2; ++ch)
+            juce::FloatVectorOperations::clip (scratch.getWritePointer (ch), scratch.getReadPointer (ch), -1.0f, 1.0f, num);
     if (mono)
     {
         scratch.addFrom (0, 0, scratch, 1, 0, num);
@@ -525,6 +528,8 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
     }
 
     const auto fadeTo = soundOn ? 1.0f : 0.0f;
+    const float heardTo = listening, heardFrom = fade > 0 ? heard : heardTo;
+    heard = heardTo;
     for (int ch = 0; ch < out.getNumChannels(); ++ch)
     {
         auto* data = out.getWritePointer (ch, start);
@@ -533,7 +538,7 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
         {
             const auto fading = i < fadeLength ? fade + (fadeTo - fade) * (float) i / fadeLength : fadeTo;
             const auto gain = i < rampLength ? level + (volume - level) * (float) i / (float) rampLength : volume;
-            data[i] = juce::jlimit (-1.0f, 1.0f, in[i] * gain * fading);
+            data[i] = juce::jlimit (-1.0f, 1.0f, in[i] * gain * fading) * (heardFrom + (heardTo - heardFrom) * (float) i / (float) num);
         }
     }
     fade = fadeTo;

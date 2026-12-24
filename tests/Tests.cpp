@@ -432,6 +432,38 @@ struct ScanTests : juce::UnitTest
             expectEquals (flat, 0);
             expectWithinAbsoluteError (loud.getTrim(), 0.98f / 2.4f, 0.002f);
 
+            // While mixing it is cut off instead, always at the same level, and the volume comes after that.
+            loud.setClips (true);
+            loud.setTrim (1.0f);
+            loud.setPosition (0);
+            loud.getNextAudioBlock ({ &block, 0, 512 });
+            loud.takeLevels();
+            const auto renderLoud = [&] (int blocks)
+            {
+                for (int tries = 0; blocks > 0 && tries < 5000; ++tries)
+                {
+                    const auto was = loud.getPosition();
+                    loud.getNextAudioBlock ({ &block, 0, 512 });
+                    if (loud.getPosition() > was)
+                        --blocks;
+                    else
+                        juce::Thread::sleep (1);
+                }
+            };
+            renderLoud (4);
+            int differ = 0;
+            const auto from = (int) std::llround (loud.getPosition() * rate) - 512;
+            for (int i = 0; i < 512; ++i)
+                differ += std::abs (block.getSample (0, i) - juce::jlimit (-1.0f, 1.0f, 2.4f * std::sin ((float) (from + i) * 0.05f))) > 1.0e-3f;
+            expectEquals (differ, 0);
+            expectEquals (loud.getTrim(), 1.0f);
+            loud.setVolume (0.25f);
+            renderLoud (2);
+            expectWithinAbsoluteError (block.getMagnitude (0, 512), 0.25f, 1.0e-5f);
+            expectWithinAbsoluteError (loud.takeLevels().main.peak, 2.4f, 0.01f);       // the meters don't change
+            loud.setVolume (1.0f);
+            loud.setClips (false);
+
             // Then one of them alone isn't too loud any more.
             loud.setTrim (1.0f);
             loud.setStems ({ stems[0] });

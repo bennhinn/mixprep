@@ -1,5 +1,6 @@
 #pragma once
 #include "Look.h"
+#include <juce_audio_basics/juce_audio_basics.h>
 
 /** The large waveform of the selected stem. Click in it to choose where to listen, or drag
     across it to choose a section to loop. A loop has a bar along the top that moves it, and
@@ -41,6 +42,27 @@ private:
     juce::Range<double> loop, before;
     bool looping = false, dragging = false;
     Part part = Part::wave;
+};
+
+/** How loud MixPrep plays. It is only for listening. */
+class VolumeControl final : public juce::Component
+{
+public:
+    VolumeControl();
+    void setDecibels (double);
+    /** 0 at the far left. */
+    float getGain() const   { return slider.getValue() <= slider.getMinimum() ? 0.0f : juce::Decibels::decibelsToGain ((float) slider.getValue()); }
+    std::function<void (double decibels)> onChange;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    struct Slider final : juce::Slider
+    {
+        void paint (juce::Graphics&) override;
+    };
+    Slider slider;
 };
 
 /** Two arrows that go around. It lights up while a section loops. */

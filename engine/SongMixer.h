@@ -9,7 +9,8 @@ namespace mixprep
 
     A thread of its own reads ahead for every file, also for silent ones, so a file can be
     heard or silenced at once. If the drive can't keep up, everything waits together.
-    The sum can go over full scale; then the playback, and only that, is turned down. */
+    The sum can go over full scale. Then either the playback, and only that, is turned down,
+    or it distorts like the output of a DAW. */
 class SongMixer final : public juce::AudioSource,
                         private juce::Thread
 {
@@ -65,6 +66,12 @@ public:
     /** How much the playback is turned down, 1 = not at all. */
     float getTrim() const               { return trim; }
     void setTrim (float t)              { trim = t; }
+
+    /** On: what is over full scale is cut off, as it is when it leaves a DAW, so it can be heard and
+        fixed. Off: the playback is turned down instead. */
+    void setClips (bool c)              { clips = c; }
+    /** How loud it comes out in the end. It doesn't change what is measured or cut off. */
+    void setVolume (float gain)         { listening = gain; }
 
     /** Goes up every time the sound card asks for audio. */
     int getActivity() const             { return activity; }
@@ -123,8 +130,9 @@ private:
     float fade = 0, volume = 1;                 // where the last block ended
     bool together = true;                       // wait until every file is ready
 
-    std::atomic<bool> running { false }, finished { false }, mono { false };
-    std::atomic<float> trim { 1.0f };
+    std::atomic<bool> running { false }, finished { false }, mono { false }, clips { false };
+    std::atomic<float> trim { 1.0f }, listening { 1.0f };
+    float heard = 1.0f;                         // the volume where the last block ended
     std::atomic<int> activity { 0 };
     juce::AudioBuffer<float> chunk, blended, scratch, single;
 };

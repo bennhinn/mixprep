@@ -126,6 +126,8 @@ private:
     WaveView wave;
     PlayButton playButton;
     LoopButton loopButton;
+    VolumeControl volume;
+    bool toldTooLoud = false;
     ThemeSwitch themeSwitch;
     ColourDot appColour { "App colour" }, stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;

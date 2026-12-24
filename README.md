@@ -26,8 +26,8 @@ the page, extract it and start `MixPrep.exe`. Then drop a folder of stems into t
   what you hear right now, and Shift+Space goes back to its start. The loop is only for listening.
 - **Selected** plays the stems you select, and picking others while it plays goes on from the same
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only
-  changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together, playback is
-  turned down, never the files.
+  changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together here, playback is
+  turned down, never the files. In the mixer it isn't.
 - The opening animation can be skipped with a click or a key, and turned off on the start screen.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions, or puts the mixer back at zero.
 
@@ -48,6 +48,9 @@ the sound until you move it or press **Set levels**.
 - **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
 - Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.
+- Playback in the mixer never changes its level by itself. When Main goes over 0 dB you hear it distort, as
+  you would in Studio One, and a red sign shows by how much. The volume next to the time is only for your
+  ears: it changes neither the meters nor the export.
 - The bar in a meter is the average, the line the peak. The small arrow marks -18 dB.
 
 Without a song file, faders, pan and mutes aren't exported.

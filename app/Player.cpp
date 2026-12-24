@@ -70,6 +70,13 @@ void Player::update (const Stems& stems)
         mixer.setStems (stems);
 }
 
+void Player::setMixing (bool mixing)
+{
+    mixer.setClips (mixing);
+    if (mixing)
+        forgetTrim();
+}
+
 void Player::forgetTrim()
 {
     mixer.setTrim (1.0f);

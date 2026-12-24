@@ -188,6 +188,14 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     };
     wave.onLoop = [this] (juce::Range<double> part) { loopSection (part.getStart() * listenLength, part.getEnd() * listenLength); };
     addChildComponent (loopButton);
+    addChildComponent (volume);
+    volume.setDecibels (settings.getDoubleValue ("listeningVolume", 0.0));
+    player.setVolume (volume.getGain());
+    volume.onChange = [this] (double decibels)
+    {
+        settings.setValue ("listeningVolume", decibels);
+        player.setVolume (volume.getGain());
+    };
     loopButton.onClick = [this] { toggleLoop (loopButton.getToggleState()); };
     player.onMove = [this] { updatePlayback(); };
     player.onProblem = [this] (const String& text) { setStatus (text + ".", look::Tone::warning); };
@@ -467,6 +475,7 @@ void MainComponent::showSession (Session&& s)
     hasEdits = restored;
     checkButton.setToggleState (false, juce::dontSendNotification);
     stems.setOnlyToCheck (false);
+    toldTooLoud = false;
     stems.setSession (session.get(), { 0 });
     mixer.setSession (session.get(), { 0 });
     destination = suggestExportFolder (*session);
@@ -792,6 +801,8 @@ void MainComponent::showView()
 {
     stems.finishRenaming (true);
     const auto selection = mixer.isVisible() ? mixer.getSelectedFiles() : stems.getSelectedFiles();
+    player.setMixing (mixing());
+    toldTooLoud = false;
     if (! mixing())
     {
         monoButton.setToggleState (false, juce::dontSendNotification);
@@ -973,7 +984,14 @@ void MainComponent::updatePlayback()
     {
         meterFall.stopTimer();
         if (const auto levels = player.takeLevels(); mixing() && levels.main.samples > 0)
+        {
             mixer.setLevels (levels);
+            if (mixer.isTooLoud() && ! toldTooLoud)
+            {
+                toldTooLoud = true;
+                setStatus ("Main is too loud, so you may hear it distort, just as in Studio Pro. Pull Main or the loudest faders down.", look::Tone::warning);
+            }
+        }
     }
     else if (mixing() && ! meterFall.isTimerRunning())
         meterFall.startTimerHz (30);
@@ -1193,7 +1211,7 @@ void MainComponent::resized()
     glass.clear();
     logo = tabs = listenTabs = {};
     const bool canListen = ! stemsToPlay().empty();
-    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &loopButton, &playTime })
+    for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &loopButton, &volume, &playTime })
         c->setVisible (canListen);
     for (auto* b : { &selectedButton, &songButton })
         b->setVisible (canListen && ! mixing());
@@ -1302,6 +1320,7 @@ void MainComponent::resized()
             wave.setBounds (large);
             playButton.setBounds (large.getX() + 14, large.getBottom() - 32, 64, 64);
             loopButton.setBounds (playButton.getRight() + 8, large.getBottom() - 32, 40, 40);
+            volume.setBounds (large.getRight() - 10 - 140, large.getBottom() - 34, 140, 32);
             const auto below = right.removeFromTop (44);
             listenTabs = below.withTrimmedLeft (below.getWidth() - 144).withTrimmedTop (6).withHeight (32);
             playTime.setBounds (below.withTrimmedLeft (86).withTrimmedRight (144 + 4).withTrimmedTop (11).withHeight (22));
@@ -1311,6 +1330,7 @@ void MainComponent::resized()
         {
             auto row = right.removeFromTop (46);
             loopButton.setVisible (false);      // no room; L still works
+            volume.setVisible (false);
             playButton.setBounds (row.removeFromLeft (46));
             listenTabs = row.removeFromRight (144).withSizeKeepingCentre (144, 32);
             wave.setBounds (row.withTrimmedLeft (10).withTrimmedRight (10));
@@ -1372,6 +1392,8 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     listen.removeFromLeft (8);
     loopButton.setBounds (listen.removeFromLeft (44).withSizeKeepingCentre (44, 44));
     listen.removeFromLeft (12);
+    volume.setBounds (listen.removeFromRight (MixerView::mainWidth).withSizeKeepingCentre (MixerView::mainWidth, 34));
+    listen.removeFromRight (8);
     playTime.setBounds (listen.removeFromRight (92).withSizeKeepingCentre (92, 22));
     playTime.setVisible (playButton.isVisible());
     wave.setBounds (listen.withTrimmedRight (12).reduced (0, 4));

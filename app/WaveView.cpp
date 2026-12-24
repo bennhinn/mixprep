@@ -147,3 +147,66 @@ void WaveView::mouseUp (const juce::MouseEvent& e)
     else if (isEnabled() && onSeek && e.mods.isLeftButtonDown())
         onSeek (whereAt (e.x));
 }
+
+//==============================================================================
+VolumeControl::VolumeControl()
+{
+    setPaintingIsUnclipped (true);
+    slider.setSliderStyle (juce::Slider::LinearHorizontal);
+    slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    slider.setNormalisableRange ({ -40.0, 0.0, 0.5, 2.0 });
+    slider.setValue (0.0, juce::dontSendNotification);
+    slider.setDoubleClickReturnValue (true, 0.0);
+    slider.setWantsKeyboardFocus (false);
+    slider.setMouseClickGrabsKeyboardFocus (false);
+    slider.setTitle ("Listening volume");
+    slider.setTooltip ("How loud you hear it. The meters, your mix and the export stay the same.\nDouble-click for full volume.");
+    slider.onValueChange = [this]
+    {
+        repaint();
+        if (onChange)
+            onChange (slider.getValue());
+    };
+    addAndMakeVisible (slider);
+}
+
+void VolumeControl::setDecibels (double decibels)
+{
+    slider.setValue (decibels, juce::dontSendNotification);
+    repaint();
+}
+
+void VolumeControl::resized()   { slider.setBounds (getLocalBounds().withTrimmedLeft (26).withTrimmedRight (32)); }
+
+void VolumeControl::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds();
+    look::clay (g, area, (float) area.getHeight() / 2, look::theme().key);
+    const auto gain = getGain();
+    const auto middle = area.getCentre().y;
+
+    juce::Path speaker, waves;
+    speaker.addRectangle (0.0f, -3.0f, 4.0f, 6.0f);
+    speaker.addQuadrilateral (3.0f, -3.0f, 8.0f, -7.0f, 8.0f, 7.0f, 3.0f, 3.0f);
+    for (auto r : { 4.0f, 8.0f })
+        if (gain > (r < 5 ? 0.0f : 0.25f))
+            waves.addCentredArc (8.0f, 0.0f, r, r, 0, juce::MathConstants<float>::pi * 0.25f, juce::MathConstants<float>::pi * 0.75f, true);
+    const auto place = juce::AffineTransform::translation (11.0f, (float) middle);
+    g.setColour (look::theme().text);
+    g.fillPath (speaker, place);
+    g.strokePath (waves, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), place);
+
+    g.setFont (look::font (12.0f, true));
+    g.drawText (gain <= 0 ? juce::String ("Off") : juce::String (juce::roundToInt (slider.getValue())).replace ("-", juce::String (juce::CharPointer_UTF8 ("\xe2\x88\x92"))),
+                area.withTrimmedLeft (area.getWidth() - 34).withTrimmedRight (6), juce::Justification::centred, false);
+}
+
+void VolumeControl::Slider::paint (juce::Graphics& g)
+{
+    const auto middle = getHeight() / 2;
+    const auto x = juce::roundToInt (getPositionOfValue (getValue()));
+    look::well (g, { 4, middle - 3, getWidth() - 8, 6 }, 3.0f, look::theme().groove);
+    g.setColour (look::theme().accent);
+    g.fillRoundedRectangle (juce::Rectangle<int>::leftTopRightBottom (4, middle - 2, juce::jmax (5, x), middle + 2).toFloat(), 2.0f);
+    look::clay (g, juce::Rectangle<int> (14, 18).withCentre ({ x, middle }), 6.0f, look::cream, isMouseButtonDown(), 0.6f);
+}

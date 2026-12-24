@@ -682,6 +682,8 @@ void MixerView::setHighlighted (const juce::StringArray& paths)
     repaint();
 }
 
+bool MixerView::isTooLoud() const    { return mainStrip->meter.highest > 1.0f; }
+
 void MixerView::forgetPeak()
 {
     mainStrip->meter.highest = 0;
@@ -832,8 +834,14 @@ void MixerView::paint (Graphics& g)
     // How much room there is before the main output clips, from the loudest moment so far.
     const auto highest = juce::Decibels::gainToDecibels (mainStrip->meter.highest, -100.0f);
     const auto area = mainStrip->getBounds().removeFromTop (76).expanded (10, 0);
-    g.setFont (look::font (14.0f));
-    g.setColour (highest > 0 ? look::theme().error : look::theme().soft);
+    g.setFont (look::font (14.0f, highest > 0));
+    g.setColour (look::theme().soft);
+    if (highest > 0)
+    {
+        g.setColour (juce::Colour (0xffc8322b));       // the same in every theme
+        g.fillRoundedRectangle (area.withSizeKeepingCentre (area.getWidth(), 48).toFloat(), 14.0f);
+        g.setColour (juce::Colours::white);
+    }
     g.drawFittedText (highest <= -90.0f ? String ("Play to see the level") : highest > 0 ? "Too loud by\n" + String (juce::jmax (0.1f, highest), 1) + " dB" : "Room left\n" + String (-highest, 1) + " dB",
                       area, juce::Justification::centred, 3, 0.9f);
 }

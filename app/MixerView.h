@@ -20,6 +20,8 @@ public:
     void setLevels (const mixprep::SongMixer::Levels&);
     /** Starts again with the room that is left on the main output. */
     void forgetPeak();
+    /** Since the last change, the main output has gone over full scale. */
+    bool isTooLoud() const;
     /** Lets the meters fall. Returns false when they are down. */
     bool rest();
     void setHighlighted (const juce::StringArray& paths);

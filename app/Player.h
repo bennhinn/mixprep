@@ -19,6 +19,11 @@ public:
     void update (const Stems&);
     void setBuses (const std::vector<float>& gains, float main)     { mixer.setBuses (gains, main); }
     void setMono (bool m)               { mixer.setMono (m); }
+    /** While mixing, what is too loud distorts as it would in a DAW, and the level never changes by
+        itself. Otherwise the playback is turned down. */
+    void setMixing (bool);
+    /** Only for listening. */
+    void setVolume (float gain)         { mixer.setVolume (gain); }
     /** Plays at full level again, until it turns out to be too loud. */
     void forgetTrim();
     mixprep::SongMixer::Levels takeLevels()     { return mixer.takeLevels(); }
