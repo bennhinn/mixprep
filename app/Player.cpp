@@ -1,11 +1,41 @@
 #include "Player.h"
 
-Player::Player()   { output.setSource (&mixer); }
+Player::Player()
+{
+    reference.mixer.setClips (true);        // it is never turned up so far that this happens
+    output.setSource (&both);
+}
 
 Player::~Player()
 {
     closeAll();
     output.setSource (nullptr);
+}
+
+void Player::Both::prepareToPlay (int size, double rate)
+{
+    second.setSize (2, size);
+    player.mix.mixer.prepareToPlay (size, rate);
+    player.reference.mixer.prepareToPlay (size, rate);
+}
+
+void Player::Both::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
+{
+    player.mix.mixer.getNextAudioBlock (info);
+    const auto channels = info.buffer->getNumChannels();
+    second.setSize (channels, info.numSamples, false, false, true);
+    player.reference.mixer.getNextAudioBlock ({ &second, 0, info.numSamples });
+    for (int ch = 0; ch < channels; ++ch)
+        info.buffer->addFrom (ch, info.startSample, second, ch, 0, info.numSamples);
+}
+
+void Player::useReference (bool on)
+{
+    auto* wanted = on ? &reference : &mix;
+    if (wanted == deck)
+        return;
+    pause();
+    deck = wanted;
 }
 
 juce::String Player::openOutput()
@@ -41,20 +71,22 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
     std::vector<juce::File> wanted;
     for (auto& s : stems)
         wanted.push_back (s.file);
-    if (wholeSong || song || wanted != files)
-        mixer.setTrim (wholeSong ? songTrim : 1.0f);
-    files = std::move (wanted);
-    song = wholeSong;
+    if (isReference())
+        deck->mixer.setTrim (1.0f);
+    else if (wholeSong || song || wanted != deck->files)
+        deck->mixer.setTrim (wholeSong ? songTrim : 1.0f);
+    deck->files = std::move (wanted);
+    song = wholeSong && ! isReference();
     toldUnreadable = false;
 
     double length = 0;
     for (auto& s : stems)
         length = juce::jmax (length, s.seconds);
-    if (const auto now = mixer.getPosition(); now >= length - 0.05 && ! (loopEnd > loopStart && now < loopEnd))
-        mixer.setPosition (loopStart);
-    mixer.setStems (stems);
+    if (const auto now = deck->mixer.getPosition(); now >= length - 0.05 && ! (deck->loopEnd > deck->loopStart && now < deck->loopEnd))
+        deck->mixer.setPosition (deck->loopStart);
+    deck->mixer.setStems (stems);
     if (! playing)
-        mixer.start();
+        deck->mixer.start();
     playing = true;
     stuckFor = 0;
     startTimerHz (30);
@@ -66,20 +98,20 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
 
 void Player::update (const Stems& stems)
 {
-    if (playing)
-        mixer.setStems (stems);
+    if (playing && ! isReference())
+        mix.mixer.setStems (stems);
 }
 
 void Player::setMixing (bool mixing)
 {
-    mixer.setClips (mixing);
+    mix.mixer.setClips (mixing);
     if (mixing)
         forgetTrim();
 }
 
 void Player::forgetTrim()
 {
-    mixer.setTrim (1.0f);
+    mix.mixer.setTrim (1.0f);
     songTrim = 1.0f;
     reportTrim();
 }
@@ -89,7 +121,7 @@ void Player::pause()
     if (! playing)
         return;
     playing = false;
-    mixer.stop();
+    deck->mixer.stop();
     pausedAt = juce::Time::getMillisecondCounter();
     startTimer (1000);
     if (onMove)
@@ -104,30 +136,30 @@ void Player::reset()
         juce::Thread::sleep (30);       // for the short fade
     }
     closeAll();
-    mixer.setPosition (0);
+    mix.mixer.setPosition (0);
     songTrim = reportedTrim = 1.0f;
-    files.clear();
+    mix.files.clear();
     if (onMove)
         onMove();
 }
 
 void Player::seek (double seconds)
 {
-    mixer.setPosition (seconds);
+    deck->mixer.setPosition (seconds);
     if (onMove)
         onMove();
 }
 
 void Player::setLoop (double start, double end)
 {
-    loopStart = end > start ? start : 0.0;
-    loopEnd = end > start ? end : 0.0;
-    mixer.setLoop (loopStart, loopEnd, loopEnd > loopStart);
+    deck->loopStart = end > start ? start : 0.0;
+    deck->loopEnd = end > start ? end : 0.0;
+    deck->mixer.setLoop (deck->loopStart, deck->loopEnd, deck->loopEnd > deck->loopStart);
 }
 
 void Player::reportTrim()
 {
-    const auto trim = mixer.getTrim();
+    const auto trim = deck->mixer.getTrim();
     if (song)
         songTrim = trim;
     if (! juce::approximatelyEqual (std::exchange (reportedTrim, trim), trim) && onTurnedDown)
@@ -138,12 +170,14 @@ void Player::closeAll()
 {
     stopTimer();
     playing = false;
-    mixer.stop();
+    mix.mixer.stop();
+    reference.mixer.stop();
     if (outputOpen)
         devices.removeAudioCallback (&output);
     outputOpen = false;
     devices.closeAudioDevice();
-    mixer.setStems ({});
+    mix.mixer.setStems ({});
+    reference.mixer.setStems ({});
 }
 
 void Player::timerCallback()
@@ -165,26 +199,26 @@ void Player::timerCallback()
         if (onProblem)
             onProblem (problem);
     };
-    const auto now = mixer.getActivity();
+    const auto now = deck->mixer.getActivity();
     stuckFor = std::exchange (activity, now) == now ? stuckFor + 1 : 0;
     if (devices.getCurrentAudioDevice() == nullptr || stuckFor > 90)
         return stopWith ("Playback stopped, because the sound output went away");
 
-    if (const auto unreadable = mixer.getNumUnreadable(); unreadable > 0 && ! toldUnreadable)
+    if (const auto unreadable = deck->mixer.getNumUnreadable(); unreadable > 0 && ! toldUnreadable)
     {
         toldUnreadable = true;
-        if (unreadable >= (int) files.size())
-            return stopWith (files.size() == 1 ? "This file can't be opened any more" : "These files can't be opened any more");
+        if (unreadable >= (int) deck->files.size())
+            return stopWith (deck->files.size() == 1 ? "This file can't be opened any more" : "These files can't be opened any more");
         if (onProblem)
             onProblem (unreadable == 1 ? juce::String ("One stem can't be opened any more, so you don't hear it")
                                        : juce::String (unreadable) + " stems can't be opened any more, so you don't hear them");
     }
     reportTrim();
 
-    if (mixer.hasFinished())
+    if (deck->mixer.hasFinished())
     {
         pause();
-        mixer.setPosition (loopStart);
+        deck->mixer.setPosition (deck->loopStart);
     }
     if (onMove)
         onMove();

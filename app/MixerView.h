@@ -19,6 +19,8 @@ public:
     void setEditable (bool);
     /** Leaves only the main output, so there is room for something else. */
     void setOnlyMain (bool only)                        { viewport.setVisible (! only); }
+    /** Leaves this much free between the strips and the main output. */
+    void setRoom (int width)                            { if (std::exchange (room, width) != width) resized(); }
     void setLevels (const mixprep::SongMixer::Levels&);
     /** Starts again with the room that is left on the main output. */
     void forgetPeak();
@@ -71,4 +73,5 @@ private:
     std::unique_ptr<Strips> strips;
     std::unique_ptr<Strip> mainStrip;
     bool editable = true;
+    int room = 0;
 };

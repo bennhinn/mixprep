@@ -28,7 +28,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -69,6 +69,16 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     panButton.setTooltip ("Suggests a place between left and right for every stem, or the ones you select, and lets you change how wide stereo ones are");
     panButton.onClick = [this] { choosePlaces(); };
     polarityButton.onClick = [this] { checkPolarity(); };
+    referenceButton.setTooltip ("Compare your mix with a finished song. R changes between the two.");
+    referenceButton.setClickingTogglesState (true);
+    referenceButton.onClick = [this]
+    {
+        if (! referenceButton.getToggleState())
+            listenToReference (false);
+        mixer.setHighlighted ({});
+        referenceView.forgetRow();
+        updateControls();
+    };
     flipButton.onClick = [this] { answerPolarity (true); };
     leaveButton.onClick = [this] { answerPolarity (false); };
     for (auto* b : { &selectedButton, &songButton })
@@ -166,6 +176,20 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     levels.onSolo = [this] (int file) { stems.toggleSolo ({ file }); };
     levels.isSoloed = [this] (int file) { return stems.isSoloed (session->files[(size_t) file]); };
     addChildComponent (places);
+    addChildComponent (referenceView);
+    references.fromText (settings.getValue ("references"));
+    references.copySession = [this] { return hasSession() ? *session : Session(); };
+    references.onChange = [this] { updateReference(); };
+    referenceView.onListen = [this] (bool on) { listenToReference (on); };
+    referenceView.onAdd = [this] { addReference(); };
+    referenceView.onChoose = [this] (int i) { chooseReference ([this, i] { references.choose (i); }); };
+    referenceView.onRemove = [this] (int i) { chooseReference ([this, i] { references.remove (i); }); };
+    referenceView.onStems = [this] (const juce::StringArray& paths)
+    {
+        mixer.setHighlighted (paths);
+        if (const auto files = indicesOf (paths); ! files.empty())
+            mixer.scrollTo (files.front());
+    };
     places.onChange = [this] { applyTrying(); };
     places.onUse = [this] { stopTrying (true); };
     places.onCancel = [this] { stopTrying (false); };
@@ -441,6 +465,8 @@ void MainComponent::openFolder (const File& folder)
     splash = nullptr;
     stopTrying (false);
 
+    listenToReference (false);
+    references.follow (nullptr, false);
     stems.finishRenaming (true);
     loopStart = loopEnd = 0;
     loopButton.setToggleState (false, juce::dontSendNotification);
@@ -668,6 +694,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         togglePlayback();
     else if (key == juce::KeyPress (juce::KeyPress::spaceKey, juce::ModifierKeys::shiftModifier, 0) && hasSession())
         replay();
+    else if (key == juce::KeyPress ('r') && mixing() && ! trying())
+    {
+        if (showsReference() && references.getCurrent() != nullptr)
+            listenToReference (! hearsReference());
+        else
+            referenceButton.setToggleState (true, juce::sendNotificationSync);
+    }
     else if (loopButton.isShowing() || playButton.isShowing())
     {
         const auto now = juce::jmin (player.getPosition(), listenLength);
@@ -746,6 +779,7 @@ void MainComponent::applyLoop()
 {
     const bool on = loopButton.getToggleState() && loopStart < listenLength - SongMixer::shortestLoop;
     player.setLoop (on ? loopStart : 0.0, on ? loopEnd : 0.0);
+    updateReference();
 }
 
 void MainComponent::replay()
@@ -758,6 +792,11 @@ void MainComponent::replay()
 /** In the order of the list, which is also the order of the mixer's strips. */
 Player::Stems MainComponent::playerStems() const
 {
+    if (hearsReference())
+    {
+        const auto* song = references.getCurrent();
+        return song != nullptr && song->ready ? Player::Stems { { song->file, song->facts.seconds(), true, 1.0f, 1.0f, 0 } } : Player::Stems();
+    }
     const bool original = originalButton.getToggleState();
     Player::Stems wanted;
     for (auto* s : stemsToPlay())
@@ -785,6 +824,7 @@ void MainComponent::updateMix()
         }
     player.setBuses (buses, original ? 1.0f : faderGain (session->mainFader));
     player.update (playerStems());
+    references.follow (session.get(), original);
 }
 
 void MainComponent::mixEdited (Session previous)
@@ -822,6 +862,7 @@ void MainComponent::toggleMute (const std::vector<int>& files)
 void MainComponent::showView()
 {
     stopTrying (false);
+    listenToReference (false);
     stems.finishRenaming (true);
     const auto selection = mixer.isVisible() ? mixer.getSelectedFiles() : stems.getSelectedFiles();
     player.setMixing (mixing());
@@ -856,6 +897,7 @@ void MainComponent::chooseLevels()
         return;
     problems.clear();
     mixer.setHighlighted ({});
+    listenToReference (false);
     originalButton.setToggleState (false, juce::dontSendNotification);      // or nothing of this would be heard
     beforeTrying = std::make_unique<Session> (*session);
     placing = false;
@@ -875,6 +917,7 @@ void MainComponent::choosePlaces()
         return;
     problems.clear();
     mixer.setHighlighted ({});
+    listenToReference (false);
     originalButton.setToggleState (false, juce::dontSendNotification);      // or nothing of this would be heard
     beforeTrying = std::make_unique<Session> (*session);
     placing = true;
@@ -945,10 +988,85 @@ void MainComponent::stopTrying (bool keep)
         mixer.grabKeyboardFocus();
 }
 
+int MainComponent::referenceWidth() const   { return getWidth() < 1100 ? 272 : 312; }
+
+void MainComponent::listenToReference (bool on)
+{
+    auto* song = references.getCurrent();
+    if (on == hearsReference() || (on && (song == nullptr || ! song->ready)))
+        return referenceView.setListening (hearsReference());
+    const bool goesOn = player.isPlaying();
+    const Loop now { loopStart, loopEnd, loopButton.getToggleState() };
+    if (on)
+        mixLoop = now;
+    else if (song != nullptr)
+    {
+        song->loopStart = now.start;
+        song->loopEnd = now.end;
+        song->loops = now.on;
+        settings.setValue ("references", references.toText());
+    }
+    player.useReference (on);
+    const auto next = on ? Loop { song->loopStart, song->loopEnd, song->loops } : mixLoop;
+    loopStart = next.start;
+    loopEnd = next.end;
+    loopButton.setToggleState (next.on, juce::dontSendNotification);
+    showWave();
+    applyLoop();
+    if (on && lastReference != song->file)
+    {
+        lastReference = song->file;
+        player.seek (next.on ? next.start : 0.0);
+    }
+    if (goesOn)
+        play();
+    updatePlayback();
+    referenceView.setListening (on);
+    if (mixing() && ! busy)
+        setStatus (on ? "You hear " + song->name + ". Press R for your mix." : String ("You hear your mix."), look::Tone::text);
+}
+
+void MainComponent::addReference()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a finished song to compare with",
+                                                   File (settings.getValue ("referenceFolder", File::getSpecialLocation (File::userMusicDirectory).getFullPathName())),
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
+    {
+        if (const auto file = c.getResult(); file.existsAsFile())
+        {
+            settings.setValue ("referenceFolder", file.getParentDirectory().getFullPathName());
+            chooseReference ([this, file] { references.add (file); });
+        }
+    });
+}
+
+/** Another song, or another list of them. */
+void MainComponent::chooseReference (const std::function<void()>& change)
+{
+    listenToReference (false);
+    mixer.setHighlighted ({});
+    referenceView.forgetRow();
+    change();
+    settings.setValue ("references", references.toText());
+}
+
+void MainComponent::updateReference()
+{
+    const auto part = [] (double from, double to, bool on) { return on && to > from ? juce::Range<double> (from, to) : juce::Range<double>(); };
+    const auto* song = references.getCurrent();
+    const auto now = part (loopStart, loopEnd, loopButton.getToggleState());
+    references.setSections (hearsReference() ? part (mixLoop.start, mixLoop.end, mixLoop.on) : now,
+                            hearsReference() ? now : song != nullptr ? part (song->loopStart, song->loopEnd, song->loops) : juce::Range<double>());
+    player.setReferenceGain (references.getGain());
+    referenceView.refresh();
+}
+
 void MainComponent::checkPolarity()
 {
     if (busy || ! hasSession())
         return;
+    listenToReference (false);
     problems.clear();
     mixer.setHighlighted ({});
     start ("Checking polarity...", [safe = SafePointer<MainComponent> (this), this, checked = session.get(), report = progressReporter ("Checking polarity")]
@@ -1034,6 +1152,14 @@ static std::vector<juce::Range<float>> combine (const std::vector<const StemFile
 /** All that can be heard, in the large waveform. */
 void MainComponent::showWave()
 {
+    if (hearsReference())
+    {
+        const auto* song = references.getCurrent();
+        listenLength = song != nullptr ? song->facts.seconds() : 0.0;
+        if (song != nullptr)
+            wave.show (song->facts.overview, look::groupColour ("Reference", true), "reference" + song->file.getFullPathName());
+        return;
+    }
     const auto files = stemsToPlay();
     listenLength = 0;
     String id;
@@ -1063,7 +1189,8 @@ void MainComponent::updateListening()
 void MainComponent::updatePlayback()
 {
     playButton.setPlaying (player.isPlaying());
-    if (player.isPlaying())
+    references.setPlaying (player.isPlaying());
+    if (player.isPlaying() && ! hearsReference())
     {
         meterFall.stopTimer();
         if (const auto levels = player.takeLevels(); mixing() && levels.main.samples > 0)
@@ -1267,7 +1394,7 @@ void MainComponent::updateControls()
     for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
                                                              &showButton, &songToggle, &monoToggle, &muteToggle })
         c->setVisible (loaded && ! mixing());
-    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton })
+    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton })
     {
         b->setVisible (mixing() && ! trying());
         b->setEnabled (! busy);
@@ -1277,6 +1404,12 @@ void MainComponent::updateControls()
     mixer.setOnlyMain (trying());
     levels.setVisible (trying() && ! placing);
     places.setVisible (trying() && placing);
+    referenceView.setVisible (showsReference());
+    mixer.setRoom (showsReference() ? referenceWidth() + 16 : 0);
+    references.setActive (showsReference());
+    if (showsReference())
+        references.follow (session.get(), originalButton.getToggleState());
+    updateReference();
     for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! trying() && ! undoSteps.empty());
@@ -1461,6 +1594,7 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     place (polarityButton, 140);
     place (monoButton, 72);
     place (originalButton, 162);
+    place (referenceButton, 108);
     exportButton.setBounds (tools.removeFromRight (juce::jmin (190, tools.getWidth())).expanded (6, 0));
     auto working = exportButton.getBounds().withLeft (juce::jmax (tools.getX(), exportButton.getRight() - 340));
     stopButton.setBounds (working.removeFromRight (96));
@@ -1494,7 +1628,14 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     area.removeFromBottom (tight ? 8 : 14);
     auto strips = area;
     glass.push_back (strips.removeFromRight (MixerView::mainWidth));
-    glass.push_back (strips.withTrimmedRight (16));
+    strips.removeFromRight (16);
+    if (showsReference())
+    {
+        glass.push_back (strips.removeFromRight (referenceWidth()));
+        referenceView.setBounds (glass.back());
+        strips.removeFromRight (16);
+    }
+    glass.push_back (strips);
     mixer.setBounds (area.withTrimmedLeft (12).withTrimmedTop (10).withTrimmedBottom (8));
     if (trying())
         (placing ? (juce::Component&) places : levels).setBounds (glass.back().withTop (toolsTop));

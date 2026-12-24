@@ -70,6 +70,16 @@ the sound until you move it or press **Set levels**.
   - **Width** is for stereo stems. It is only suggested when a stem would get much quieter in mono, and it can't
     make a mono stem stereo.
   - The line at the bottom says whether one side is louder, and how much the mix loses in mono.
+- **Reference** compares your mix with a finished song (WAV, AIFF, FLAC, OGG or MP3).
+  Songs from streaming apps are locked, so they can't be opened. A reference is only for listening: it is never
+  exported, and it never moves a fader. MixPrep remembers your songs for every folder.
+  - Press **R** to change between your mix and the reference. Each keeps its own place and its own loop, so you
+    can compare chorus with chorus.
+  - The reference is turned up or down until both are equally loud, so the louder one doesn't seem better.
+  - The bars show where your mix has more (right) or less (left) than the reference, from low end to highs, and
+    how wide both are. They follow the faders. Click a bar to see in words what it means and which stems it is
+    about.
+  - A finished song is mastered, so it is denser and often brighter. Aim for the same area, not for zero.
 - **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
 - Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.

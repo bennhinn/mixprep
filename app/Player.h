@@ -13,20 +13,27 @@ public:
     Player();
     ~Player() override;
 
+    /** The mix and a reference song each have a deck, with a place and a loop of their own. This
+        pauses the one and gets the other ready; everything about playing then belongs to that. */
+    void useReference (bool);
+    bool isReference() const            { return deck == &reference; }
+
     /** Goes on with these stems when it is playing already. Returns what went wrong, or an empty string. */
     juce::String play (const Stems&, bool wholeSong);
-    /** Changes gains, mutes and buses. The same stems go on without a break. */
+    /** Changes gains, mutes and buses of the mix. The same stems go on without a break. */
     void update (const Stems&);
-    void setBuses (const std::vector<float>& gains, float main)     { mixer.setBuses (gains, main); }
-    void setMono (bool m)               { mixer.setMono (m); }
+    void setBuses (const std::vector<float>& gains, float main)     { mix.mixer.setBuses (gains, main); }
+    void setMono (bool m)               { mix.mixer.setMono (m); reference.mixer.setMono (m); }
+    /** How much the reference is turned up or down to be as loud as the mix. */
+    void setReferenceGain (float gain)  { reference.mixer.setBuses ({ 1.0f }, gain); }
     /** While mixing, what is too loud distorts as it would in a DAW, and the level never changes by
         itself. Otherwise the playback is turned down. */
     void setMixing (bool);
     /** Only for listening. */
-    void setVolume (float gain)         { mixer.setVolume (gain); }
+    void setVolume (float gain)         { mix.mixer.setVolume (gain); reference.mixer.setVolume (gain); }
     /** Plays at full level again, until it turns out to be too loud. */
     void forgetTrim();
-    mixprep::SongMixer::Levels takeLevels()     { return mixer.takeLevels(); }
+    mixprep::SongMixer::Levels takeLevels()     { return deck->mixer.takeLevels(); }
     void pause();
     /** Pauses, lets go of the files and goes back to the start. */
     void reset();
@@ -35,7 +42,7 @@ public:
     void setLoop (double startSeconds, double endSeconds);
 
     bool isPlaying() const              { return playing; }
-    double getPosition() const          { return mixer.getPosition(); }
+    double getPosition() const          { return deck->mixer.getPosition(); }
 
     std::function<void()> onMove;                           // the position or state changed
     std::function<void (const juce::String&)> onProblem;
@@ -47,13 +54,30 @@ private:
     void closeAll();
     void timerCallback() override;
 
+    struct Deck
+    {
+        mixprep::SongMixer mixer;
+        std::vector<juce::File> files;
+        double loopStart = 0, loopEnd = 0;
+    };
+    /** Both decks. At most one of them plays, and the other one fades out for a moment. */
+    struct Both final : juce::AudioSource
+    {
+        explicit Both (Player& p) : player (p) {}
+        void prepareToPlay (int, double) override;
+        void releaseResources() override {}
+        void getNextAudioBlock (const juce::AudioSourceChannelInfo&) override;
+        Player& player;
+        juce::AudioBuffer<float> second;
+    };
+
     juce::AudioDeviceManager devices;
-    mixprep::SongMixer mixer;
+    Deck mix, reference;
+    Deck* deck = &mix;
+    Both both { *this };
     juce::AudioSourcePlayer output;
     void reportTrim();
 
-    std::vector<juce::File> files;
-    double loopStart = 0, loopEnd = 0;
     float songTrim = 1.0f, reportedTrim = 1.0f;
     bool playing = false, outputOpen = false, song = false, toldUnreadable = false;
     juce::uint32 pausedAt = 0;

@@ -1,6 +1,7 @@
 #include "Levels.h"
 #include "Mix.h"
 #include "Panning.h"
+#include "Compare.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
@@ -1714,6 +1715,87 @@ struct ScanTests : juce::UnitTest
             }
             clearMix (s);
             expect (panStyleIn (s, { true, true }, Genre::pop) == PanStyle { true, true });
+        }
+
+        beginTest ("How loud, how bright and how wide something sounds");
+        freshBoth();
+        {
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            const auto sound = [&] (const String& file, double from = 0, double to = 0) { return soundOf (mapOfFile (dir.getChildFile (file), formats), from, to); };
+            const auto tone = [] (double hz, float level, double rate, int i) { return level * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / rate); };
+            for (int rate : { 44100, 48000, 96000 })
+            {
+                write ("Tone.wav", 2, rate * 4, [&] (int, int i) { return tone (997, 0.1f, rate, i); }, rate, 32);
+                write ("One side.wav", 2, rate * 4, [&] (int c, int i) { return c ? 0.0f : tone (997, 0.1f, rate, i); }, rate, 32);
+                write ("Two.wav", 2, rate * 4, [&] (int c, int i) { return tone (60, 0.2f, rate, i) + tone (c ? 1100 : 1300, 0.1f, rate, i) + tone (9000, 0.02f, rate, i); }, rate, 32);
+                write ("Pause.wav", 2, rate * 12, [&] (int, int i) { return i < rate * 4 ? tone (997, 0.1f, rate, i) : i < rate * 8 ? tone (997, 0.0001f, rate, i) : tone (997, 0.05f, rate, i); }, rate, 32);
+                // By definition: 997 Hz at 0 dBFS on one side is -3.01 LUFS, and on both 0.
+                expectWithinAbsoluteError (sound ("Tone.wav").loudness, -20.0, 0.05);
+                expectWithinAbsoluteError (sound ("One side.wav").loudness, -23.01, 0.05);
+                expectWithinAbsoluteError (sound ("Tone.wav").width, 0.0, 0.01);
+                expectWithinAbsoluteError (sound ("One side.wav").width, 1.0, 0.01);
+                expectWithinAbsoluteError (sound ("Tone.wav").peakAbove, 0.0, 0.1);
+                const auto two = sound ("Two.wav");
+                expectWithinAbsoluteError (two.range[0] - two.range[2], 6.02, 0.1);
+                expectWithinAbsoluteError (two.range[4] - two.range[2], -13.98, 0.1);
+                expect (two.range[1] < two.range[2] - 30 && two.range[3] < two.range[4] - 20, String (two.range[1] - two.range[2]) + " " + String (two.range[3] - two.range[4]));
+                expectWithinAbsoluteError (two.width, 0.96, 0.03);          // the low end doesn't count here, the shared highs do
+                // The pause doesn't count, and a section only has what is in it.
+                expectWithinAbsoluteError (sound ("Pause.wav").loudness, 10.0 * std::log10 ((0.01 + 0.0025) / 2), 0.15);
+                expectWithinAbsoluteError (sound ("Pause.wav", 8, 12).loudness, -26.02, 0.15);
+                expect (! sound ("Pause.wav", 5, 7).any);
+            }
+            expect (! sound ("Missing.wav").any);
+        }
+
+        beginTest ("The mix is measured as it is heard, and follows the faders");
+        freshBoth();
+        {
+            const int rate = 44100;
+            const auto tone = [] (double hz, double level, double fileRate) { return Signal ([=] (int, int i) { return (float) (level * std::sin (juce::MathConstants<double>::twoPi * hz * i / fileRate)); }); };
+            write ("Kick In.wav", 1, rate * 6, tone (60, 0.2, rate), rate, 24);
+            write ("Kick Out.wav", 1, rate * 6, tone (60, 0.1, rate), rate, 24);      // adds up with the other one
+            write ("Bass.wav", 1, rate * 6, tone (90, 0.05, rate), rate, 24);
+            write ("Rhodes.wav", 1, 48000 * 6, tone (800, 0.1, 48000), 48000, 24);
+            write ("Pad.wav", 2, rate * 4, [=] (int c, int i) { return (float) (0.1 * std::sin (i * (c ? 0.31 : 0.27))); }, rate, 24);
+            write ("Silent.wav", 1, rate * 6, [] (int, int) { return 0.0f; }, rate, 24);
+            auto s = scan();
+            const auto measured = measureMix (s);
+            const auto now = [&] { return soundOf (mapOfMix (measured, gainsInMix (s))); };
+            const auto really = [&] { return soundOf (measureMix (s).mix); };
+            const auto same = [&] (const Sound& a, const Sound& b, double close, const String& when)
+            {
+                expectWithinAbsoluteError (a.loudness, b.loudness, close, when);
+                for (size_t r : { (size_t) 0, (size_t) 2 })
+                    expectWithinAbsoluteError (a.range[r], b.range[r], close, when);
+                expectWithinAbsoluteError (a.width, b.width, close / 20, when);
+            };
+            expectWithinAbsoluteError (measured.mix.moments[3].power[0].left, (float) (0.3 * 0.3 / 2 + 0.05 * 0.05 / 2), 1.0e-3f);
+            same (now(), soundOf (measured.mix), 0.0001, "as measured");
+
+            // Everything together, one group, places, widths and mutes.
+            s.mainFader = -7;
+            same (now(), really(), 0.02, "main");
+            s.buses["Keys"] = { 4.0f, false };
+            find (s, "Rhodes.wav").mix.pan = -0.6f;
+            find (s, "Pad.wav").mix.width = 0.4f;
+            find (s, "Pad.wav").mix.trim = 5;
+            find (s, "Bass.wav").mix.mute = true;
+            same (now(), really(), 0.1, "several");
+            find (s, "Kick In.wav").mix.fader = find (s, "Kick Out.wav").mix.fader = -5;
+            same (now(), really(), 0.3, "both kicks");
+            find (s, "Kick Out.wav").mix.fader = -12;
+            same (now(), really(), 1.0, "one of two that belong together");
+
+            clearMix (s);
+            const auto shares = strongestIn (measured, gainsInMix (s), 0, now().counts);
+            expect (! shares.empty() && measured.stems[(size_t) shares[0].stem].path == "Kick In.wav" && shares[0].part > 0.7);
+            find (s, "Kick In.wav").mix.mute = true;
+            const auto others = strongestIn (measured, gainsInMix (s), 0, now().counts);
+            expect (others.size() >= 1 && measured.stems[(size_t) others[0].stem].path == "Kick Out.wav");
+            expectEquals ((int) gainsInMix (s, true).size(), (int) s.files.size());
+            expect (measureMix (s, false, {}, [] { return true; }).stems.empty());      // stopped
         }
 
         beginTest ("Finding stems that work against each other");

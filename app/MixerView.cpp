@@ -195,6 +195,11 @@ struct MixerView::Strip final : public juce::Component,
             g.setColour (marked ? look::sun.withAlpha (theme.dark ? 0.45f : 0.75f) : colours().clay.withAlpha (kind == Kind::bus ? 0.34f : 0.16f));
             g.fillRoundedRectangle (body, 14.0f);
         }
+        if (marked && ! chosen)
+        {
+            g.setColour (look::sun);
+            g.drawRoundedRectangle (body.reduced (1.5f), 12.5f, 3.0f);
+        }
         if (chosen)
         {
             g.setColour (theme.text.withAlpha (0.75f));
@@ -829,7 +834,7 @@ void MixerView::resized()
 {
     auto area = getLocalBounds();
     mainStrip->setBounds (area.removeFromRight (mainWidth).reduced (14, 0).withTrimmedTop (headingHeight).withTrimmedBottom (14));
-    area.removeFromRight (28);
+    area.removeFromRight (28 + room);
     viewport.setBounds (area);
     if (session != nullptr)
         strips->layOut (juce::jmax (300, area.getHeight() - 14));
