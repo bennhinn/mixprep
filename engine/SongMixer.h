@@ -76,6 +76,8 @@ public:
     /** Goes up every time the sound card asks for audio. */
     int getActivity() const             { return activity; }
     int getNumUnreadable() const;
+    /** Enough was read ahead to go on for this long. */
+    bool isReady (int numSamples) const;
 
     void prepareToPlay (int, double sampleRate) override;
     void releaseResources() override {}

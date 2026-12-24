@@ -165,6 +165,14 @@ struct ScanTests : juce::UnitTest
     }
     Signal noise()  { return [this] (int, int) { return random.nextFloat() * 0.4f - 0.2f; }; }
 
+    /** A sound card is much slower than this, so it waits until enough was read ahead. */
+    static void nextBlock (SongMixer& mixer, juce::AudioBuffer<float>& block)
+    {
+        for (int i = 0; i < 5000 && ! mixer.isReady (block.getNumSamples()); ++i)
+            juce::Thread::sleep (1);
+        mixer.getNextAudioBlock ({ &block, 0, block.getNumSamples() });
+    }
+
     void fresh()        { dir.deleteRecursively(); dir.createDirectory(); }
     Session scan()      { return scanFolder (dir, NamingRules::builtIn()); }
 
@@ -328,7 +336,7 @@ struct ScanTests : juce::UnitTest
                 for (int done = 0, tries = 0; done < blocks && tries < 20000 && ! mixer.hasFinished(); ++tries)
                 {
                     const auto at = position();
-                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    nextBlock (mixer, block);
                     if (position() == at && ! mixer.hasFinished())
                     {
                         juce::Thread::sleep (1);        // still reading
@@ -348,7 +356,7 @@ struct ScanTests : juce::UnitTest
 
             mixer.prepareToPlay (512, rate);
             mixer.setStems (stems);
-            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            nextBlock (mixer, block);
             expect (block.getMagnitude (0, 512) <= 0 && position() == 0);
             mixer.start();
             expectEquals (play (600, { 0, 1, 2 }, false), 0);        // beyond the end of the shortest and once around the buffer
@@ -376,16 +384,16 @@ struct ScanTests : juce::UnitTest
             expectEquals (play (20, { 0, 1, 2 }, true), 0);
 
             mixer.setPosition (1.0);
-            mixer.getNextAudioBlock ({ &block, 0, 512 });           // fades out first
+            nextBlock (mixer, block);           // fades out first
             expectEquals (position(), (juce::int64) 48000);
             expectEquals (play (10, { 0, 1, 2 }, false), 0);
             expectEquals (position(), (juce::int64) 48000 + 10 * 512);
 
             mixer.stop();
-            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            nextBlock (mixer, block);
             expect (std::abs (block.getSample (0, 300)) <= 0);
             const auto stoppedAt = position();
-            mixer.getNextAudioBlock ({ &block, 0, 512 });
+            nextBlock (mixer, block);
             expect (block.getMagnitude (0, 512) <= 0 && position() == stoppedAt);
 
             mixer.setPosition (8.3);
@@ -419,7 +427,7 @@ struct ScanTests : juce::UnitTest
             for (int tries = 0; sounded < 40 && tries < 5000; ++tries)
             {
                 const auto before = loud.getPosition();
-                loud.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (loud, block);
                 if (loud.getPosition() <= before)
                 {
                     juce::Thread::sleep (1);
@@ -436,14 +444,14 @@ struct ScanTests : juce::UnitTest
             loud.setClips (true);
             loud.setTrim (1.0f);
             loud.setPosition (0);
-            loud.getNextAudioBlock ({ &block, 0, 512 });
+            nextBlock (loud, block);
             loud.takeLevels();
             const auto renderLoud = [&] (int blocks)
             {
                 for (int tries = 0; blocks > 0 && tries < 5000; ++tries)
                 {
                     const auto was = loud.getPosition();
-                    loud.getNextAudioBlock ({ &block, 0, 512 });
+                    nextBlock (loud, block);
                     if (loud.getPosition() > was)
                         --blocks;
                     else
@@ -468,7 +476,7 @@ struct ScanTests : juce::UnitTest
             loud.setTrim (1.0f);
             loud.setStems ({ stems[0] });
             for (int k = 0; k < 4; ++k)
-                loud.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (loud, block);
             expectEquals (loud.getTrim(), 1.0f);
             expectWithinAbsoluteError (block.getMagnitude (0, 512), 0.8f, 0.001f);
 
@@ -510,7 +518,7 @@ struct ScanTests : juce::UnitTest
                 waits = 0;
                 for (int done = 0, tries = 0; done < blocks && tries < 20000; ++tries)
                 {
-                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    nextBlock (mixer, block);
                     const auto now = (juce::int64) std::llround (mixer.getPosition() * rate);
                     if (now == place)
                     {
@@ -547,10 +555,12 @@ struct ScanTests : juce::UnitTest
             const auto settle = [&] { for (int i = 0; i < 40; ++i) juce::Thread::sleep (5); };
             settle();
             loop (30011, 170000);                       // longer, while it plays: goes on without a break
+            expect (mixer.isReady (2048));
             expectEquals (play (300), 0);
             expectEquals (waits, 0);
             settle();
             loop (0, 0);                                // off: plays on
+            expect (mixer.isReady (2048));
             expectEquals (play (100), 0);
             expectEquals (waits, 0);
 
@@ -558,7 +568,7 @@ struct ScanTests : juce::UnitTest
             const auto jump = [&] (juce::int64 where)
             {
                 mixer.setPosition (secondsAt (where));
-                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (mixer, block);
                 place = where;
                 expectEquals ((juce::int64) std::llround (mixer.getPosition() * rate), where);
             };
@@ -576,7 +586,7 @@ struct ScanTests : juce::UnitTest
             {
                 mixer.setLoop (secondsAt (from), secondsAt (to - 100 * i - 1), true);
                 to -= 100 * i + 1;
-                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (mixer, block);
                 juce::Thread::sleep (3);
             }
             jump (from);
@@ -585,7 +595,7 @@ struct ScanTests : juce::UnitTest
             to = from = 0;
             jump (590000);
             for (int i = 0; i < 200 && ! mixer.hasFinished(); ++i, juce::Thread::sleep (1))
-                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (mixer, block);
             expect (mixer.hasFinished());
 
             // Set while paused, right from the start of the file, and at another sample rate.
@@ -598,7 +608,7 @@ struct ScanTests : juce::UnitTest
             const auto at = mixer.getPosition();
             for (int i = 0; i < 400; ++i)
             {
-                mixer.getNextAudioBlock ({ &block, 0, 512 });
+                nextBlock (mixer, block);
                 expect (mixer.getPosition() < secondsAt (50000));
                 if (i % 8 == 0)
                     juce::Thread::sleep (1);
@@ -617,7 +627,7 @@ struct ScanTests : juce::UnitTest
             for (int done = 0, tries = 0; done < 200 && tries < 5000; ++tries)
             {
                 const auto before = tone.getPosition();
-                tone.getNextAudioBlock ({ &block, 0, 512 });
+                tone.getNextAudioBlock ({ &block, 0, 512 });    // without waiting, so it also runs dry and fades
                 if (juce::exactlyEqual (before, tone.getPosition()))
                 {
                     juce::Thread::sleep (1);
@@ -664,7 +674,7 @@ struct ScanTests : juce::UnitTest
                 for (int tries = 0; blocks > 0 && tries < 20000; ++tries)
                 {
                     const auto at = mixer.getPosition();
-                    mixer.getNextAudioBlock ({ &block, 0, 512 });
+                    nextBlock (mixer, block);
                     if (mixer.getPosition() > at)
                         --blocks;
                     else

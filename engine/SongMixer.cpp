@@ -243,6 +243,12 @@ int SongMixer::getNumUnreadable() const
     return (int) std::count_if (tracks.begin(), tracks.end(), [] (auto& t) { return t->unreadable && ! t->leaving; });
 }
 
+bool SongMixer::isReady (int num) const
+{
+    const juce::ScopedLock sl (lock);
+    return seekTo >= 0 || std::all_of (tracks.begin(), tracks.end(), [&] (auto& t) { return t->leaving || t->has (position, num + fadeLength, timeline); });
+}
+
 void SongMixer::prepareToPlay (int, double newRate)
 {
     {
@@ -431,7 +437,7 @@ bool SongMixer::canPlay (juce::int64 from, int num)
     {
         if (t->leaving)
             continue;
-        if (t->has (from, num, timeline))
+        if (t->has (from, num + fadeLength, timeline))     // when it has to wait, there is enough left to fade out
         {
             t->joined = true;
             anyJoined = true;
