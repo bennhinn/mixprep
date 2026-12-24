@@ -22,6 +22,7 @@ public:
         bool audible = true;
         float left = 1, right = 1;      // gains; negative turns the polarity around
         int bus = 0;
+        float leftFromRight = 0, rightFromLeft = 0;     // what each side gets of the other
     };
 
     /** What went through since the last time this was asked. */
@@ -36,6 +37,7 @@ public:
     {
         std::vector<Level> stems, buses;    // stems in the order they were given
         Level main;                         // before the playback is turned down
+        double left = 0, right = 0, shared = 0;     // main's energy on each side, and the sum of left x right
     };
 
     SongMixer();
@@ -128,6 +130,7 @@ private:
     std::vector<Bus> buses { Bus() };
     float mainTarget = 1, mainGain = 1;
     Level mainLevel;
+    double mainLeft = 0, mainRight = 0, mainShared = 0;
     int numStems = 0;
     float fade = 0, volume = 1;                 // where the last block ended
     bool together = true;                       // wait until every file is ready

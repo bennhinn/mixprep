@@ -1,5 +1,6 @@
 #include "Levels.h"
 #include "Mix.h"
+#include "Panning.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
@@ -177,6 +178,7 @@ struct ScanTests : juce::UnitTest
     void fresh()        { dir.deleteRecursively(); dir.createDirectory(); }
     Session scan()      { return scanFolder (dir, NamingRules::builtIn()); }
 
+    StemFile& find (Session& s, const String& path)     { return const_cast<StemFile&> (find (std::as_const (s), path)); }
     const StemFile& find (const Session& s, const String& path)
     {
         for (auto& f : s.files)
@@ -1331,7 +1333,7 @@ struct ScanTests : juce::UnitTest
             const auto tone = [&] (double db) { return sine (1000, at (db)); };
             const auto kicks = [&] (double db, double tenth)
             {
-                return [=, this] (int, int i)
+                return [=] (int, int i)
                 {
                     const auto t = (double) (i % (second / 2)) / second;
                     return t < 0.3 ? (float) (at (i / (second / 2) == 9 ? tenth : db) * std::exp (-t / 0.06) * std::cos (juce::MathConstants<double>::twoPi * 60.0 * t)) : 0.0f;
@@ -1504,6 +1506,214 @@ struct ScanTests : juce::UnitTest
             const auto a = analyzeFile (found[0], formats);
             expectWithinAbsoluteError (a.average, advice[0].level + advice[0].trim, 0.1f);
             expectEquals (a.lengthInSamples, s.files[0].audio.lengthInSamples);
+        }
+
+        beginTest ("Stereo width, heard and exported");
+        for (int bits : { 16, 24, 32 })
+        {
+            freshBoth();
+            write ("Pad.wav", 2, n, [] (int c, int i) { return c ? 0.5f * std::sin ((float) i * 0.02f) : 0.4f * std::sin ((float) i * 0.031f); }, 44100, bits);
+            write ("Keys.wav", 2, n, sine (200, 0.4), 44100, bits);
+            write ("Organ.wav", 2, n, sine (200, 0.4), 44100, bits);
+            write ("Synth.wav", 2, n, [] (int c, int i) { return c ? 0.5f * std::sin ((float) i * 0.02f) : 0.4f * std::sin ((float) i * 0.031f); }, 44100, bits);
+            auto s = scan();
+            find (s, "Pad.wav").mix.width = 0.5f;
+            find (s, "Pad.wav").mix.trim = -6.0f;
+            find (s, "Pad.wav").mix.flipRight = true;
+            find (s, "Keys.wav").mix.width = 0;         // the same on both sides, so nothing changes
+            find (s, "Synth.wav").mix.width = 0;
+            ExportOptions options;
+            options.fakeStereoToMono = false;
+            const auto r = exportSession (s, out, options);
+            expect (r.succeeded(), r.error);
+            for (auto& f : r.files)
+            {
+                const auto path = f.stem->relativePath;
+                const auto before = raw (f.stem->file), after = raw (out.getChildFile (f.fileName));
+                expect (after.size() == before.size() && after[0].size() == before[0].size(), path);
+                expect (f.isExactCopy() == (path == "Keys.wav" || path == "Organ.wav"), path);
+                if (f.isExactCopy())
+                    continue;
+                const auto value = [] (int x, bool isFloat) { float y; std::memcpy (&y, &x, 4); return isFloat ? (double) y : x / 2147483648.0; };
+                const auto g = gainsOf (*f.stem);       // what is heard has to be what is exported
+                int wrong = 0;
+                for (size_t i = 0; i < before[0].size(); ++i)
+                {
+                    const auto left = value (before[0][i], bits == 32), right = value (before[1][i], bits == 32);
+                    wrong += std::abs (value (after[0][i], true) - (left * g.left + right * g.leftFromRight)) > 1.0e-6;
+                    wrong += std::abs (value (after[1][i], true) - (right * g.right + left * g.rightFromLeft)) > 1.0e-6;
+                    if (path == "Synth.wav")
+                        wrong += after[0][i] != after[1][i] || std::abs (value (after[0][i], true) - (left + right) / 2) > 1.0e-6;
+                }
+                expectEquals (wrong, 0, path + " " + String (bits));
+            }
+            expect (out.getChildFile ("MixPrep report.txt").loadFileAsString().contains ("stereo width 50%"));
+
+            auto again = scan();
+            expect (juce::exactlyEqual (find (again, "Pad.wav").mix.width, 1.0f) && applyEdits (again, editsToJson (s)));
+            expect (juce::exactlyEqual (find (again, "Pad.wav").mix.width, 0.5f) && juce::exactlyEqual (find (again, "Synth.wav").mix.width, 0.0f) && juce::exactlyEqual (find (again, "Organ.wav").mix.width, 1.0f));
+
+            // The same through the speakers.
+            if (bits == 32)
+            {
+                SongMixer mixer;
+                juce::AudioBuffer<float> block (2, 512);
+                mixer.prepareToPlay (512, 44100);
+                const auto& pad = find (s, "Pad.wav");
+                auto g = gainsOf (pad);
+                std::vector<SongMixer::Stem> stems { { pad.file, pad.audio.seconds(), true, g.left, g.right, 0, g.leftFromRight, g.rightFromLeft } };
+                mixer.setStems (stems);
+                mixer.start();
+                const auto render = [&] (int blocks)
+                {
+                    for (int tries = 0; blocks > 0 && tries < 20000; ++tries)
+                    {
+                        const auto at = mixer.getPosition();
+                        nextBlock (mixer, block);
+                        if (mixer.getPosition() > at)
+                            --blocks;
+                        else
+                            juce::Thread::sleep (1);
+                    }
+                    return (int) std::llround (mixer.getPosition() * 44100) - 512;
+                };
+                const auto check = [&] (int from)
+                {
+                    float most = 0;
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        const auto l = 0.4f * std::sin ((float) (from + i) * 0.031f), r2 = 0.5f * std::sin ((float) (from + i) * 0.02f);
+                        most = juce::jmax (most, std::abs (block.getSample (0, i) - (l * g.left + r2 * g.leftFromRight)), std::abs (block.getSample (1, i) - (r2 * g.right + l * g.rightFromLeft)));
+                    }
+                    return most;
+                };
+                expect (check (render (4)) < 1.0e-5f);
+                auto wider = pad;
+                wider.mix.width = 1.5f;
+                wider.mix.pan = 0.3f;
+                g = gainsOf (wider);
+                stems[0].left = g.left;
+                stems[0].right = g.right;
+                stems[0].leftFromRight = g.leftFromRight;
+                stems[0].rightFromLeft = g.rightFromLeft;
+                mixer.setStems (stems);
+                render (1);             // glides
+                mixer.takeLevels();
+                expect (check (render (1)) < 1.0e-5f);
+                const auto levels = mixer.takeLevels();
+                double l = 0, r2 = 0, both = 0;
+                for (int i = 0; i < 512; ++i)
+                {
+                    l += std::pow (block.getSample (0, i), 2.0);
+                    r2 += std::pow (block.getSample (1, i), 2.0);
+                    both += (double) block.getSample (0, i) * block.getSample (1, i);
+                }
+                expect (std::abs (levels.left - l) < 1.0e-3 && std::abs (levels.right - r2) < 1.0e-3 && std::abs (levels.shared - both) < 1.0e-3);
+            }
+        }
+
+        beginTest ("What a stereo stem loses in mono");
+        freshBoth();
+        {
+            const auto two = [] (float shared, float own) { return Signal ([=] (int c, int i) { return shared * std::sin ((float) i * 0.05f) + (c ? own : -own) * std::sin ((float) i * 0.0831f); }); };
+            write ("Same.wav", 2, 96000, two (0.4f, 0.0f));
+            write ("Even.wav", 2, 96000, two (0.3f, 0.3f));
+            write ("Wide Pad.wav", 2, 96000, two (0.2f, 0.4f));
+            write ("Gone Pad.wav", 2, 96000, two (0.02f, 0.4f));
+            write ("Left Pad.wav", 2, 96000, [] (int c, int i) { return c ? 0.0f : 0.4f * std::sin ((float) i * 0.05f); });
+            write ("Mono Pad.wav", 1, 96000, two (0.4f, 0.0f));
+            auto s = scan();
+            const auto loss = [&] (const String& file, float width = 1.0f) { return monoLoss (find (s, file), width); };
+            expectWithinAbsoluteError (loss ("Same.wav"), 0.0, 0.001);
+            expectWithinAbsoluteError (loss ("Mono Pad.wav"), 0.0, 0.001);
+            expectWithinAbsoluteError (loss ("Even.wav"), 3.01, 0.02);
+            expectWithinAbsoluteError (loss ("Left Pad.wav"), 3.01, 0.02);
+            expectWithinAbsoluteError (loss ("Wide Pad.wav"), 6.99, 0.02);
+            expectWithinAbsoluteError (loss ("Wide Pad.wav", 0.5f), 3.01, 0.02);
+            expectWithinAbsoluteError (loss ("Wide Pad.wav", 0.0f), 0.0, 0.001);
+            expect (loss ("Gone Pad.wav") > 25);
+            find (s, "Gone Pad.wav").mix.flipRight = true;
+            expect (loss ("Gone Pad.wav") < 0.1);
+            find (s, "Gone Pad.wav").mix.flipRight = false;
+
+            for (auto& a : advisePanning (s, {}, Genre::pop))
+            {
+                const auto path = s.files[(size_t) a.file].relativePath;
+                const auto brief = a.notes.empty() ? String() : a.notes[0].brief;
+                expect (juce::exactlyEqual (a.width, path == "Wide Pad.wav" ? 0.5f : 1.0f), path + " " + String (a.width));
+                expectEquals (brief, String (path == "Wide Pad.wav" ? "Narrower for mono" : path == "Gone Pad.wav" ? "Almost gone in mono" : path == "Left Pad.wav" ? "One side is silent" : ""), path);
+                expect (a.stereo == (path != "Same.wav" && path != "Mono Pad.wav"), path);
+                if (a.stereo)
+                    expect (juce::exactlyEqual (a.pan, 0.0f));
+            }
+        }
+
+        beginTest ("Every stem gets its own place between left and right");
+        freshBoth();
+        {
+            const auto noise2 = [] (int c, int i) { return 0.3f * std::sin ((float) i * (c ? 0.05f : 0.0831f)); };
+            for (auto* file : { "Kick In", "Kick Out", "Snare Top", "Hi-Hat", "Ride", "Rack Tom", "Floor Tom", "OH L", "OH R", "Shaker", "Bass DI", "Bass Amp", "Rhodes",
+                                "Rhythm Gtr L", "Rhythm Gtr R", "Lead Gtr", "Gtr 1 DI", "Gtr 1 SM57", "Gtr 2 DI", "Gtr 2 SM57", "Lead Vox", "Lead Vox Dbl 1", "Lead Vox Dbl 2", "BGV 1", "BGV 2", "BGV 3", "BGV 4", "BGV 5", "Riser" })
+                write (String (file) + ".wav", 1, 24000, sine (300, 0.1));
+            write ("Pad.wav", 2, 24000, noise2);
+            auto s = scan();
+            PanStyle style;
+            const auto panOf = [&] (const String& file)
+            {
+                for (auto& a : advisePanning (s, style, Genre::pop))
+                    if (s.files[(size_t) a.file].relativePath == file + ".wav")
+                        return a.pan;
+                return 99.0f;
+            };
+            const auto is = [&] (const String& file, float wanted) { expectWithinAbsoluteError (panOf (file), wanted, 0.001f, file); };
+            for (auto* file : { "Kick In", "Kick Out", "Snare Top", "Bass DI", "Bass Amp", "Lead Gtr", "Lead Vox", "Riser", "Pad", "BGV 5" })
+                is (file, 0);
+            is ("Hi-Hat", -0.4f);
+            is ("Ride", 0.4f);
+            is ("Rack Tom", -0.4f);
+            is ("Floor Tom", 0.5f);
+            is ("OH L", -1);
+            is ("OH R", 1);
+            is ("Rhythm Gtr L", -0.8f);
+            is ("Rhythm Gtr R", 0.8f);
+            is ("Gtr 1 DI", -0.6f);         // two microphones, one guitar, one place
+            is ("Gtr 1 SM57", -0.6f);
+            is ("Gtr 2 DI", 0.6f);
+            is ("Gtr 2 SM57", 0.6f);
+            is ("Lead Vox Dbl 1", -0.5f);
+            is ("Lead Vox Dbl 2", 0.5f);
+            is ("BGV 1", -0.7f);
+            is ("BGV 2", 0.7f);
+            is ("BGV 3", -0.35f);
+            is ("BGV 4", 0.35f);
+            expect (panOf ("Shaker") * panOf ("Rhodes") < 0);       // opposite each other
+
+            style.audience = true;
+            is ("Hi-Hat", 0.4f);
+            is ("Rack Tom", 0.4f);
+            is ("Floor Tom", -0.5f);
+            is ("OH L", -1);                // the file says so itself
+            is ("Rhythm Gtr L", -0.8f);
+            style.hard = true;
+            for (auto& a : advisePanning (s, style, Genre::pop))
+                expect (juce::exactlyEqual (a.pan, 0.0f) || juce::exactlyEqual (std::abs (a.pan), 1.0f));
+
+            // Linked stems stay together, and stems can be told what they are.
+            style = {};
+            linkLevels (s, (int) (&find (s, "BGV 1.wav") - s.files.data()), (int) (&find (s, "BGV 2.wav") - s.files.data()));
+            expect (juce::exactlyEqual (panOf ("BGV 1"), panOf ("BGV 2")));
+            find (s, "Shaker.wav").instrument = "kick";
+            is ("Shaker", 0);
+
+            // The style that was used before is found again.
+            for (auto& used : { PanStyle { true, false }, PanStyle { false, true }, PanStyle { true, true }, PanStyle { false, false } })
+            {
+                for (auto& a : advisePanning (s, used, Genre::pop))
+                    s.files[(size_t) a.file].mix.pan = a.pan;
+                expect (panStyleIn (s, { ! used.audience, false }, Genre::pop) == used);
+            }
+            clearMix (s);
+            expect (panStyleIn (s, { true, true }, Genre::pop) == PanStyle { true, true });
         }
 
         beginTest ("Finding stems that work against each other");

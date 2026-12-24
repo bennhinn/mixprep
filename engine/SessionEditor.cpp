@@ -55,6 +55,7 @@ static juce::var mixToVar (const MixSettings& m)
     if (! juce::exactlyEqual (m.trim, usual.trim))      o->setProperty ("trim", m.trim);
     if (! juce::exactlyEqual (m.fader, usual.fader))    o->setProperty ("fader", m.fader);
     if (! juce::exactlyEqual (m.pan, usual.pan))        o->setProperty ("pan", m.pan);
+    if (! juce::exactlyEqual (m.width, usual.width))    o->setProperty ("width", m.width);
     if (m.flipLeft)     o->setProperty ("flipLeft", true);
     if (m.flipRight)    o->setProperty ("flipRight", true);
     if (m.mute)         o->setProperty ("mute", true);
@@ -74,6 +75,8 @@ static MixSettings mixFromVar (const juce::var& v)
     m.trim = numberFrom (v["trim"], -mostTrim, mostTrim);
     m.fader = numberFrom (v["fader"], faderOff, faderTop);
     m.pan = numberFrom (v["pan"], -1.0f, 1.0f);
+    if (v.hasProperty ("width"))
+        m.width = numberFrom (v["width"], 0.0f, mostWidth);
     m.flipLeft = v["flipLeft"];
     m.flipRight = v["flipRight"];
     m.mute = v["mute"];

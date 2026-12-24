@@ -21,12 +21,14 @@ struct MixSettings
 {
     float trim = 0, fader = 0;      // dB
     float pan = 0;                  // -1 = left, 1 = right
+    float width = 1;                // of a stereo stem: 0 = mono, 1 = as it is
     bool flipLeft = false, flipRight = false;       // polarity; a mono stem only uses the left one
     bool mute = false;
 
     bool operator== (const MixSettings& o) const
     {
         return juce::exactlyEqual (trim, o.trim) && juce::exactlyEqual (fader, o.fader) && juce::exactlyEqual (pan, o.pan)
+               && juce::exactlyEqual (width, o.width)
                && flipLeft == o.flipLeft && flipRight == o.flipRight && mute == o.mute;
     }
 };

@@ -1,6 +1,6 @@
 #include "LevelsView.h"
 #include "Mix.h"
-#include "StemList.h"
+#include "RowParts.h"
 #include <cmath>
 
 using namespace mixprep;
@@ -10,7 +10,7 @@ using juce::String;
 
 namespace
 {
-    constexpr int rowHeight = 40;
+    using rowparts::rowHeight;
 
     String inDecibels (float d, bool withPlus = false)
     {
@@ -73,36 +73,13 @@ struct LevelsView::Row final : public juce::Component,
         const auto& kind = instrumentationOf (a.instrument.id);
         const bool on = takesPart() && ! a.silent;
 
-        const auto box = Rectangle<int> (20, 20).withCentre (c.use.getCentre());
-        look::well (g, box, 7.0f, on ? look::mint : t.off);
-        if (on)
-        {
-            juce::Path tick;
-            tick.startNewSubPath (-4.5f, 0.5f);
-            tick.lineTo (-1.2f, 3.8f);
-            tick.lineTo (4.8f, -3.6f);
-            g.setColour (look::ink);
-            g.strokePath (tick, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                          juce::AffineTransform::translation (box.toFloat().getCentre()));
-        }
+        rowparts::tickBox (g, c.use, on);
         juce::Graphics::ScopedSaveState state (g);
         if (! on)
             g.beginTransparencyLayer (0.5f);
 
-        const auto colours = StemList::colourOf (stem());
-        const auto pill = c.name.reduced (0, 5);
-        look::clay (g, pill, 13.0f, colours.clay, false, 0.5f);
-        g.setFont (look::font (14.0f, true));
-        look::embossedText (g, stem().name.cleanName, pill.reduced (10, 0), juce::Justification::centredLeft, colours.ink, 0.5f, 1, 0.8f);
-
-        const auto choice = c.instrument.reduced (0, 6);
-        look::clay (g, choice, 12.0f, t.key, false, 0.5f);
-        g.setFont (look::font (13.0f));
-        g.setColour (t.text);
-        g.drawFittedText (kind.label, choice.withTrimmedLeft (10).withTrimmedRight (22), juce::Justification::centredLeft, 1, 0.75f);
-        juce::Path arrow;
-        arrow.addTriangle (-4.0f, -2.0f, 4.0f, -2.0f, 0.0f, 3.0f);
-        g.fillPath (arrow, juce::AffineTransform::translation ((float) choice.getRight() - 13.0f, (float) choice.getCentreY()));
+        rowparts::namePill (g, c.name, stem());
+        rowparts::choice (g, c.instrument, kind.label);
 
         if (! a.silent)
         {
@@ -120,12 +97,7 @@ struct LevelsView::Row final : public juce::Component,
             g.setColour (look::ink);
             g.drawText (inDecibels (a.trim, true), c.trim, juce::Justification::centred, false);
 
-            const bool soloed = view.isSoloed && view.isSoloed (a.file);
-            const auto s = c.solo.withSizeKeepingCentre (30, 24);
-            look::clay (g, s, 11.0f, soloed ? look::sun : t.key, soloed, 0.5f);
-            g.setFont (look::font (13.0f, true));
-            g.setColour (soloed ? look::ink : t.text);
-            g.drawText ("S", s, juce::Justification::centred, false);
+            rowparts::soloKey (g, c.solo, view.isSoloed && view.isSoloed (a.file));
         }
 
         // Words, never only colours.
@@ -253,42 +225,26 @@ struct LevelsView::Row final : public juce::Component,
 
     void showMenu()
     {
-        juce::PopupMenu menu, link;
         const auto file = own().file;
         const auto safe = SafePointer<LevelsView> (&view);
-        for (auto& kind : instrumentations())
+        rowparts::showInstrumentMenu (view, localAreaToGlobal (columns().instrument.reduced (0, 6)), *view.session, file, own().instrument.id, "Keep its balance with",
+                                      [safe, file] (const String& id)
         {
-            const String id (kind.id);
-            menu.addItem (kind.label, true, id == own().instrument.id, [safe, file, id]
-            {
-                if (safe == nullptr || safe->session == nullptr)
-                    return;
-                safe->session->files[(size_t) file].instrument = id;
-                safe->ownTrims.erase (file);
-                safe->changed();
-            });
-        }
-        for (auto& a : view.advice)
+            if (safe == nullptr || safe->session == nullptr)
+                return;
+            safe->session->files[(size_t) file].instrument = id;
+            safe->ownTrims.erase (file);
+            safe->changed();
+        }, [safe, file] (int other, bool linked)
         {
-            const auto other = a.file;
-            auto& s = view.session->files[(size_t) other];
-            if (other == file || s.name.group != stem().name.group)
-                continue;
-            const bool linked = stem().link > 0 && s.link == stem().link;
-            link.addItem (s.name.cleanName, true, linked, [safe, file, other, linked]
-            {
-                if (safe == nullptr || safe->session == nullptr)
-                    return;
-                if (linked)
-                    unlinkLevels (*safe->session, other);
-                else
-                    linkLevels (*safe->session, file, other);
-                safe->changed();
-            });
-        }
-        menu.addSeparator();
-        menu.addSubMenu ("Keep its balance with", link, link.getNumItems() > 0);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (columns().instrument.reduced (0, 6))).withDeletionCheck (view));
+            if (safe == nullptr || safe->session == nullptr)
+                return;
+            if (linked)
+                unlinkLevels (*safe->session, other);
+            else
+                linkLevels (*safe->session, file, other);
+            safe->changed();
+        });
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -311,7 +267,7 @@ struct LevelsView::Row final : public juce::Component,
         else if (part == Part::solo)
             text = "Solo. Only for listening.";
         else if (linkChip.contains (e.getPosition()))
-            text = stem().link > 0 ? "Gets the same trim as " + partners() + ", so their balance stays. Click to unlink." : String ("These look like two sides of one thing. Click to give both the same trim.");
+            text = stem().link > 0 ? "Gets the same trim as " + rowparts::partnersOf (*view.session, stem()) + ", so their balance stays. Click to unlink." : String ("These look like two sides of one thing. Click to give both the same trim.");
         else if (part == Part::notes || own().silent)
         {
             juce::StringArray lines;
@@ -322,15 +278,6 @@ struct LevelsView::Row final : public juce::Component,
         setTooltip (text);
         setMouseCursor (part == Part::target || part == Part::trim ? juce::MouseCursor::UpDownResizeCursor
                         : part == Part::use || part == Part::instrument || part == Part::solo || linkChip.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    }
-
-    String partners() const
-    {
-        juce::StringArray names;
-        for (auto& s : view.session->files)
-            if (&s != &stem() && s.link == stem().link)
-                names.add (s.name.cleanName);
-        return names.joinIntoString (", ");
     }
 
     LevelsView& view;

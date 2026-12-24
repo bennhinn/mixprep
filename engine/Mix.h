@@ -7,14 +7,26 @@ namespace mixprep
 // The static mix: what the mixer window sets. None of it touches a file; the export uses it.
 
 /** The lowest a fader goes, which is silence. */
-constexpr float faderOff = -100.0f, faderTop = 10.0f, mostTrim = 24.0f;
+constexpr float faderOff = -100.0f, faderTop = 10.0f, mostTrim = 24.0f, mostWidth = 1.5f;
 
 /** 0 for silence, 1 for 0 dB. */
 float faderGain (float decibels);
 
-struct SideGains { float left = 1, right = 1; };
+struct SideGains
+{
+    float left = 1, right = 1;
+    float leftFromRight = 0, rightFromLeft = 0;     // what each side gets of the other, when the width changes
+};
 
-/** What a stem's own controls do to its two sides, polarity included. Nothing changes in the middle;
+/** The part of its own and of the other side that each side of a stereo stem gets. At width 1 that is
+    all of its own and nothing of the other. */
+struct WidthShares
+{
+    explicit WidthShares (float width) : own ((1.0f + width) / 2.0f), other ((1.0f - width) / 2.0f) {}
+    float own, other;
+};
+
+/** What a stem's own controls do to its two sides, polarity and width included. Nothing changes in the middle;
     a mono stem gets up to 3 dB louder at the side it is panned to, so it stays as loud as it was. */
 SideGains gainsOf (const StemFile&);
 

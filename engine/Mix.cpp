@@ -21,8 +21,12 @@ SideGains gainsOf (const StemFile& s)
         g = { juce::jmin (1.0f, 1.0f - m.pan), juce::jmin (1.0f, 1.0f + m.pan) };
 
     const auto level = faderGain (m.trim) * faderGain (m.fader);
-    const bool flipRight = s.audio.channels == 1 ? m.flipLeft : m.flipRight;
-    return { juce::jmax (0.0f, g.left) * level * (m.flipLeft ? -1.0f : 1.0f), juce::jmax (0.0f, g.right) * level * (flipRight ? -1.0f : 1.0f) };
+    const float signLeft = m.flipLeft ? -1.0f : 1.0f, signRight = (s.audio.channels == 1 ? m.flipLeft : m.flipRight) ? -1.0f : 1.0f;
+    const auto left = juce::jmax (0.0f, g.left) * level, right = juce::jmax (0.0f, g.right) * level;
+    if (s.audio.channels != 2 || juce::exactlyEqual (m.width, 1.0f))
+        return { left * signLeft, right * signRight };
+    const WidthShares w (m.width);
+    return { left * signLeft * w.own, right * signRight * w.own, left * signRight * w.other, right * signLeft * w.other };
 }
 
 bool isNeutral (const MixSettings& m)

@@ -1,4 +1,5 @@
 #include "SongMixer.h"
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -35,10 +36,11 @@ struct SongMixer::Track
 
     // The rest is protected by the lock.
     bool audible = true, leaving = false, joined = false, unreadable = false;
-    float wantedLeft = 1, wantedRight = 1, left = 0, right = 0;     // left and right: where the last block ended
+    using Gains = std::array<float, 4>;         // left, right, left from right, right from left
+    Gains wanted { 1, 1, 0, 0 }, now {};        // now: where the last block ended
     int bus = 0, index = 0;
     Level level;
-    bool isSounding() const     { return ! juce::exactlyEqual (left, 0.0f) || ! juce::exactlyEqual (right, 0.0f); }
+    bool isSounding() const     { return std::any_of (now.begin(), now.end(), [] (float g) { return ! juce::exactlyEqual (g, 0.0f); }); }
     juce::int64 length = -1;                    // unknown until the file is open
     juce::AudioBuffer<float> buffer;
     juce::int64 from = 0, to = 0;               // what the buffer holds
@@ -160,8 +162,7 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
                 tracks.push_back (track);
             }
             track->audible = s.audible;
-            track->wantedLeft = s.left;
-            track->wantedRight = s.right;
+            track->wanted = { s.left, s.right, s.leftFromRight, s.rightFromLeft };
             track->bus = juce::jmax (0, s.bus);
             track->index = numStems++;
             track->leaving = false;
@@ -200,6 +201,9 @@ SongMixer::Levels SongMixer::takeLevels()
     for (auto& b : buses)
         levels.buses.push_back (std::exchange (b.level, {}));
     levels.main = std::exchange (mainLevel, {});
+    levels.left = std::exchange (mainLeft, 0.0);
+    levels.right = std::exchange (mainRight, 0.0);
+    levels.shared = std::exchange (mainShared, 0.0);
     return levels;
 }
 
@@ -469,8 +473,10 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
     for (auto& t : tracks)
     {
         const bool on = t->audible && ! t->leaving && t->joined, wasSounding = t->isSounding();
-        const float target[] = { on ? t->wantedLeft : 0.0f, on ? t->wantedRight : 0.0f };
-        const float before[] = { moves (std::exchange (t->left, target[0]), target[0]), moves (std::exchange (t->right, target[1]), target[1]) };
+        const auto target = on ? t->wanted : Track::Gains {};
+        const auto before = std::exchange (t->now, target);
+        for (size_t i = 0; i < target.size(); ++i)
+            moves (before[i], target[i]);
         if ((! wasSounding && ! t->isSounding()) || t->length < 0 || t->unreadable)
             continue;
         single.clear();
@@ -479,9 +485,16 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
         {
             const auto at = (int) (pos % bufferSize);
             const auto n = (int) juce::jmin (last - pos, (juce::int64) (bufferSize - at));
-            const auto gainAt = [&] (int ch, juce::int64 p) { return before[ch] + (target[ch] - before[ch]) * (float) (p - position) / (float) num; };
-            for (int ch = 0; ch < 2; ++ch)
-                single.addFromWithRamp (ch, (int) (pos - position), t->buffer.getReadPointer (ch, at), n, gainAt (ch, pos), gainAt (ch, pos + n));
+            const auto add = [&] (size_t gain, int to, int source)
+            {
+                const auto at0 = [&] (juce::int64 p) { return before[gain] + (target[gain] - before[gain]) * (float) (p - position) / (float) num; };
+                if (gain < 2 || ! juce::exactlyEqual (before[gain], 0.0f) || ! juce::exactlyEqual (target[gain], 0.0f))
+                    single.addFromWithRamp (to, (int) (pos - position), t->buffer.getReadPointer (source, at), n, at0 (pos), at0 (pos + n));
+            };
+            add (0, 0, 0);
+            add (1, 1, 1);
+            add (2, 0, 1);
+            add (3, 1, 0);
             pos += n;
         }
         measure (t->level, single, num);
@@ -499,6 +512,13 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
     }
     scratch.applyGainRamp (0, num, moves (std::exchange (mainGain, mainTarget), mainTarget), mainTarget);
     measure (mainLevel, scratch, num);
+    const auto *l = scratch.getReadPointer (0), *r = scratch.getReadPointer (1);
+    for (int i = 0; i < num; ++i)
+    {
+        mainLeft += (double) l[i] * l[i];
+        mainRight += (double) r[i] * r[i];
+        mainShared += (double) l[i] * r[i];
+    }
     if (clips)
         for (int ch = 0; ch < 2; ++ch)
             juce::FloatVectorOperations::clip (scratch.getWritePointer (ch), scratch.getReadPointer (ch), -1.0f, 1.0f, num);

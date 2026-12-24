@@ -224,7 +224,7 @@ struct MixerView::Strip final : public juce::Component,
             g.fillRoundedRectangle (x - 2.5f, bar.getY(), 5.0f, bar.getHeight(), 2.5f);
             g.setFont (small);
             if (p.pan.getHeight() > 20)
-                g.drawText (panText (m.pan), p.pan.withTrimmedTop (13), juce::Justification::centred);
+                g.drawText (panText (m.pan) + widthText(), p.pan.withTrimmedTop (13), juce::Justification::centred);
         }
         if (kind != Kind::main)
         {
@@ -448,6 +448,7 @@ struct MixerView::Strip final : public juce::Component,
                     : part == Part::flipLeft || part == Part::flipRight
                                             ? String ("Polarity") + (isStereo() ? (part == Part::flipLeft ? " of the left side" : " of the right side") : "") + ". It goes into the exported file."
                     : part == Part::pan     ? "Pan: " + panText (stem().mix.pan) + ". Double-click for the middle."
+                                                  + (widthText().isEmpty() ? String() : "\nStereo width:" + widthText() + ". Set panning changes it.")
                     : part == Part::mute    ? String ("Mute (M). Also muted in the song file.")
                     : part == Part::solo    ? String ("Solo (S). Only for listening.")
                     : part == Part::fader   ? both
@@ -456,6 +457,13 @@ struct MixerView::Strip final : public juce::Component,
                                                   + inDecibels (juce::Decibels::gainToDecibels (stem().audio.peak) + stem().mix.trim) + " dB, after trim\nRight-click to choose a colour"
                     : kind == Kind::bus     ? String ("Right-click to choose a colour")
                                             : String());
+    }
+
+    /** Only when it isn't as it was recorded. */
+    String widthText() const
+    {
+        const auto width = stem().mix.width;
+        return stem().audio.channels != 2 || juce::exactlyEqual (width, 1.0f) ? String() : "  " + String (juce::roundToInt (width * 100.0f)) + "%";
     }
 
     void setFaders (float now)

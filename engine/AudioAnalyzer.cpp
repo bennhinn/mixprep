@@ -93,7 +93,7 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
     std::vector<float> channelPeaks (numChannels, 0.0f);
     std::vector<ClipDetector> clips (numChannels);
     LevelMeter meter (facts.sampleRate, facts.channels);
-    double sumSquares = 0, differenceSquares = 0;
+    double sumSquares = 0, sumSquaresRight = 0, sumProducts = 0, differenceSquares = 0;
     float differencePeak = 0;
     juce::int64 firstClip = -1;
     juce::uint64 hash = 14695981039346656037ull;    // FNV-1a
@@ -164,6 +164,8 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
                 differencePeak = juce::jmax (differencePeak, std::abs (d));
                 differenceSquares += (double) d * d;
                 sumSquares += (double) l[i] * l[i];
+                sumSquaresRight += (double) r[i] * r[i];
+                sumProducts += (double) l[i] * r[i];
             }
         }
     }
@@ -182,6 +184,10 @@ AudioFacts analyzeFile (const juce::File& file, juce::AudioFormatManager& format
 
     if (numChannels == 2)
     {
+        const auto length = (double) facts.lengthInSamples;
+        facts.leftPower = juce::jmax (0.0, sumSquares / length - facts.dcOffset[0] * facts.dcOffset[0]);
+        facts.rightPower = juce::jmax (0.0, sumSquaresRight / length - facts.dcOffset[1] * facts.dcOffset[1]);
+        facts.sharedPower = sumProducts / length - facts.dcOffset[0] * facts.dcOffset[1];
         facts.stereo = StereoKind::wide;
         if (! facts.isSilent())
         {

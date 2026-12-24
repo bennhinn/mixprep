@@ -40,6 +40,7 @@ the sound until you move it or press **Set levels**.
 | --- | --- | --- |
 | Trim | Gain staging, up to 24 dB either way | the exported file |
 | Ø | Flips polarity, for each side of a stereo stem | the exported file |
+| Width of a stereo stem | From mono to 150%, in **Set panning** | the exported file |
 | Pan, fader, mute | The static mix, also for buses and the main output | the song file |
 | Solo, Mono, Compare original | For listening | nowhere |
 
@@ -57,6 +58,18 @@ the sound until you move it or press **Set levels**.
     plug-ins changes. Off, the faders stay and the levels become a new starting balance.
   - The targets are general starting points, not rules. Averages are plain RMS, so a full-scale sine reads
     -3 dB; some meters show 3 dB more.
+- **Set panning** suggests a place between left and right for every stem, or the ones you select, and you
+  hear it right away. Nothing counts until you press **Use these places**.
+  - Kick, snare, bass and lead vocal stay in the middle. The two sides of one thing go opposite each other,
+    several of one kind (guitars, backing vocals) spread out evenly, and what stands alone goes where there is
+    room. Several microphones on one instrument share a place, and so do stems you link in the instrument menu.
+  - **Drummer** or **Audience** decides which side the hi-hat is on. **L C R** uses only fully left, the middle
+    and fully right.
+  - Drag a stem to its place; its other side moves along. Double-click for the suggestion. Places you had
+    chosen before stay.
+  - **Width** is for stereo stems. It is only suggested when a stem would get much quieter in mono, and it can't
+    make a mono stem stereo.
+  - The line at the bottom says whether one side is louder, and how much the mix loses in mono.
 - **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
 - Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.
@@ -107,7 +120,7 @@ It holds its own copy of the audio, up to 4 GB. Its tempo is 120, since stems do
 Exporting again replaces the last export in that folder. New files are finished and checked first.
 Files MixPrep didn't make stay, unless they have the same name as a new one.
 
-Files are copied byte for byte unless you trim them or flip their polarity in the mixer, or turn on:
+Files are copied byte for byte unless you trim them, flip their polarity or change their width in the mixer, or turn on:
 
 - `--mono`: stereo files whose two sides are the same become mono. Some DAWs play a centred
   mono file quieter than the same stereo file, depending on their pan law.
@@ -115,7 +128,7 @@ Files are copied byte for byte unless you trim them or flip their polarity in th
   and at least 0.5 s after each part, and skips a file when it isn't sure. It doesn't remove headphone bleed.
 
 Changed files are saved as WAV at the same sample rate and bit depth, or as 32-bit float when they are
-trimmed, so nothing is lost or clipped. Every exported file is
+trimmed or have another width, so nothing is lost or clipped. Every exported file is
 read back and compared with its original. `MixPrep report.txt` in the new folder lists it all.
 
 A `?` marks a group that is a guess. Files with no known word go to Unsorted.

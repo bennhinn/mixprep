@@ -2,6 +2,7 @@
 #include "ColourPicker.h"
 #include "Exporter.h"
 #include "LevelsView.h"
+#include "PanView.h"
 #include "MixerView.h"
 #include "Player.h"
 #include "SessionEditor.h"
@@ -77,10 +78,11 @@ private:
     void mixEdited (mixprep::Session previous);
     void toggleMute (const std::vector<int>& files);
     void chooseLevels();
-    void applyLevels();
+    void choosePlaces();
+    void applyTrying();
     /** Keeps the levels or puts everything back. Does nothing when they aren't being set. */
-    void closeLevels (bool keep);
-    bool levelling() const  { return beforeLevels != nullptr; }
+    void stopTrying (bool keep);
+    bool trying() const  { return beforeTrying != nullptr; }
     void checkPolarity();
     void showPolarityProblem();
     void answerPolarity (bool flip);
@@ -125,8 +127,10 @@ private:
     MixerView mixer;
     std::unique_ptr<mixprep::Session> beforeChange;     // while a knob or fader moves
     LevelsView levels;
+    PanView places;
+    bool placing = false;       // what is being tried is the panning, not the levels
     mixprep::LevelTargets targets;
-    std::unique_ptr<mixprep::Session> beforeLevels;     // while levels are being set
+    std::unique_ptr<mixprep::Session> beforeTrying;     // while levels are being set
     std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
@@ -143,7 +147,7 @@ private:
     juce::TextButton openButton { "Choose a folder" }, stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
-                     levelsButton { "Set levels" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" },
+                     levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ToggleButton songToggle { "Song file for Studio One" },
                        monoToggle { "Fake stereo to mono" },

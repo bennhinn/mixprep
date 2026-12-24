@@ -51,7 +51,7 @@ namespace
     struct Level
     {
         Level (const ExportedFile& job, int channel, bool sourceIsFloat)
-            : trimmed (! juce::exactlyEqual (job.trim, 0.0f)), isFloat (sourceIsFloat),
+            : trimmed (job.becomesFloat()), isFloat (sourceIsFloat),
               flipped (channel == 1 ? job.flippedRight : job.flippedLeft), gain (faderGain (job.trim) * (flipped ? -1.0f : 1.0f)) {}
 
         int apply (int raw) const
@@ -67,6 +67,29 @@ namespace
         bool trimmed, isFloat, flipped;
         float gain;
     };
+
+    /** Trim, polarity and width for a whole block. Writing and checking both use this. */
+    void applyLevels (const ExportedFile& job, std::vector<std::vector<int>>& data, int channels, int n, bool isFloat)
+    {
+        if (! job.changesLevel())
+            return;
+        for (int c = 0; c < channels; ++c)
+        {
+            const Level level (job, c, isFloat);
+            auto& d = data[(size_t) c];
+            std::transform (d.begin(), d.begin() + n, d.begin(), [&] (int raw) { return level.apply (raw); });
+        }
+        if (job.changesWidth() && channels == 2)
+        {
+            const WidthShares share (job.width);
+            for (size_t i = 0; i < (size_t) n; ++i)
+            {
+                const float left = asFloat (data[0][i]), right = asFloat (data[1][i]);
+                data[0][i] = asBits (left * share.own + right * share.other + 0.0f);
+                data[1][i] = asBits (right * share.own + left * share.other + 0.0f);
+            }
+        }
+    }
 
     /** Gain at a position inside a gap: a short fade at each edge, silence between.
         A gap that touches the start or end of the file needs no fade there. */
@@ -126,7 +149,7 @@ namespace
         const auto bits = (int) reader.bitsPerSample;
         const auto length = reader.lengthInSamples;
         const auto fade = (int64) (reader.sampleRate * fadeSeconds);
-        const bool isFloat = reader.usesFloatingPointData, trimmed = ! juce::exactlyEqual (job.trim, 0.0f);
+        const bool isFloat = reader.usesFloatingPointData, trimmed = job.becomesFloat();
 
         std::unordered_map<String, String> metadata;
         for (auto& key : reader.metadataValues.getAllKeys())
@@ -170,13 +193,7 @@ namespace
                 }
             });
 
-            if (job.changesLevel())
-                for (int c = 0; c < outChannels; ++c)
-                {
-                    const Level level (job, c, isFloat);
-                    auto& data = block.data[(size_t) c];
-                    std::transform (data.begin(), data.begin() + n, data.begin(), [&] (int raw) { return level.apply (raw); });
-                }
+            applyLevels (job, block.data, outChannels, n, isFloat);
 
             std::vector<const int*> out (block.pointers.begin(), block.pointers.begin() + outChannels);
             out.push_back (nullptr);
@@ -192,7 +209,7 @@ namespace
         juce::WavAudioFormat wav;
         Reader result (wav.createReaderFor (written.createInputStream().release(), true));
         const auto outChannels = job.madeMono ? 1 : (int) source.numChannels;
-        const bool trimmed = ! juce::exactlyEqual (job.trim, 0.0f);
+        const bool trimmed = job.becomesFloat();
 
         if (result == nullptr || result->lengthInSamples != source.lengthInSamples
             || (int) result->numChannels != outChannels || result->bitsPerSample != (trimmed ? 32u : source.bitsPerSample)
@@ -214,12 +231,10 @@ namespace
                     for (auto& channel : block->data)
                         std::fill (channel.begin() + first, channel.begin() + last, 0);
             });
+            applyLevels (job, before.data, outChannels, n, source.usesFloatingPointData);
             for (size_t c = 0; c < (size_t) outChannels; ++c)
             {
-                const Level level (job, (int) c, source.usesFloatingPointData);
-                auto& expected = before.data[c];
-                if (job.changesLevel())
-                    std::transform (expected.begin(), expected.begin() + n, expected.begin(), [&] (int raw) { return level.apply (raw); });
+                const auto& expected = before.data[c];
                 const auto same = [&] (int a, int b) { return a == b || (trimmed && juce::exactlyEqual (asFloat (a), asFloat (b))); };   // -0 is 0
                 if (! std::equal (after.data[c].begin(), after.data[c].begin() + n, expected.begin(), same))
                     return "The audio changed where it shouldn't have";
@@ -354,7 +369,9 @@ namespace
         const bool silent = stem.audio.isSilent();
         const bool flipLeft = stem.mix.flipLeft && ! silent, flipRight = stem.audio.channels == 2 && stem.mix.flipRight && ! silent;
         const auto trim = silent ? 0.0f : stem.mix.trim;
-        const bool wantsLevel = flipLeft || flipRight || ! juce::exactlyEqual (trim, 0.0f);
+        // With the same audio on both sides, there is no width to change.
+        const auto width = silent || stem.audio.channels != 2 || (stem.audio.stereo == StereoKind::identical && flipLeft == flipRight) ? 1.0f : stem.mix.width;
+        const bool wantsLevel = flipLeft || flipRight || ! juce::exactlyEqual (trim, 0.0f) || ! juce::exactlyEqual (width, 1.0f);
         // With one side upside down, the two aren't the same any more.
         const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical && flipLeft == flipRight;
         const bool wantsMute = options.muteGaps && ! stem.audio.isSilent();
@@ -380,6 +397,7 @@ namespace
             }
             job.madeMono = wantsMono;
             job.trim = trim;
+            job.width = width;
             job.flippedLeft = flipLeft;
             job.flippedRight = flipRight;
 
@@ -400,6 +418,7 @@ namespace
                 job.madeMono = false;
                 job.muted.clear();
                 job.trim = 0;
+                job.width = 1;
                 job.flippedLeft = job.flippedRight = false;
             }
         }
@@ -442,8 +461,8 @@ ExportResult exportSession (const Session& session, const File& destination, con
         {
             ++total;
             // A FLAC or MP3 can grow when it is saved as WAV.
-            // Trimmed files are 32-bit.
-            const auto bits = juce::exactlyEqual (s.mix.trim, 0.0f) ? s.audio.bitDepth : 32;
+            // Trimmed files are 32-bit, and so are those with another width.
+            const auto bits = juce::exactlyEqual (s.mix.trim, 0.0f) && juce::exactlyEqual (s.mix.width, 1.0f) ? s.audio.bitDepth : 32;
             bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * s.audio.channels * bits / 8);
         }
     if (total == 0)

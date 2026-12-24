@@ -30,6 +30,7 @@ struct AudioFacts
     float hitLevel = -100;              // dBFS, how high most hits of a drum go
     int hits = 0;
     float range = 0;                    // dB between its quiet and loud parts
+    double leftPower = 0, rightPower = 0, sharedPower = 0;      // of a stereo file, without the DC offset; shared is the mean of left x right
     std::vector<double> dcOffset;       // per channel, 1.0 = full scale
     int clippedPlaces = 0;
     double firstClipSeconds = 0;

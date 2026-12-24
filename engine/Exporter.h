@@ -23,12 +23,15 @@ struct ExportedFile
     bool madeMono = false;
     std::vector<SampleRange> muted;
     float trim = 0;                     // dB, already in the exported audio, which is then 32-bit float
+    float width = 1;                    // of a stereo file; also in the audio, and also 32-bit float
     bool flippedLeft = false, flippedRight = false;
     juce::String note;                  // something the user asked for that couldn't be done
     juce::String error;                 // not empty = this file was not exported
 
     bool isExactCopy() const { return ! madeMono && muted.empty() && ! changesLevel(); }
-    bool changesLevel() const { return ! juce::exactlyEqual (trim, 0.0f) || flippedLeft || flippedRight; }
+    bool changesWidth() const { return ! juce::exactlyEqual (width, 1.0f); }
+    bool becomesFloat() const { return ! juce::exactlyEqual (trim, 0.0f) || changesWidth(); }
+    bool changesLevel() const { return becomesFloat() || flippedLeft || flippedRight; }
 };
 
 struct ExportResult
@@ -54,7 +57,7 @@ juce::File suggestExportFolder (const Session&);
     exported before are removed, files with the same names are replaced, and anything else in the
     folder is left alone. If an old file is in use, both exports are kept.
 
-    Every stem keeps its start point and length. Trim and polarity go into the exported files;
+    Every stem keeps its start point and length. Trim, polarity and width go into the exported files;
     faders, pan and mutes only into the song file. Files are copied byte for byte unless an option
     or the mix changes them, and every written file is read back and compared with its source. */
 ExportResult exportSession (const Session&, const juce::File& destination, const ExportOptions& = {});
