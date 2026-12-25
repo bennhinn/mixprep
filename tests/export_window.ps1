@@ -32,6 +32,20 @@ function Picture($name) {
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
     $image.Save((Join-Path $Pictures "$name.png"))
 }
+# How much of something is the blue of our own drawing of Studio Pro's logo. MixPrep's icon has no such blue.
+function Blue($thing) {
+    $at = $thing.Current.BoundingRectangle
+    $image = New-Object System.Drawing.Bitmap ([int] $at.Width), ([int] $at.Height)
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen([int] $at.X, [int] $at.Y, 0, 0, $image.Size)
+    $blue = 0; $all = 0
+    for ($x = 0; $x -lt $image.Width; $x += 3) {
+        for ($y = 0; $y -lt $image.Height; $y += 3) {
+            $c = $image.GetPixel($x, $y); $all++
+            if ($c.B -gt 170 -and $c.R -lt 90 -and $c.B -gt $c.G + 30) { $blue++ }
+        }
+    }
+    $blue / $all
+}
 function Find($name, $seconds = 20) {
     $named = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $name
     foreach ($i in 1..($seconds * 4)) {
@@ -131,6 +145,8 @@ try {
     Press "Export"
     Start-Sleep 2
     Picture "1 options"
+    $blue = Blue (Find "Studio Pro")
+    Check ($blue -lt 0.01) "the tile has the program's own icon ($blue)"
     Press "Export for Studio Pro"
     $null = Find "Open in Studio Pro" 40
     Start-Sleep 1
