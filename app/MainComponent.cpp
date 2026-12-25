@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "DemoSong.h"
 #include "Report.h"
 
 using namespace mixprep;
@@ -17,7 +18,7 @@ static ExportView::Options exportOptions (juce::PropertiesFile& settings)
     return o;
 }
 
-MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportView (dawIcons, exportOptions (p), progress)
+MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p.getFile().getParentDirectory()), home (dawIcons), exportView (dawIcons, exportOptions (p), progress)
 {
     title.setText ("MixPrep", juce::dontSendNotification);
     title.setFont (look::font (32.0f, true));
@@ -40,7 +41,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &openButton, &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &flipButton, &leaveButton, &checkButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -131,7 +132,6 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
     selectedButton.setTooltip ("Play only the stems you select in the list");
     songButton.setTooltip ("Play all stems together, with mute and solo in the list");
     checkButton.setTooltip ("Stems with a note, or where MixPrep isn't sure of the group");
-    openButton.onClick = [this] { chooseStems(); };
     targetButton.onClick = [this] { chooseDestination(); };
     exportButton.setButtonText ("Export");
     exportButton.setTooltip ("Choose where you mix, and what goes along (Ctrl+E)");
@@ -154,16 +154,6 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
     {
         worker.signalThreadShouldExit();
         setStatus ("Stopping after this file...", look::Tone::soft);
-    };
-
-    openingToggle.setToggleState (settings.getBoolValue ("opening", true), juce::dontSendNotification);
-    openingToggle.setTooltip ("Plays when MixPrep starts. A click or a key skips it.");
-    openingToggle.setMouseClickGrabsKeyboardFocus (false);
-    addAndMakeVisible (openingToggle);
-    openingToggle.onClick = [this]
-    {
-        settings.setValue ("opening", openingToggle.getToggleState());
-        playOpening();      // turning it on shows it
     };
 
     stems.onSelectionChange = [this] { updateDetails(); };
@@ -247,10 +237,8 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
             chooseColour (files, session->files[(size_t) files[0]].name.group, false, stemColour.getScreenBounds());
     };
     addChildComponent (stemColour);
-    appColour.setPalette();
-    appColour.setTooltip ("Choose a colour for MixPrep itself");
-    appColour.onClick = [this] { chooseAppColour(); };
-    addAndMakeVisible (appColour);
+    menuButton.onClick = [this] { showMenu(); };
+    addAndMakeVisible (menuButton);
     addAndMakeVisible (progressBar);
     addAndMakeVisible (themeSwitch);
     themeSwitch.onClick = [this]
@@ -299,6 +287,19 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
     };
     progressBar.setPercentageDisplay (false);
 
+    home.onOpen = [this] (const File& song) { load (song); };
+    home.onFind = [this] (const File& song) { findSong (song); };
+    home.onRemove = [this] (const File& song)
+    {
+        memory.remove (song);
+        setStatus (song.getFileName() + " is off the list. Its stems, exports and mix are still there.", look::Tone::text);
+        showSongs();
+        grabKeyboardFocus();
+    };
+    home.onChoose = [this] { chooseStems(); };
+    home.onDemo = [this] { openDemo(); };
+    addChildComponent (home);
+    home.toBehind (&stopButton);        // the progress goes in front of it
     addChildComponent (exportView);     // in front of everything
     exportView.onClose = [this] { closeExport(); };
     exportView.onExport = [this] { startExport(); };
@@ -329,6 +330,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
         if (settings.getValue ("daw").isEmpty() && ! busy && dawIcons.getFirstInstalled().isNotEmpty())
             exportView.setDaw (dawIcons.getFirstInstalled());
         exportView.repaint();
+        home.repaint();
     };
 
     setWantsKeyboardFocus (true);
@@ -338,6 +340,10 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportVie
         size = size.getIntersection (display->userBounds.toNearestInt().withZeroOrigin().withTrimmedBottom (40));
     setSize (size.getWidth(), size.getHeight());
     applyTheme();
+    Session colours;
+    applyGroupColours (colours, settings.getValue ("groupColours"));
+    look::setGroupColours (colours.groupColours);
+    showSongs();
     updateControls();
 }
 
@@ -375,7 +381,7 @@ void MainComponent::chooseAppColour()
         safe->applyTheme();
         return look::theme().accent;
     } };
-    ColourPicker::show (*this, appColour.getBounds(), { app });
+    ColourPicker::show (*this, menuButton.getBounds(), { app });
 }
 
 /** For these stems, or for a whole group. The other one is a click away. */
@@ -512,14 +518,14 @@ std::function<void (int, int, const String&)> MainComponent::progressReporter (c
             if (safe == nullptr || ! safe->busy || safe->worker.threadShouldExit())
                 return;
             safe->progress = (double) done / juce::jmax (1, total);
-            safe->setStatus (verb + ", " + String (100 * done / juce::jmax (1, total)) + "%:  " + name, look::Tone::text);
+            safe->setStatus (verb + ", " + String (100 * done / juce::jmax (1, total)) + "%" + (name.isEmpty() ? String() : ":  " + name), look::Tone::text);
         });
     };
 }
 
 void MainComponent::playOpening()
 {
-    if (! openingToggle.getToggleState() || ! systemWantsAnimations() || hasSession() || busy)
+    if (! settings.getBoolValue ("opening", true) || ! systemWantsAnimations() || hasSession() || busy)
         return;
     splash = std::make_unique<Splash>();
     const SafePointer<MainComponent> safe (this);
@@ -540,53 +546,68 @@ void MainComponent::playOpening()
         splash->grabKeyboardFocus();
 }
 
-void MainComponent::openFolder (const File& folder)
-{
-    if (busy)
-        return;
-    splash = nullptr;
-    stopTrying (false);
+void MainComponent::openFolder (const File& folder)     { load (folder); }
 
+void MainComponent::stopListening()
+{
+    stopTrying (false);
     listenToReference (false);
     follower.follow (nullptr, false);
     finalCheck.forgetChoice();
     stems.finishRenaming (true);
     exportView.setVisible (false);
     exportView.forgetResult();
-    dawIcons.find();
     loopStart = loopEnd = 0;
     loopButton.setToggleState (false, juce::dontSendNotification);
     applyLoop();
     player.reset();
     lastExport = File();
+}
+
+void MainComponent::load (const File& folder, const File& was, std::function<bool()> prepare)
+{
+    if (busy)
+        return;
+    splash = nullptr;
+    stopListening();
+    dawIcons.find();
     ScanOptions options;
     options.onProgress = progressReporter ("Checking");
     options.shouldStop = [this] { return worker.threadShouldExit(); };
 
-    start ("Looking for stems...", [safe = SafePointer<MainComponent> (this), this, folder, options]
+    start (prepare ? "Making the demo song..." : "Looking for stems...", [safe = SafePointer<MainComponent> (this), this, folder, was, prepare, options]
     {
-        auto result = std::make_shared<Session> (scanFolder (folder, NamingRules::builtIn(), options));
+        const bool ready = prepare == nullptr || prepare();
+        auto result = std::make_shared<Loaded>();
+        if (ready)
+            result->session = scanFolder (folder, NamingRules::builtIn(), options);
         const bool stopped = worker.threadShouldExit();
-        juce::MessageManager::callAsync ([safe, result, stopped]
+        result->suggested = result->session;
+        result->was = was;
+        if (! stopped && ! result->session.files.empty())
+            result->found = memory.open (result->session, was);
+        juce::MessageManager::callAsync ([safe, result, stopped, ready, folder]
         {
             if (safe == nullptr)
                 return;
             if (stopped)
                 safe->setStatus ("Stopped.", look::Tone::soft);
-            else if (result->files.empty())
-                safe->setStatus ("There are no audio files in " + result->folder.getFileName() + ".", look::Tone::warning);
+            else if (! ready)
+                safe->setStatus ("The demo song can't be written to " + folder.getFullPathName() + ".", look::Tone::error);
+            else if (result->session.files.empty())
+                safe->setStatus ("There are no audio files in " + folder.getFileName() + ".", look::Tone::warning);
             else
                 safe->showSession (std::move (*result));
             safe->finish();
             if (! stopped)
                 safe->stems.scrollToTop();      // only works once the list has its size
-            if (safe->isShowing() && ! safe->mixing())
+            if (safe->isShowing() && safe->hasSession() && ! safe->mixing())
                 safe->stems.focusList();        // so Space and the arrow keys work right away
         });
     });
 }
 
-void MainComponent::showSession (Session&& s)
+void MainComponent::showSession (Loaded&& loaded)
 {
     stems.setSession (nullptr);
     mixer.setSession (nullptr);
@@ -594,15 +615,13 @@ void MainComponent::showSession (Session&& s)
     problems.clear();
     mixer.setHighlighted ({});
     mixer.forgetPeak();
-    session = std::make_unique<Session> (std::move (s));
-    applyGroupColours (*session, settings.getValue ("groupColours"));
+    session = std::make_unique<Session> (std::move (loaded.session));
+    suggested = std::make_unique<Session> (std::move (loaded.suggested));
+    for (auto* s : { session.get(), suggested.get() })
+        applyGroupColours (*s, settings.getValue ("groupColours"));
     look::setGroupColours (session->groupColours);
-    suggested = std::make_unique<Session> (*session);
     undoSteps.clear();
     redoSteps.clear();
-    const bool restored = editsFile().existsAsFile() && applyEdits (*session, editsFile().loadFileAsString())
-                            && editsToJson (*session) != editsToJson (*suggested);
-    hasEdits = restored;
     checkButton.setToggleState (false, juce::dontSendNotification);
     stems.setOnlyToCheck (false);
     toldTooLoud = false;
@@ -611,13 +630,113 @@ void MainComponent::showSession (Session&& s)
     destination = suggestExportFolder (*session);
     updateCounts();
 
+    const bool hasChanges = editsToJson (*session) != editsToJson (*suggested);
     if (! session->issues.empty())
         setStatus (session->issues.front().message, look::Tone::warning);
-    else if (restored)
+    else if (loaded.found == SongMemory::Found::anotherSong)
+        setStatus ("These aren't the stems of " + loaded.was.getFileName() + ", so they start without its names and mix.", look::Tone::warning);
+    else if (loaded.found == SongMemory::Found::moved && hasChanges)
+        setStatus ("This song had another name or place. Your names and mix came along.", look::Tone::good);
+    else if (hasChanges)
         setStatus ("Your earlier changes to this folder are back. Reset removes them.", look::Tone::text);
     else
         setStatus ("Ready to export.\nYour original files are never changed.", look::Tone::soft);
     updateDetails();
+}
+
+//==============================================================================
+void MainComponent::showSongs()
+{
+    auto songs = memory.getSongs();
+    if (std::any_of (songs.begin(), songs.end(), [] (auto& s) { return s.isExported(); }))
+        dawIcons.find();
+    home.setSongs (std::move (songs));
+}
+
+void MainComponent::goHome()
+{
+    if (busy || ! hasSession())
+        return;
+    stopListening();
+    stemsButton.setToggleState (true, juce::sendNotificationSync);      // where the next song starts
+    stems.setSession (nullptr);
+    mixer.setSession (nullptr);
+    stems.forgetSolos();
+    problems.clear();
+    mixer.setHighlighted ({});
+    mixer.forgetPeak();
+    beforeChange = nullptr;
+    undoSteps.clear();
+    redoSteps.clear();
+    session = nullptr;
+    suggested = nullptr;
+    destination = File();
+    title.setText ("MixPrep", juce::dontSendNotification);
+    title.setTooltip ({});
+    setStatus ({}, look::Tone::soft);
+    showSongs();
+    updateControls();
+    if (isShowing())
+        grabKeyboardFocus();
+}
+
+void MainComponent::findSong (const File& song)
+{
+    auto start = song.getParentDirectory();
+    while (! start.isDirectory() && start != start.getParentDirectory())
+        start = start.getParentDirectory();
+    chooser = std::make_unique<juce::FileChooser> ("Where is " + song.getFileName() + " now?", start);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this, song] (const juce::FileChooser& c)
+    {
+        if (const auto folder = c.getResult(); folder.isDirectory())
+            load (folder, song);
+    });
+}
+
+void MainComponent::openDemo()
+{
+    const auto folder = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MixPrep demo song");
+    load (folder, {}, [folder, onProgress = progressReporter ("Making the demo song"), this]
+    {
+        return writeDemoSong (folder, [&] (int done, int total) { onProgress (done, total, {}); }, [this] { return worker.threadShouldExit(); });
+    });
+}
+
+void MainComponent::showMenu()
+{
+    juce::PopupMenu menu;
+    const SafePointer<MainComponent> safe (this);
+    const auto item = [&] (const String& name, void (MainComponent::*what)(), const String& key = {})
+    {
+        juce::PopupMenu::Item i (name);
+        i.shortcutKeyDescription = key;
+        i.action = [safe, what] { if (safe != nullptr) (*safe.*what)(); };
+        menu.addItem (std::move (i));
+    };
+    if (hasSession())
+    {
+        item ("Your songs", &MainComponent::goHome);
+        item ("Open another folder", &MainComponent::chooseStems, "Ctrl+O");
+        menu.addSeparator();
+    }
+    item ("Colour of the app", &MainComponent::chooseAppColour);
+    const bool opening = settings.getBoolValue ("opening", true);
+    menu.addItem ("Opening animation", true, opening, [safe, opening]
+    {
+        if (safe == nullptr)
+            return;
+        safe->settings.setValue ("opening", ! opening);
+        safe->playOpening();        // turning it on shows it
+    });
+    menuButton.setToggleState (true, juce::dontSendNotification);
+    menu.showMenuAsync (look::menuOptions (*this).withTargetComponent (menuButton).withMinimumWidth (230).withStandardItemHeight (34),
+                        [safe] (int) { if (safe != nullptr) safe->menuButton.setToggleState (false, juce::dontSendNotification); });
+}
+
+void MainComponent::activated()
+{
+    if (! hasSession() && ! busy)
+        home.lookForFolders();      // maybe a drive was connected, or a folder moved back
 }
 
 void MainComponent::updateCounts()
@@ -733,13 +852,7 @@ void MainComponent::saveEdits()
 {
     settings.setValue ("groupColours", groupColoursToJson (*session));     // these count for every song
     look::setGroupColours (session->groupColours);
-    const auto edits = editsToJson (*session);
-    hasEdits = edits != editsToJson (*suggested);
-
-    const auto file = editsFile();
-    const bool saved = hasEdits ? file.getParentDirectory().createDirectory() && file.replaceWithText (edits)
-                                : file.deleteFile();
-    if (saved)
+    if (memory.save (*session, editsToJson (*session) != editsToJson (*suggested)))
         setStatus (mixing() ? "Your mix is saved for this folder. Your original files are never changed."
                             : "Ready to export.\nYour original files are never changed.", look::Tone::soft);
     else
@@ -757,18 +870,16 @@ void MainComponent::sessionChanged (const std::vector<int>& selection)
     updateControls();
 }
 
-File MainComponent::editsFile() const
-{
-    const auto id = String::toHexString (session->folder.getFullPathName().hashCode64());
-    return settings.getFile().getSiblingFile ("Edits").getChildFile (id + ".json");
-}
-
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     const auto command = juce::ModifierKeys::commandModifier;
     if (exportView.isVisible() && ! (key == juce::KeyPress::spaceKey))
         return exportView.keyPressed (key);
-    if (key == juce::KeyPress ('z', command, 0))
+    if (home.isVisible() && home.keyPressed (key))
+        return true;
+    if (key == juce::KeyPress ('o', command, 0) && ! busy)
+        chooseStems();
+    else if (key == juce::KeyPress ('z', command, 0))
         swapSession (undoSteps, redoSteps);
     else if (key == juce::KeyPress ('y', command, 0) || key == juce::KeyPress ('z', command | juce::ModifierKeys::shiftModifier, 0))
         swapSession (redoSteps, undoSteps);
@@ -1472,6 +1583,8 @@ void MainComponent::showExportResult (const ExportResult& r)
     lastExport = r.folder;
     ExportView::Result shown;
     shown.daw = exportView.getOptions().daw;
+    if (r.succeeded())
+        memory.wasExported (*session, findDaw (shown.daw).id);
     shown.folder = r.folder;
     shown.songFile = r.songFile;
     shown.roughMix = r.roughMix;
@@ -1583,6 +1696,7 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
     statusTone = tone;
     if (busy)
         exportView.setMessage (text, tone);
+    home.setMessage (hasSession() ? String() : text, tone);
     status.setColour (juce::Label::textColourId, look::colourFor (tone));
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);
@@ -1647,8 +1761,10 @@ void MainComponent::updateDetails()
 void MainComponent::updateControls()
 {
     const bool loaded = hasSession();
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &stemsButton, &mixerButton, &undoButton, &resetButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &stemsButton, &mixerButton, &undoButton, &resetButton, &status })
         c->setVisible (loaded);
+    home.setVisible (! loaded);
+    home.setWorking (busy);
     for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
                                                              &showButton })
         c->setVisible (loaded && ! mixing());
@@ -1673,7 +1789,7 @@ void MainComponent::updateControls()
     exportView.setWorking (busy);
     if (exportView.isVisible() && ! busy)
         exportView.setSong (songToExport());
-    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &menuButton, &targetButton, &exportButton })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! trying() && ! undoSteps.empty());
     resetButton.setEnabled (! busy && ! trying() && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
@@ -1682,8 +1798,6 @@ void MainComponent::updateControls()
 
     progressBar.setVisible (busy);
     stopButton.setVisible (busy);
-    openButton.setVisible (loaded || ! busy);
-    openingToggle.setVisible (! loaded && ! busy);
     exportButton.setVisible (loaded && ! busy && ! trying());
     showButton.setEnabled (! busy && (lastExport.isDirectory() || destination.isDirectory()));
     target.setText ("Exports to " + destination.getFileName(), juce::dontSendNotification);
@@ -1707,40 +1821,32 @@ void MainComponent::resized()
     status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
     exportView.setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (24, 20);
-    themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
-    appColour.setBounds (themeSwitch.getX() - 42, themeSwitch.getY(), 32, 32);
-
-    if (! hasSession())
-    {
-        const auto panel = area.withSizeKeepingCentre (juce::jmin (620, area.getWidth()), juce::jmin (400, area.getHeight()));
-        glass.push_back (panel);
-        auto inside = panel.reduced (40, 34);
-        logo = inside.removeFromTop (72).withSizeKeepingCentre (72, 72);
-        inside.removeFromTop (106);             // the two lines of text
-        openButton.setBounds (inside.removeFromTop (66).withSizeKeepingCentre (240, 66));
-        auto working = openButton.getBounds().withSizeKeepingCentre (400, 60);
-        stopButton.setBounds (working.removeFromRight (100));
-        progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
-        inside.removeFromTop (14);
-        status.setBounds (inside);
-        openingToggle.setBounds (area.removeFromBottom (36).removeFromRight (222));
-        if (splash != nullptr)
-        {
-            splash->setBounds (getLocalBounds());
-            splash->setPlaces (panel, logo);
-        }
-        return;
-    }
 
     // Buttons are larger than they look, because they hold their own shadow.
     auto top = area.removeFromTop (52);
     logo = top.removeFromLeft (52);
     top.removeFromLeft (16);
-    top.removeFromRight (58 + 42 + 14);     // the theme switch and the app's colour
-    const bool narrow = getWidth() < 1120;      // the song's name needs the room more
-    openButton.setButtonText (narrow ? "Open..." : "Open another folder");
-    openButton.setBounds (top.removeFromRight (narrow ? 90 : 190).expanded (6, 4));
+    menuButton.setBounds (top.removeFromRight (50).expanded (6, 0));
+    top.removeFromRight (12);
+    themeSwitch.setBounds (top.removeFromRight (58).withSizeKeepingCentre (58, 32));
     top.removeFromRight (14);
+    if (! hasSession())
+    {
+        title.setBounds (top);
+        home.setBounds (area.withTrimmedTop (16));
+        for (auto& panel : home.getPanels())
+            glass.push_back (panel.translated (home.getX(), home.getY()));
+        auto working = home.getWorkingArea().translated (home.getX(), home.getY()).reduced (6, 0);
+        stopButton.setBounds (working.removeFromRight (100).withSizeKeepingCentre (106, 56));
+        progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
+        if (splash != nullptr)
+        {
+            splash->setBounds (getLocalBounds());
+            splash->setPlaces (glass, logo);
+        }
+        return;
+    }
+
     resetButton.setBounds (top.removeFromRight (84).expanded (6, 0));
     top.removeFromRight (10);
     undoButton.setBounds (top.removeFromRight (84).expanded (6, 0));
@@ -1917,15 +2023,7 @@ void MainComponent::paint (juce::Graphics& g)
     look::logo (g, logo);
 
     if (! hasSession())
-    {
-        auto text = glass.front().reduced (24, 0).withY (logo.getBottom() + 18).withHeight (46);
-        g.setFont (look::font (32.0f, true));
-        look::embossedText (g, dragging ? "Let go to open it" : "Drop a folder of stems here", text, juce::Justification::centred);
-        g.setFont (look::font (16.0f));
-        g.setColour (look::theme().soft);
-        g.drawText ("Your original files are never changed", text.translated (0, 40).withHeight (26), juce::Justification::centred);
         return;
-    }
 
     look::well (g, tabs, 23.0f, look::theme().groove);
     if (mixing() && status.getText().isNotEmpty())
@@ -1944,11 +2042,10 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::paintOverChildren (juce::Graphics& g)
 {
-    if (! dragging)
+    if (! dragging || ! hasSession())
         return;
     g.setColour (look::theme().accent);
-    for (auto& panel : hasSession() ? std::vector<juce::Rectangle<int>> { getLocalBounds().reduced (4) } : glass)
-        g.drawRoundedRectangle (panel.toFloat().reduced (2.0f), look::glassRadius - 2.0f, 4.0f);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (6.0f), look::glassRadius - 2.0f, 4.0f);
 }
 
 //==============================================================================
@@ -1962,12 +2059,23 @@ static File folderFrom (const juce::StringArray& paths)
 }
 
 bool MainComponent::isInterestedInFileDrag (const juce::StringArray& paths)  { return ! busy && ! paths.isEmpty() && ! exportView.isDraggingOut(); }
-void MainComponent::fileDragEnter (const juce::StringArray&, int, int)      { splash = nullptr; dragging = true; repaint(); }
-void MainComponent::fileDragExit (const juce::StringArray&)                 { dragging = false; repaint(); }
+void MainComponent::setDragging (bool is)
+{
+    dragging = is;
+    home.setDragging (is);
+    repaint();
+}
+
+void MainComponent::fileDragEnter (const juce::StringArray&, int, int)
+{
+    splash = nullptr;
+    setDragging (true);
+}
+
+void MainComponent::fileDragExit (const juce::StringArray&)     { setDragging (false); }
 
 void MainComponent::filesDropped (const juce::StringArray& paths, int, int)
 {
-    dragging = false;
-    repaint();
+    setDragging (false);
     openFolder (folderFrom (paths));
 }

@@ -37,7 +37,7 @@ namespace
                                { 270, 40, -8, 84 },  { 58, 150, 65, 62 },   { 354, 148, 12, 98 },
                                { 244, 122, -52, 66 }, { 130, 160, -30, 74 }, { 304, 172, 70, 64 } };
     constexpr float clipHeight = 26;
-    constexpr double balls = -110, glassAt = 620, stemsAt = 880, sortAt = 1520, logoAt = 2130, nameAt = 2480, leaveAt = 3180;
+    constexpr double shapesAt = -110, glassAt = 620, stemsAt = 880, sortAt = 1520, logoAt = 2130, nameAt = 2480, leaveAt = 3180;
 
     Image canvas (float width, float height, float scale)
     {
@@ -64,10 +64,13 @@ Splash::Splash()
     setTitle ("Opening animation. Press any key to skip it.");
 }
 
-void Splash::setPlaces (Rectangle<int> newGlass, Rectangle<int> newLogo)
+void Splash::setPlaces (const std::vector<Rectangle<int>>& newPanels, Rectangle<int> newLogo)
 {
-    glass = newGlass;
+    panels = newPanels;
     logo = newLogo;
+    const auto room = getLocalBounds().reduced (24, 20);
+    const auto width = juce::jmin (620, room.getWidth(), room.getHeight() * 420 / 288);
+    glass = room.withSizeKeepingCentre (width, width * 288 / 420);
     pictures = {};
     repaint();
 }
@@ -101,12 +104,12 @@ void Splash::prepare (float scale)
     pictures = {};
     pictures.scale = scale;
     const auto w = getWidth(), h = getHeight();
-    const auto places = look::ballPlaces ((float) w, (float) h);
-    for (int i = 0; i < 4; ++i)
-        pictures.balls[i] = picture (places[(size_t) i].getWidth(), places[(size_t) i].getHeight(), scale,
-                                     [&] (Graphics& g) { look::ball (g, places[(size_t) i].withZeroOrigin(), i); });
+    pictures.shapes = look::sceneParts (w, h, scale);
+    for (auto& s : pictures.shapes)
+        s.image = juce::NativeImageType().convert (s.image);
     pictures.frost = look::scene (w, h, scale, { Rectangle<int> (w, h).expanded (60) });
-    pictures.finished = look::scene (w, h, scale, { glass });
+    pictures.resting = look::scene (w, h, scale, { glass });
+    pictures.finished = look::scene (w, h, scale, panels);
 
     // Shadows are soft, so a small picture is enough.
     pictures.shadow = picture ((float) glass.getWidth() + 120.0f, (float) glass.getHeight() + 120.0f, 0.25f, [&] (Graphics& g)
@@ -127,7 +130,7 @@ void Splash::prepare (float scale)
 
 void Splash::paint (Graphics& g)
 {
-    if (glass.isEmpty())
+    if (panels.empty())
         return g.fillAll (look::theme().base);
     const auto scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
     if (! juce::approximatelyEqual (scale, pictures.scale))
@@ -135,11 +138,17 @@ void Splash::paint (Graphics& g)
     painted = true;
 
     // The glass at rest has a softer shadow, which comes in gradually.
-    const auto atRest = part (glassAt + 480, 200);
+    const auto atRest = part (glassAt + 480, 200), leaving = part (leaveAt, 300);
     if (atRest < 1)
         paintFalling (g);
-    g.setOpacity (atRest);
-    g.drawImageTransformed (pictures.finished, AffineTransform::scale (1.0f / scale));
+    const auto cover = [&] (const Image& image, float alpha)
+    {
+        g.setOpacity (alpha);
+        if (alpha > 0)
+            g.drawImageTransformed (image, AffineTransform::scale (1.0f / scale));
+    };
+    cover (pictures.resting, atRest);
+    cover (pictures.finished, leaving);
     g.setOpacity (1.0f);
     if (time >= stemsAt && time < logoAt)
         paintClips (g);
@@ -151,14 +160,12 @@ void Splash::paintFalling (Graphics& g)
 {
     const auto scale = pictures.scale;
     const auto toPixels = AffineTransform::scale (1.0f / scale);
-    g.fillAll (look::theme().base);
-    const auto places = look::ballPlaces ((float) getWidth(), (float) getHeight());
-    constexpr double delays[] = { 0, 80, 150, 210 };
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < (int) pictures.shapes.size(); ++i)
     {
-        const auto p = places[(size_t) i];
-        const auto up = falling (part (balls + delays[i], 760), p.getBottom() + 20.0f, 44.0f);
-        g.drawImageTransformed (pictures.balls[i], toPixels.translated (p.getX(), p.getY() - up));
+        const auto& s = pictures.shapes[(size_t) i];
+        const auto above = s.position.y + (float) s.image.getHeight() / scale;
+        const auto up = i == 0 ? 0.0f : falling (part (shapesAt + 26.0 * (i - 1), 760), above, 36.0f);
+        g.drawImageTransformed (s.image, toPixels.translated (s.position.x, s.position.y - up));
     }
 
     const auto t = part (glassAt, 520);

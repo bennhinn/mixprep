@@ -65,6 +65,12 @@ private:
             setVisible (true);
             setWindowIcon (*this);
         }
+        void activeWindowStatusChanged() override
+        {
+            DocumentWindow::activeWindowStatusChanged();
+            if (main != nullptr && isActiveWindow())
+                main->activated();
+        }
         void closeButtonPressed() override
         {
             settings.setValue ("window", getWindowStateAsString());

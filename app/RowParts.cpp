@@ -67,7 +67,7 @@ void showInstrumentMenu (juce::Component& owner, Rectangle<int> onScreen, const 
     }
     menu.addSeparator();
     menu.addSubMenu (linkTitle, others, others.getNumItems() > 0);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (onScreen).withDeletionCheck (owner));
+    menu.showMenuAsync (look::menuOptions (owner).withTargetScreenArea (onScreen));
 }
 
 String partnersOf (const Session& session, const StemFile& stem)

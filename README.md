@@ -10,7 +10,7 @@ Originals are never changed, and every stem keeps its start point and length.
 
 Open the latest successful run under **Actions**, download **MixPrep-Setup.exe** at the bottom of the page and
 start it. It installs MixPrep for your Windows user, without an administrator. Then drop a folder of stems
-into the window.
+into the window, or press **Try the demo song**.
 
 - Windows may say that it protected your PC, because the installer isn't signed yet. Choose **More info**, then
   **Run anyway**.
@@ -18,14 +18,28 @@ into the window.
 - To remove it, go to **Settings > Apps > Installed apps**. Your stems, exports and MixPrep settings stay.
 - **MixPrep-Windows** on the same page is the app without an installer, together with the command-line tool.
 
-In the app:
+### Home
+
+MixPrep opens with your songs: the ones you opened before, with whether they are exported, and for which DAW.
+
+- Click a song to go on with it. The names, groups, order, colours and mix you gave it come back.
+- **Changed since export** means that your names or mix, or the stems themselves, aren't the ones you exported.
+- Moved or renamed a song's folder? Open it from its new place, and your names and mix come along. MixPrep knows
+  the stems by their audio, so renamed files are fine too. **Find the folder** in the list does the same. A copy
+  of a song, with the first one still there, starts on its own.
+- Right-click a song to show its folder or take it off the list. That deletes nothing: open the folder again, and
+  everything is back.
+- **Try the demo song** makes a short song with untidy stems, in the folder *MixPrep demo song* in your Music folder.
+- The menu at the top right goes back to your songs, or opens another folder (Ctrl+O).
+
+### Stems
 
 - Double-click a name (or press F2) to change it.
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
-- The sun and moon at the top right switch between a light and a dark look. The dots next to them
-  choose a colour for the app itself.
+- The sun and moon at the top right switch between a light and a dark look. **Colour of the app** in the
+  menu next to them chooses a colour for the app itself.
 - The round dot next to a stem's name chooses a colour for that stem or its whole group. You can also
   right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
   file. A group keeps its colour in every song; a stem's own colour belongs to that folder.
@@ -40,7 +54,7 @@ In the app:
 - All stems of the folder stay ready while you change between the list, the mixer, **Selected** and **Song**, so
   nothing has to load again. When the time shows *Loading...*, playback waits for the drive, and MixPrep
   tells you when the drive is too slow for that many stems.
-- The opening animation can be skipped with a click or a key, and turned off on the start screen.
+- The opening animation can be skipped with a click or a key, and turned off in the menu.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions, or puts the mixer back at zero.
 
 ### Mixer

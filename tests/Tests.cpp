@@ -4,11 +4,13 @@
 #include "Panning.h"
 #include "Compare.h"
 #include "Daws.h"
+#include "DemoSong.h"
 #include "FinalCheck.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
+#include "SongMemory.h"
 #include "SongMixer.h"
 #include <functional>
 #include <iostream>
@@ -2786,8 +2788,234 @@ struct ScanTests : juce::UnitTest
     }
 };
 
+struct SongTests : juce::UnitTest
+{
+    SongTests() : UnitTest ("Songs") {}
+
+    const File temp = File::getSpecialLocation (File::tempDirectory).getChildFile ("mixprep songs " + String::toHexString (juce::Random::getSystemRandom().nextInt64()));
+    const NamingRules rules = NamingRules::builtIn();
+    using Found = SongMemory::Found;
+    using Files = std::vector<std::pair<const char*, float>>;       // a different level makes different audio
+
+    static void write (const File& file, float level, int seconds = 1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+        juce::AudioBuffer<float> audio (1, 8000 * seconds);
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample (0, i, level * std::sin ((float) i * 0.1f));
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (8000).withNumChannels (1).withBitsPerSample (16))
+            ->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+
+    File song (const String& name, const Files& files) const
+    {
+        const auto folder = temp.getChildFile (name);
+        for (auto& [file, level] : files)
+            write (folder.getChildFile (file), level);
+        return folder;
+    }
+
+    /** Opens it, changes a name and the mix, and keeps that. */
+    void prepare (const SongMemory& memory, const File& folder, const String& name)
+    {
+        auto s = scanFolder (folder, rules);
+        memory.open (s);
+        expectEquals (renameStem (s, 0, name), name);
+        s.files[0].mix.fader = -6;
+        s.mainFader = -1;
+        expect (memory.save (s, true));
+    }
+
+    Session open (const SongMemory& memory, const File& folder, Found expected, const File& was = {})
+    {
+        auto s = scanFolder (folder, rules);
+        const auto found = memory.open (s, was);
+        expect (found == expected, folder.getFileName() + ": " + String ((int) found) + " instead of " + String ((int) expected));
+        return s;
+    }
+
+    bool has (const SongMemory& memory, const File& folder) const
+    {
+        const auto songs = memory.getSongs();
+        return std::any_of (songs.begin(), songs.end(), [&] (auto& s) { return s.folder == folder; });
+    }
+
+    void runTest() override
+    {
+        const auto data = temp.getChildFile ("data");
+        const SongMemory memory (data);
+        const Files band { { "Kick.wav", 0.5f }, { "Bass.wav", 0.4f }, { "Lead Vox.wav", 0.3f } };
+
+        beginTest ("The list of songs");
+        {
+            expect (memory.getSongs().empty());
+            const auto one = song ("One", band), two = song ("Two", { { "Gtr.wav", 0.2f } });
+            open (memory, one, Found::nothing);
+            open (memory, two, Found::nothing);
+            auto songs = memory.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == two && songs[1].folder == one);
+            expectEquals (songs[1].numStems, 3);
+            expect (songs[1].parts.size() == 3 && songs[1].parts[0].group == "Drums" && songs[1].parts[2].group == "Vocals");
+            expect (! songs[0].isExported() && dayText (songs[0].opened, juce::Time::getCurrentTime()) == "today");
+
+            auto s = open (memory, one, Found::nothing);
+            memory.wasExported (s, "reaper");
+            songs = memory.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == one && songs[0].isExported() && ! songs[0].changedSinceExport() && songs[0].daw == "reaper");
+            s.files[1].mix.pan = 0.5f;
+            expect (memory.save (s, true) && memory.getSongs()[0].changedSinceExport());
+            s.files[1].mix.pan = 0;
+            expect (memory.save (s, false) && ! memory.getSongs()[0].changedSinceExport(), "put back");
+            s.fine.add ("something");       // makes no difference to the export
+            expect (memory.save (s, true) && ! memory.getSongs()[0].changedSinceExport());
+            write (one.getChildFile ("Bass.wav"), 0.45f);
+            open (memory, one, Found::changes);
+            expect (memory.getSongs()[0].changedSinceExport(), "another file");
+
+            memory.remove (one);
+            expect (! has (memory, one) && has (memory, two) && one.getChildFile ("Kick.wav").existsAsFile());
+            data.getChildFile ("Songs.json").replaceWithText ("{ not a list");
+            expect (has (memory, one) && ! has (memory, two), "what it knows from the changes");
+        }
+
+        beginTest ("Stopping while it is still looking for stems");
+        {
+            ScanOptions options;
+            int asked = 0;
+            options.shouldStop = [&] { return ++asked > 2; };
+            const auto s = scanFolder (song ("Stopped", band), rules, options);
+            expect (s.files.size() == 2 && ! s.files[0].audio.readable && asked == 3);
+        }
+
+        beginTest ("The names of days");
+        {
+            const juce::Time now (2026, 11, 25, 9, 30);         // a Friday; months count from 0
+            expectEquals (dayText (juce::Time (2026, 11, 25, 0, 5), now), String ("today"));
+            expectEquals (dayText (juce::Time (2026, 11, 26, 0, 5), now), String ("today"), "a clock that was wrong");
+            expectEquals (dayText (juce::Time (2026, 11, 24, 23, 55), now), String ("yesterday"));
+            expectEquals (dayText (juce::Time (2026, 11, 21, 12, 0), now), String ("on Monday"));
+            expectEquals (dayText (juce::Time (2026, 11, 19, 1, 0), now), String ("on Saturday"));
+            expectEquals (dayText (juce::Time (2026, 11, 18, 23, 0), now), String ("on 18 December"));
+            expectEquals (dayText (juce::Time (2025, 11, 31, 23, 0), now), String ("on 31 December 2025"));
+        }
+
+        beginTest ("A folder that was moved or renamed keeps its names and mix");
+        {
+            const auto before = song ("Old name", band);
+            prepare (memory, before, "Big kick");
+            memory.wasExported (open (memory, before, Found::changes), "studio");
+            const auto renamed = temp.getChildFile ("New name");
+            expect (before.moveFileTo (renamed));
+            const auto s = open (memory, renamed, Found::moved);
+            expect (s.files[0].name.cleanName == "Big kick" && juce::exactlyEqual (s.files[0].mix.fader, -6.0f) && juce::exactlyEqual (s.mainFader, -1.0f));
+            expect (! has (memory, before) && has (memory, renamed) && memory.getSongs()[0].isExported() && ! memory.getSongs()[0].changedSinceExport());
+            open (memory, renamed, Found::changes);
+
+            // Undoing them all counts too: they don't come back from the old place.
+            expect (memory.save (scanFolder (renamed, rules), false));
+            open (memory, renamed, Found::nothing);
+
+            // The old folder comes back, on a drive that wasn't connected for example. It has its own changes still.
+            const auto back = song ("Old name", band);
+            expectEquals (open (memory, back, Found::changes).files[0].name.cleanName, String ("Big kick"));
+        }
+
+        beginTest ("A copy, or another song with the same names, stays on its own");
+        {
+            const auto original = song ("Original", { { "Kick.wav", 0.11f }, { "Bass.wav", 0.12f } });
+            prepare (memory, original, "Mine");
+            expect (original.copyDirectoryTo (temp.getChildFile ("Copy")));
+            expectEquals (open (memory, temp.getChildFile ("Copy"), Found::nothing).files[0].name.cleanName, String ("Kick"));
+
+            expect (temp.getChildFile ("Away").createDirectory() && original.moveFileTo (temp.getChildFile ("Away").getChildFile ("Original")));
+            open (memory, song ("Same names", { { "Kick.wav", 0.21f }, { "Bass.wav", 0.22f } }), Found::nothing);
+            open (memory, song ("Mostly new", { { "Kick.wav", 0.11f }, { "Bass.wav", 0.12f }, { "a.wav", 0.31f }, { "b.wav", 0.32f }, { "c.wav", 0.33f } }), Found::nothing);
+            expect (has (memory, original));
+
+            // The user can say where it is. Then it only has to be the same song.
+            open (memory, song ("Not it", { { "Pad.wav", 0.41f } }), Found::anotherSong, original);
+            expect (has (memory, original) && has (memory, temp.getChildFile ("Not it")));
+            const auto there = song ("There", { { "Drums/Kick.wav", 0.11f }, { "Bass 2.wav", 0.12f } });
+            const auto s = open (memory, there, Found::moved, original);
+            expect (s.files[0].name.cleanName == "Mine" && juce::exactlyEqual (s.files[0].mix.fader, -6.0f), "files with another name are known by their audio");
+            expect (! has (memory, original));
+        }
+
+        beginTest ("Songs from before there was a list");
+        {
+            const SongMemory old (temp.getChildFile ("old data"));
+            const auto first = song ("First", band), second = song ("Second", { { "Kick.wav", 0.6f }, { "Gtr.wav", 0.7f } });
+            for (auto& folder : { first, second })
+            {
+                auto s = scanFolder (folder, rules);
+                s.files[0].mix.trim = 3;
+                auto text = juce::JSON::parse (editsToJson (s));
+                for (auto& stem : *text["stems"].getArray())
+                    stem.getDynamicObject()->removeProperty ("audio");       // it wasn't written then
+                expect (old.editsFile (folder).getParentDirectory().createDirectory() && old.editsFile (folder).replaceWithText (juce::JSON::toString (text)));
+            }
+            expect (suggestExportFolder (scanFolder (first, rules)).createDirectory());
+            auto songs = old.getSongs();
+            expect (songs.size() == 2 && ! songs[0].isExported() && ! songs[1].isExported());
+            for (auto& s : songs)
+            {
+                SongMemory::look (s);
+                expect (! s.missing && s.isExported() == (s.folder == first) && ! s.changedSinceExport(), s.folder.getFileName());
+            }
+            open (old, first, Found::changes);
+            songs = old.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == first && songs[0].isExported() && ! songs[0].changedSinceExport());
+
+            // Without the audio, the name of the folder has to be the same.
+            expect (second.moveFileTo (temp.getChildFile ("Renamed")));
+            auto gone = old.getSongs()[1];
+            SongMemory::look (gone);
+            expect (gone.folder == second && gone.missing);
+            const auto copy = temp.getChildFile ("Renamed for later");
+            expect (temp.getChildFile ("Renamed").copyDirectoryTo (copy));
+            open (old, temp.getChildFile ("Renamed"), Found::nothing);
+            expect (temp.getChildFile ("Elsewhere").createDirectory() && copy.moveFileTo (temp.getChildFile ("Elsewhere").getChildFile ("Second")));
+            expect (juce::exactlyEqual (open (old, temp.getChildFile ("Elsewhere").getChildFile ("Second"), Found::moved).files[0].mix.trim, 3.0f));
+        }
+
+        beginTest ("The demo song");
+        {
+            const auto folder = temp.getChildFile ("Demo");
+            expect (! writeDemoSong (folder, {}, [] { return true; }) && writeDemoSong (folder));
+            const auto s = scanFolder (folder, rules);
+            expectEquals ((int) s.files.size(), 17);
+            const auto stem = [&] (const char* name) -> const StemFile&
+            {
+                for (auto& f : s.files)
+                    if (f.name.cleanName == name)
+                        return f;
+                expect (false, String ("no ") + name);
+                return s.files.front();
+            };
+            for (auto& f : s.files)
+            {
+                expect (f.audio.readable && ! f.audio.isSilent() && f.audio.peak < 0.9f && f.audio.clippedPlaces == 0, f.relativePath);
+                expect (f.issues.empty() == (f.name.cleanName != "Rhodes Stereo"), f.relativePath + (f.issues.empty() ? String() : ": " + f.issues.front().message));
+            }
+            expect (stem ("Rhodes Stereo").audio.stereo == StereoKind::identical && stem ("Strings").audio.stereo == StereoKind::wide);
+            expect (stem ("Lead Vocal").name.group == "Vocals" && stem ("Strings").name.group == "Strings" && stem ("Snare Bottom").name.group == "Drums");
+            const auto problems = findPolarityProblems (s, {});
+            expect (problems.size() == 1);
+
+            write (folder.getChildFile ("01_KICK_IN.wav"), 0.5f);       // what is there stays
+            const auto time = folder.getChildFile ("01_KICK_IN.wav").getSize();
+            folder.getChildFile ("02_snare top.wav").deleteFile();
+            expect (writeDemoSong (folder) && folder.getChildFile ("01_KICK_IN.wav").getSize() == time && folder.getChildFile ("02_snare top.wav").existsAsFile());
+        }
+        temp.deleteRecursively();
+    }
+};
+
 static NameTests nameTests;
 static ScanTests scanTests;
+static SongTests songTests;
 
 struct ConsoleRunner : juce::UnitTestRunner
 {
@@ -2798,7 +3026,7 @@ int main()
 {
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &nameTests, &scanTests });
+    runner.runTests ({ &nameTests, &scanTests, &songTests });
 
     int passes = 0, failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

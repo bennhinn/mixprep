@@ -275,5 +275,5 @@ void ReferenceView::showMenu()
     menu.addSeparator();
     menu.addItem ("Add a song...", [safe] { if (safe != nullptr && safe->onAdd) safe->onAdd(); });
     menu.addItem ("Take this one off the list", [safe, i = references.getCurrentIndex()] { if (safe != nullptr && safe->onRemove) safe->onRemove (i); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (choice)).withDeletionCheck (*this));
+    menu.showMenuAsync (look::menuOptions (*this).withTargetScreenArea (localAreaToGlobal (choice)));
 }

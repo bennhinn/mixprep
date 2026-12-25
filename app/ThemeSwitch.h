@@ -16,6 +16,20 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
+/** Three lines. It is on while its menu is open. */
+class MenuButton final : public juce::Button
+{
+public:
+    MenuButton() : Button ("Menu")
+    {
+        setMouseClickGrabsKeyboardFocus (false);
+        setPaintingIsUnclipped (true);
+        setTooltip ("Menu");
+    }
+
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
 /** Makes the window's own title bar light or dark too, where the system can. */
 void setTitleBarDark (juce::Component& window, bool dark);
 
