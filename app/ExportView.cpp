@@ -62,7 +62,7 @@ void ExportView::DawTile::paintButton (Graphics& g, bool over, bool down)
     const auto clay = on ? look::mint : over ? t.key.interpolatedWith (juce::Colours::white, t.dark ? 0.12f : 0.3f) : t.key;
     look::clay (g, area, 20.0f, clay, on || down, 0.8f);
 
-    const bool detailed = juce::CharPointer_UTF8 (daw.detail).isEmpty() == false;
+    const bool detailed = *daw.detail != 0;
     const auto lines = detailed ? 34 : 19;
     auto inside = area.reduced (4, 0).withSizeKeepingCentre (area.getWidth() - 8, juce::jmin (area.getHeight() - 8, 50 + 5 + lines));
     const auto chip = inside.removeFromTop (inside.getHeight() - lines - 4);

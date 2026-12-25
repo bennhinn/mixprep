@@ -1720,12 +1720,14 @@ struct ScanTests : juce::UnitTest
             freshBoth();
             write ("Kick.wav", 1, n, sine (50, 0.9));
             write ("Snare.wav", 1, n / 2, noise());
-            write ("Gtr 6\" L.wav", 2, n, noise());
+            write ("Gtr L.wav", 2, n, noise());
             write ("Vox.wav", 1, n, sine (90, 0.4));
             auto s = scan();
             for (auto& f : s.files)
                 if (f.name.group == "Drums")
                     f.mix = { 0, -6.0f, -0.5f };
+                else if (f.name.group == "Guitars")
+                    f.name.cleanName = "Gtr 6\" L";        // Windows allows no file with such a name
             s.files.back().mix.mute = true;
             s.buses["Drums"] = { -3.0f, false };
             s.mainFader = 2.0f;
@@ -1764,6 +1766,7 @@ struct ScanTests : juce::UnitTest
             expectEquals (openTracks, 0);
             expectEquals (tracks.joinIntoString (", "), String ("\"Drums\" 0.708 0.00 1.00 1 1, \"Kick\" 0.501 -0.50 1.41 0 0, \"Snare\" 0.501 -0.50 1.41 2 -1, "
                                                                 "\"Guitars\" 1.000 0.00 1.00 1 1, ") + tracks[4] + ", \"Vocals\" 1.000 0.00 1.00 1 1, \"Vocal\" 1.000 0.00 1.41 muted 2 -1");
+            expect (tracks[4].startsWith ("'Gtr 6\" L'"), tracks[4]);
             expect (lines.contains ("  MASTER_VOLUME 1.25892544 0 -1 -1 1") || lines.joinIntoString ("|").contains ("MASTER_VOLUME 1.2589"));
             expect (lines.contains ("    PEAKCOL " + String (0x1302010)), "red and blue change places");
 
