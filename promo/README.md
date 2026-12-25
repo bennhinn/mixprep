@@ -43,6 +43,19 @@ Pictures and sound together:
 cd promo/film && ../.venv/bin/python assemble.py final MixPrep-promo.mp4 1920 1080
 ```
 
+## Make it on GitHub, much faster
+
+The workflow **Promo film** divides the frames over 18 of GitHub's machines and puts the film together at the end.
+That is free while this repository is public. There are 20 machines at a time, and the app's own builds use the
+same ones.
+
+- **Start it:** on `main`, with **Run workflow** on the Actions page. On another branch, push a change to
+  `promo/render.json`.
+- **Get the film:** at the bottom of the finished run's page, under Artifacts, for 14 days.
+- **Settings:** `render.json` has the width of the pictures, the samples for each pixel, and the number of
+  machines. 1600 and 6 is the film as it was first made. For a quick look, take 480 and 2.
+- **A part that failed:** **Re-run failed jobs** on the run's page, within a day. The other parts stay.
+
 ## Change something
 
 - **A headline:** change its text in the `letters('...')` line of that scene. Look at a frame with
@@ -61,9 +74,7 @@ the window and what it found out about each stem: names, groups, colours, levels
 uses `capture/shots/list_empty_light.png` and `mixed.json`. The words in `s6.py` were copied by hand from
 `checks.json`.
 
-These come from version 0.23. Version 0.24 finds the same names, groups, levels and check results, but its
-export panel is different: the button that says **Export 20 stems** in `s7.py` now says **Export** and opens a
-window, and the switches at the right edge of `s3.py` have moved there.
+These come from version 0.26. The button **Export stems** in `s7.py` is the one in the export window.
 
 To take the pictures again on Linux:
 

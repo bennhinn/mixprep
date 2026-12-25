@@ -1,9 +1,10 @@
 """Looks for a broken frame in a finished render: one unlike both its neighbours, though those two are alike (a number well over 1).
 python check_frames.py <frames dir>"""
-import sys,cv2,numpy as np
+import sys,os,cv2,numpy as np
 from concurrent.futures import ThreadPoolExecutor
-L={**{f's{i}':72 for i in range(1,8)},'s8':74}
-def rd(a): return cv2.resize(cv2.imread(f'{sys.argv[1]}/{a[0]}_{a[1]:03d}.png'),(400,225),interpolation=cv2.INTER_AREA).astype('f4')
+from split import LEN as L
+EXT='jpg' if any(x.endswith('.jpg') for x in os.listdir(sys.argv[1])) else 'png'
+def rd(a): return cv2.resize(cv2.imread(f'{sys.argv[1]}/{a[0]}_{a[1]:03d}.{EXT}'),(400,225),interpolation=cv2.INTER_AREA).astype('f4')
 with ThreadPoolExecutor(3) as ex:
     for s,n in L.items():
         x=list(ex.map(rd,[(s,f) for f in range(n)])); m=np.array([i.mean() for i in x]); d=np.array([np.abs(b-a).mean() for a,b in zip(x,x[1:])])

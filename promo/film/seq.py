@@ -2,8 +2,8 @@
 python seq.py <out> <width> <samples> <step> <offset> shot[:from-to] ..."""
 import sys,os,time,importlib; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import kit,bpy
+from split import LEN
 out,w,spp,step,off=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5]); os.makedirs(out,exist_ok=True)
-LEN={'s1':72,'s2':72,'s3':72,'s4':72,'s5':72,'s6':72,'s7':72,'s8':74}
 for a in sys.argv[6:]:
     s,_,r=a.partition(':'); lo,hi=[int(x) for x in r.split('-')] if r else (0,LEN[s]); todo=[f for f in range(lo,hi) if f%step==off and not os.path.exists(f'{out}/{s}_{f:03d}.png')]
     if not todo: continue

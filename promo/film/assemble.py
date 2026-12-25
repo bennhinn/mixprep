@@ -5,10 +5,11 @@ from scipy.ndimage import gaussian_filter
 from concurrent.futures import ThreadPoolExecutor
 d,out,W,H=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4]); step=int(sys.argv[5]) if len(sys.argv)>5 else 1; crf=sys.argv[6] if len(sys.argv)>6 else '16'
 SHOTS=[('s%d'%i,72) for i in range(1,8)]+[('s8',120)]; DARK={'s4','s5'}
+EXT='jpg' if any(x.endswith('.jpg') for x in os.listdir(d)) else 'png'
 def path(s,f):
     f=min(f,73 if s=='s8' else 71); f-=f%step
-    while f>0 and not os.path.exists(f'{d}/{s}_{f:03d}.png'): f-=1
-    return f'{d}/{s}_{f:03d}.png'
+    while f>0 and not os.path.exists(f'{d}/{s}_{f:03d}.{EXT}'): f-=1
+    return f'{d}/{s}_{f:03d}.{EXT}'
 yy,xx=np.mgrid[0:H,0:W]; vig=((xx/W-.5)**2*1.1+(yy/H-.5)**2*1.1)[...,None]
 rng=np.random.default_rng(1); GR=[rng.normal(0,1,(H,W,1)).astype('f4') for _ in range(5)]
 import cv2; cv2.setNumThreads(1)

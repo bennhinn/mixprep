@@ -15,3 +15,5 @@ film/stills/
 film/final/
 *.mp4
 .venv/
+film/frames/
+film/packed/

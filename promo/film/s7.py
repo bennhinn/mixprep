@@ -6,7 +6,7 @@ def build():
     obj(slab(200,200,.4,.1,.05,2,2),(paper('#fbf0ea'),),(0,0,-.4))
     obj(slab(40,16,.10,.5,.03),(paper('#ffc0af','#ff9d87',angle=10),),(-2,-12,.0),(0,0,-5)); obj(slab(26,26,.10,.5,.03),(paper('#d4d7fa','#bcc1f5'),),(20,10,.03),(0,0,-12)); obj(slab(26,20,.10,.5,.03),(paper('#c9efe9','#a4e0d9'),),(-19,12,.06),(0,0,9)); obj(slab(16,12,.1,.5,.03),(paper('#ffe6b0','#ffd77f'),),(26.5,-13.5,.09),(0,0,17))
     press=8
-    p=label('export','Export 20 stems',13.6,3.0,CORAL,'#5c1a0b',1.36,align='center',heavy=True); bt=obj(slab(13.6,3.0,1.15,1.49,.5),(clay(CORAL),picture(p,.42,.5)),(-8.4,-8.0,.12))
+    p=label('export','Export stems',13.6,3.0,CORAL,'#5c1a0b',1.36,align='center',heavy=True); bt=obj(slab(13.6,3.0,1.15,1.49,.5),(clay(CORAL),picture(p,.42,.5)),(-8.4,-8.0,.12))
     @on
     def pushed(f): d=math.sin(math.pi*part(f,press-3,8)); bt.scale=(1+.03*d,1+.03*d,1-.55*d)
     for k,g in enumerate(G):

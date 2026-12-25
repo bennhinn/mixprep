@@ -27,7 +27,7 @@ def build(dur=72):
     win=empty((0,0,.1)); obj(slab(36,23.6,.35,.7,.12),(clay('#fbdccd'),picture(TEX+'win.png',.4,.5)),parent=win)
     def panel(n,x0,y0,x1,y1,z=.35,t=.28):
         p=crop('list_empty_light',(x0,y0,x1,y1),n); return obj(slab((x1-x0)/U,(y1-y0)/U,t,.70,.10),(clay('#fff1ea'),picture(p,.35,.7)),(X((x0+x1)/2),Y((y0+y1)/2),z),parent=win)
-    panel('pl',24,88,1054,924); panel('pr1',1072,88,1416,562); panel('pr2',1072,578,1416,924)
+    panel('pl',24,88,1054,924); panel('pr1',1072,88,1416,676); panel('pr2',1072,692,1416,924)
     z=.35+.28
     ss=[s for s in stems()]; order=sorted(range(20),key=lambda i: ss[i]['raw'].lower()); start={i:k for k,i in enumerate(order)}
     rng=np.random.default_rng(3); rows=[]
