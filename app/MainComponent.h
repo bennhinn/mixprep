@@ -10,21 +10,23 @@
 #include "MixerView.h"
 #include "Player.h"
 #include "SessionEditor.h"
+#include "SettingsView.h"
 #include "Splash.h"
 #include "StemList.h"
 #include "ThemeSwitch.h"
 #include "WaveView.h"
 
 class MainComponent final : public juce::Component,
-                            public juce::FileDragAndDropTarget
+                            public juce::FileDragAndDropTarget,
+                            private juce::DarkModeSettingListener
 {
 public:
     explicit MainComponent (juce::PropertiesFile&);
     ~MainComponent() override;
 
     void openFolder (const juce::File&);
-    /** The opening animation, unless it is turned off here or in the system. */
-    void playOpening();
+    /** Goes on with the last song when that is wanted, or shows the songs. */
+    void begin();
     /** The window came back to the front. */
     void activated();
 
@@ -66,7 +68,7 @@ private:
     {
         mixprep::Session session, suggested;
         mixprep::SongMemory::Found found = mixprep::SongMemory::Found::nothing;
-        juce::File was;
+        juce::File was, destination;
     };
     /** Opens a folder. It can be the new place of a song, and something may have to be done first. */
     void load (const juce::File& folder, const juce::File& was = {}, std::function<bool()> prepare = {});
@@ -79,6 +81,13 @@ private:
     void findSong (const juce::File& song);
     void openDemo();
     void showMenu();
+    /** The opening animation, unless it is turned off here or in the system. */
+    void playOpening();
+    /** The settings cover everything else too. */
+    void showSettings();
+    void closeSettings();
+    SettingsView::Values settingsValues() const;
+    void updateSettings();
     /** The window for exporting covers everything else. */
     void showExport();
     void closeExport();
@@ -131,6 +140,10 @@ private:
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
+    /** Where a song is exported to until the user picks another place for it. This can take a while. */
+    juce::File usualDestination (const mixprep::Session&) const;
+    void chooseExportFolder();
+    void setExportFolder (const juce::File&);
     void renameStem (int file, const juce::String& name);
     void moveStems (const std::vector<int>& files, const juce::String& group, int before);
     void edited (mixprep::Session previous, const std::vector<int>& selection);
@@ -145,8 +158,12 @@ private:
     void updateDetails();
     void setStatus (const juce::String&, look::Tone);
     void setDragging (bool);
+    SettingsView::Look chosenLook() const;
+    void setLook (SettingsView::Look);
+    void darkModeSettingChanged() override;
     void applyTheme();
-    void chooseAppColour();
+    /** For every song, also the one that is open. It isn't a step to undo. */
+    void changeGroupColours (const std::function<void (mixprep::Session&)>&, bool keep);
     void chooseColour (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> onScreen);
     void showColours();
     void applyThemeToWindow();
@@ -189,6 +206,7 @@ private:
     bool toldTooLoud = false;
     ThemeSwitch themeSwitch;
     MenuButton menuButton;
+    SignButton settingsButton { "Settings", SignButton::gear };       // on the start screen, where there is no menu
     ColourDot stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
@@ -208,6 +226,7 @@ private:
     DawIcons dawIcons;
     HomeView home;
     ExportView exportView;
+    SettingsView settingsView;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Splash> splash;
     Worker worker;      // last, so it stops before anything it uses goes away

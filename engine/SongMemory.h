@@ -64,6 +64,8 @@ public:
     void wasExported (const Session&, const juce::String& daw) const;
     /** Takes a song off the list. Its stems, exports and changes stay. */
     void remove (const juce::File& song) const;
+    /** The same for all of them. */
+    void clear() const;
 
     juce::File editsFile (const juce::File& song) const;
 

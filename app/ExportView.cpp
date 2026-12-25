@@ -39,70 +39,12 @@ namespace
             for (int i = 0; i < 4; ++i)
                 bar (7, 9 + 7.6f * (float) i, width * (i == 3 ? 0.6f : 1.0f), 3.4f, i == 0 ? look::coral : look::ink.withAlpha (0.45f));
     }
-
-    void focusRing (Graphics& g, Rectangle<int> area, float radius)
-    {
-        g.setColour (look::theme().text);
-        g.drawRoundedRectangle (area.toFloat().reduced (1.0f), radius, 2.0f);
-    }
 }
 
 bool ExportView::Song::operator== (const Song& o) const
 {
     return name == o.name && fakeStereo == o.fakeStereo && folder == o.folder && replaces == o.replaces
            && std::equal (stems.begin(), stems.end(), o.stems.begin(), o.stems.end(), [] (auto& a, auto& b) { return a.colour == b.colour && juce::exactlyEqual (a.seconds, b.seconds); });
-}
-
-//==============================================================================
-void ExportView::DawTile::paintButton (Graphics& g, bool over, bool down)
-{
-    const auto& t = look::theme();
-    const bool on = getToggleState();
-    const auto area = getLocalBounds().reduced (6);         // the rest is for its shadow
-    const auto clay = on ? look::mint : over ? t.key.interpolatedWith (juce::Colours::white, t.dark ? 0.12f : 0.3f) : t.key;
-    look::clay (g, area, 20.0f, clay, on || down, 0.8f);
-
-    const bool detailed = *daw.detail != 0;
-    const auto lines = detailed ? 34 : 19;
-    auto inside = area.reduced (4, 0).withSizeKeepingCentre (area.getWidth() - 8, juce::jmin (area.getHeight() - 8, 50 + 5 + lines));
-    const auto chip = inside.removeFromTop (inside.getHeight() - lines - 4);
-    icons.drawChip (g, chip.withSizeKeepingCentre (juce::roundToInt ((float) chip.getHeight() * 1.2f), chip.getHeight()), daw.id);
-    inside.removeFromTop (4);
-    g.setColour (on ? look::ink : t.text);
-    g.setFont (look::font (14.0f, true));
-    g.drawFittedText (daw.name, inside.removeFromTop (18), juce::Justification::centred, 1, 0.8f);
-    if (detailed)
-    {
-        g.setFont (look::font (12.0f));
-        g.setColour (on ? look::ink.withAlpha (0.85f) : t.soft);
-        g.drawFittedText (daw.detail, inside, juce::Justification::centredTop, 1, 0.8f);
-    }
-    if (hasKeyboardFocus (false))
-        focusRing (g, area, 19.0f);
-}
-
-void ExportView::Switch::paintButton (Graphics& g, bool, bool)
-{
-    auto area = getLocalBounds();
-    const auto track = area.removeFromLeft (52).withSizeKeepingCentre (52, 28);
-    const bool on = getToggleState();
-    Graphics::ScopedSaveState state (g);
-    if (! isEnabled())
-        g.beginTransparencyLayer (0.5f);
-    look::well (g, track, 14.0f, on ? look::mint : look::theme().off);
-    look::clay (g, Rectangle<int> (22, 22).withPosition (on ? track.getRight() - 25 : track.getX() + 3, track.getY() + 3), 11.0f, look::cream, false, 0.4f);
-    area.removeFromLeft (14);
-    area = area.withSizeKeepingCentre (area.getWidth(), juce::jmin (area.getHeight(), 40));
-    g.setColour (look::theme().text);
-    g.setFont (look::font (15.0f, true));
-    g.drawFittedText (getName(), area.removeFromTop (area.getHeight() / 2), juce::Justification::centredLeft, 1, 0.8f);
-    g.setColour (look::theme().soft);
-    g.setFont (look::font (13.0f));
-    g.drawFittedText (detail, area, juce::Justification::centredLeft, 1, 0.8f);
-    if (! isEnabled())
-        g.endTransparencyLayer();
-    if (hasKeyboardFocus (false))
-        focusRing (g, track, 13.0f);
 }
 
 //==============================================================================
@@ -413,16 +355,8 @@ bool ExportView::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::escapeKey && ! working)
         backButton.triggerClick();
-    else if (key.isKeyCode (juce::KeyPress::tabKey))
-    {
-        // It never goes to what is behind this window.
-        if (const auto all = createKeyboardFocusTraverser()->getAllComponents (this); ! all.empty())
-        {
-            const auto num = (int) all.size(), now = (int) (std::find (all.begin(), all.end(), getCurrentlyFocusedComponent()) - all.begin());
-            const bool back = key.getModifiers().isShiftDown();
-            all[(size_t) (now == num ? (back ? num - 1 : 0) : (now + (back ? num - 1 : 1)) % num)]->grabKeyboardFocus();
-        }
-    }
+    else
+        stepWithin (*this, key);
     // Space goes on to the playback. The other keys are for what is behind this window.
     return ! (key == juce::KeyPress::spaceKey);
 }

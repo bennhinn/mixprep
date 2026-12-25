@@ -12,6 +12,7 @@
 #include "SessionEditor.h"
 #include "SongMemory.h"
 #include "SongMixer.h"
+#include "SoundOutput.h"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -2980,6 +2981,46 @@ struct SongTests : juce::UnitTest
             expect (juce::exactlyEqual (open (old, temp.getChildFile ("Elsewhere").getChildFile ("Second"), Found::moved).files[0].mix.trim, 3.0f));
         }
 
+        beginTest ("Clearing the list");
+        {
+            const SongMemory other (temp.getChildFile ("cleared data"));
+            const auto folder = song ("Cleared", { { "Kick.wav", 0.61f }, { "Bass.wav", 0.62f } });
+            prepare (other, folder, "Mine");
+            other.clear();
+            expect (other.getSongs().empty(), "also not from the changes");
+            expectEquals (open (other, folder, Found::changes).files[0].name.cleanName, String ("Mine"), "names and mix stay");
+            expect (has (other, folder));
+        }
+
+        beginTest ("All exports in one folder");
+        {
+            const auto all = temp.getChildFile ("All exports");
+            Session one, two;
+            one.folder = temp.getChildFile ("Song A/Stems");
+            two.folder = temp.getChildFile ("Song B/Stems");
+            const auto name = String ("Stems - Mix Prep");
+            const auto export_ = [&] (const Session& s, const File& to)
+            {
+                expect (to.createDirectory());
+                ExportResult r;
+                r.folder = to;
+                expect (to.getChildFile ("MixPrep report.txt").replaceWithText (makeExportReport (s, r)));
+            };
+            expect (exportFolderIn (all, one) == all.getChildFile (name) && exportFolderIn (all, two) == all.getChildFile (name));
+            export_ (one, exportFolderIn (all, one));
+            expect (exportFolderIn (all, one) == all.getChildFile (name), "it replaces its own");
+            expect (exportFolderIn (all, two) == all.getChildFile (name + " 2"), "but not another song's");
+            export_ (two, exportFolderIn (all, two));
+            expect (exportFolderIn (all, two) == all.getChildFile (name + " 2"));
+
+            // Something else with that name isn't ours to replace. An empty folder is fine.
+            Session three;
+            three.folder = temp.getChildFile ("Three");
+            const auto usual = all.getChildFile ("Three - Mix Prep");
+            expect (usual.createDirectory() && exportFolderIn (all, three) == usual);
+            expect (usual.getChildFile ("mine.txt").replaceWithText ("x") && exportFolderIn (all, three) == all.getChildFile ("Three - Mix Prep 2"));
+        }
+
         beginTest ("The demo song");
         {
             const auto folder = temp.getChildFile ("Demo");
@@ -3013,20 +3054,250 @@ struct SongTests : juce::UnitTest
     }
 };
 
+/** Outputs that can be plugged in and out here. */
+struct MadeUpOutputs final : juce::AudioIODeviceType
+{
+    struct Output { String name; int channels = 2; double rate = 48000; bool busy = false; };
+    struct Device final : juce::AudioIODevice
+    {
+        Device (MadeUpOutputs& o, const Output& u) : AudioIODevice (u.name, o.getTypeName()), owner (o), output (u) {}
+        ~Device() override { close(); }
+        juce::StringArray getOutputChannelNames() override      { juce::StringArray n; for (int i = 0; i < output.channels; ++i) n.add (String (i + 1)); return n; }
+        juce::StringArray getInputChannelNames() override       { return {}; }
+        juce::Array<double> getAvailableSampleRates() override  { return { 44100.0, 48000.0, 96000.0 }; }
+        juce::Array<int> getAvailableBufferSizes() override     { return { getDefaultBufferSize() }; }
+        int getDefaultBufferSize() override                     { return juce::roundToInt (output.rate / 100.0); }
+        String open (const juce::BigInteger&, const juce::BigInteger& outputs, double r, int) override
+        {
+            if (output.busy)
+                return "Couldn't open the output device!";
+            channels = outputs;
+            rate = r;
+            isIt = true;
+            return {};
+        }
+        void close() override                                   { stop(); isIt = false; }
+        bool isOpen() override                                  { return isIt; }
+        void start (juce::AudioIODeviceCallback* c) override    { callback = c; if (c != nullptr) { c->audioDeviceAboutToStart (this); owner.playing = this; } }
+        void stop() override
+        {
+            if (auto* c = std::exchange (callback, nullptr))
+                c->audioDeviceStopped();
+            if (owner.playing == this)
+                owner.playing = nullptr;
+        }
+        bool isPlaying() override                               { return callback != nullptr; }
+        String getLastError() override                          { return {}; }
+        int getCurrentBufferSizeSamples() override              { return getDefaultBufferSize(); }
+        double getCurrentSampleRate() override                  { return rate; }
+        int getCurrentBitDepth() override                       { return 32; }
+        juce::BigInteger getActiveOutputChannels() const override   { return channels; }
+        juce::BigInteger getActiveInputChannels() const override    { return {}; }
+        int getOutputLatencyInSamples() override                { return 0; }
+        int getInputLatencyInSamples() override                 { return 0; }
+        MadeUpOutputs& owner;
+        const Output output;
+        juce::AudioIODeviceCallback* callback = nullptr;
+        juce::BigInteger channels;
+        double rate = 0;            // 0 until it is opened, as on Windows
+        bool isIt = false;
+    };
+
+    MadeUpOutputs() : AudioIODeviceType ("Made up") {}
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool inputs) const override
+    {
+        juce::StringArray names;
+        for (auto& o : there)
+            if (! inputs)
+                names.add (o.name);
+        return names;
+    }
+    int getDefaultDeviceIndex (bool) const override             { return usual; }
+    int getIndexOfDevice (juce::AudioIODevice*, bool) const override    { return 0; }
+    bool hasSeparateInputsAndOutputs() const override           { return true; }
+    juce::AudioIODevice* createDevice (const String& name, const String&) override
+    {
+        for (auto& o : there)
+            if (o.name == name)
+                return new Device (*this, o);
+        return nullptr;
+    }
+    void change (std::vector<Output> now, int first = 0)
+    {
+        there = std::move (now);
+        usual = first;
+        callDeviceChangeListeners();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);     // for those that are told later
+    }
+
+    std::vector<Output> there;
+    int usual = 0;
+    Device* playing = nullptr;
+};
+
+struct OutputTests : juce::UnitTest
+{
+    OutputTests() : UnitTest ("Sound output") {}
+
+    struct Listener final : juce::AudioIODeviceCallback
+    {
+        void audioDeviceAboutToStart (juce::AudioIODevice*) override    { ++starts; }
+        void audioDeviceStopped() override                              { ++stops; }
+        int starts = 0, stops = 0;
+    };
+
+    void runTest() override
+    {
+        const juce::ScopedJuceInitialiser_GUI juceIsReady;
+        using Output = MadeUpOutputs::Output;
+        const Output speakers { "Speakers", 2, 48000 }, phones { "Headphones", 2, 44100 }, box { "USB interface", 8, 96000 }, busy { "Busy", 2, 48000, true };
+        auto own = std::make_unique<MadeUpOutputs>();
+        auto& outputs = *own;
+        outputs.there = { speakers, phones };
+        Listener listener;
+        SoundOutput output (listener, std::move (own));
+        int changes = 0;
+        output.onChange = [&] { ++changes; };
+        const auto plays = [&] (const char* name, int firstChannel, double rate)
+        {
+            const auto* d = outputs.playing;
+            expect (d != nullptr && d->output.name == name && d->channels.countNumberOfSetBits() == 2 && d->channels[firstChannel] && d->channels[firstChannel + 1]
+                    && juce::exactlyEqual (d->rate, rate), d == nullptr ? String ("nothing is open instead of ") + name : d->output.name + " at " + String (d->rate) + ", channels " + d->channels.toString (2));
+        };
+
+        beginTest ("The output that the system uses");
+        expect (! output.isOpen() && output.getNames() == juce::StringArray ({ "Speakers", "Headphones" }) && outputs.playing == nullptr);
+        expect (output.open().isEmpty() && output.isOpen());
+        plays ("Speakers", 0, 48000);           // at its own rate
+        const auto before = listener.starts;
+        expect (output.open().isEmpty() && listener.starts == before, "it goes on");
+        outputs.change ({ speakers, phones }, 1);
+        plays ("Headphones", 0, 44100);
+        expect (changes > 0 && output.getNames()[0] == "Headphones" && output.getTarget().name == "Headphones" && ! output.isMissing());
+        outputs.change ({ speakers });
+        plays ("Speakers", 0, 48000);
+
+        beginTest ("One that was chosen");
+        outputs.change ({ speakers, box });
+        plays ("Speakers", 0, 48000);
+        expect (output.describe ("USB interface").channels == 8 && juce::exactlyEqual (output.describe ("USB interface").rate, 96000.0) && output.describe ("Nothing").channels == 0);
+        output.choose ({ "USB interface", 1 });
+        plays ("USB interface", 2, 96000);
+        outputs.change ({ speakers, phones, box }, 1);
+        plays ("USB interface", 2, 96000);      // whatever the system uses
+        outputs.change ({ speakers });
+        plays ("Speakers", 0, 48000);
+        expect (output.isMissing() && output.getChoice().name == "USB interface");
+        outputs.change ({ speakers, box });
+        plays ("USB interface", 2, 96000);
+        expect (! output.isMissing());
+        output.choose ({ "USB interface", 4 });
+        plays ("USB interface", 0, 96000);      // it has no such pair
+        output.choose ({});
+        plays ("Speakers", 0, 48000);
+
+        beginTest ("When it can't be opened");
+        outputs.change ({ speakers, busy });
+        output.choose ({ "Busy", 0 });
+        expect (! output.isOpen() && outputs.playing == nullptr && output.open().startsWith ("Busy can't be opened"));
+        outputs.change ({});
+        expect (output.isMissing() && output.open() == "No sound output was found" && ! output.isOpen());
+        outputs.change ({ speakers });
+        expect (outputs.playing == nullptr, "it doesn't open anything by itself");
+        expect (output.open().isEmpty() && listener.starts == listener.stops + 1);
+        output.close();
+        expect (outputs.playing == nullptr && listener.starts == listener.stops);
+    }
+};
+
 static NameTests nameTests;
 static ScanTests scanTests;
 static SongTests songTests;
+static OutputTests outputTests;
 
 struct ConsoleRunner : juce::UnitTestRunner
 {
     void logMessage (const String& m) override  { std::cout << m << "\n"; }
 };
 
-int main()
+/** For a computer with sound: plays silence through every output that it has, and says how fast that goes. */
+static int tryOutputs()
 {
+    struct Counter final : juce::AudioIODeviceCallback
+    {
+        void audioDeviceAboutToStart (juce::AudioIODevice* d) override
+        {
+            rate = d->getCurrentSampleRate();
+            size = d->getCurrentBufferSizeSamples();
+            channels = d->getActiveOutputChannels().toString (2);
+        }
+        void audioDeviceStopped() override {}
+        void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int numOut, int num, const juce::AudioIODeviceCallbackContext&) override
+        {
+            for (int i = 0; i < numOut; ++i)
+                juce::FloatVectorOperations::clear (out[i], num);
+            samples += num;
+        }
+        std::atomic<double> rate { 0 };
+        std::atomic<int> size { 0 }, samples { 0 };
+        String channels;
+    };
+    const juce::ScopedJuceInitialiser_GUI juceIsReady;
+    Counter counter;
+    SoundOutput output (counter);
+    int problems = 0;
+    const auto listen = [&] (const SoundOutput::Choice& c)
+    {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        counter.samples = 0;
+        auto error = output.choose (c);
+        if (error.isEmpty())
+            error = output.open();
+        while (counter.samples == 0 && juce::Time::getMillisecondCounterHiRes() - start < 3000)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        const auto took = juce::Time::getMillisecondCounterHiRes() - start;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const auto from = counter.samples.load();
+        const auto since = juce::Time::getMillisecondCounterHiRes();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1500);
+        const auto speed = 1000.0 * (counter.samples - from) / (juce::Time::getMillisecondCounterHiRes() - since);
+        const auto own = output.describe (output.getTarget().name).rate;
+        const bool fine = error.isEmpty() && std::abs (speed / counter.rate - 1) < 0.1 && (own <= 0 || juce::exactlyEqual (own, counter.rate.load()));
+        problems += ! fine;
+        std::cout << "  " << (c.name.isEmpty() ? String ("the usual one") : "outputs " + String (2 * c.pair + 1) + " + " + String (2 * c.pair + 2)) << ": "
+                  << (error.isEmpty() ? String (counter.rate, 0) + " Hz, " + String (counter.size) + " samples at a time, channels " + counter.channels + ", " + String (speed, 0) + " samples a second, after "
+                                         + String (took, 0) + " ms" : error) << (fine ? "" : "   <-- not right") << std::endl;
+    };
+    const auto names = output.getNames();
+    std::cout << names.size() << " outputs\n";
+    if (! names.isEmpty())
+        listen ({});
+    for (auto& name : names)
+    {
+        const auto info = output.describe (name);
+        std::cout << name << ": " << info.channels << " channels, " << info.rate << " Hz of its own\n";
+        for (int pair = 0; pair < juce::jmax (1, info.channels / 2); ++pair)
+            listen ({ name, pair });
+    }
+    output.close();
+    return names.isEmpty() || problems > 0 ? 1 : 0;
+}
+
+int main (int argc, char* argv[])
+{
+    if (argc > 1 && String (argv[1]) == "outputs")
+        return tryOutputs();
+    if (argc > 1 && String (argv[1]) == "names")
+    {
+        const juce::ScopedJuceInitialiser_GUI juceIsReady;
+        juce::AudioSourcePlayer nothing;
+        std::cout << SoundOutput (nothing).getNames().joinIntoString ("\n") << "\n";
+        return 0;
+    }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &nameTests, &scanTests, &songTests });
+    runner.runTests ({ &nameTests, &scanTests, &songTests, &outputTests });
 
     int passes = 0, failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

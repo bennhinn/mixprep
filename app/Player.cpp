@@ -1,20 +1,22 @@
 #include "Player.h"
+#include <cmath>
 
 Player::Player()
 {
     reference.mixer.setClips (true);        // it is never turned up so far that this happens
-    output.setSource (&both);
+    source.setSource (&both);
 }
 
 Player::~Player()
 {
     closeAll();
-    output.setSource (nullptr);
+    source.setSource (nullptr);
 }
 
 void Player::Both::prepareToPlay (int size, double rate)
 {
     second.setSize (2, size);
+    player.test.rate = rate;
     player.mix.mixer.prepareToPlay (size, rate);
     player.reference.mixer.prepareToPlay (size, rate);
 }
@@ -27,6 +29,7 @@ void Player::Both::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
     player.reference.mixer.getNextAudioBlock ({ &second, 0, info.numSamples });
     for (int ch = 0; ch < channels; ++ch)
         info.buffer->addFrom (ch, info.startSample, second, ch, 0, info.numSamples);
+    player.test.add (info);
 }
 
 void Player::useReference (bool on)
@@ -38,25 +41,61 @@ void Player::useReference (bool on)
     deck = wanted;
 }
 
-juce::String Player::openOutput()
+juce::String Player::playTest()
 {
-    if (outputOpen && devices.getCurrentAudioDevice() != nullptr)
-        return {};
-    if (outputOpen)
-        devices.removeAudioCallback (&output);
-    outputOpen = false;
-
-    const auto error = devices.initialiseWithDefaultDevices (0, 2);
-    if (devices.getCurrentAudioDevice() == nullptr)
-        return error.isEmpty() ? juce::String ("No sound output was found") : "The sound output couldn't be opened: " + error;
-    devices.addAudioCallback (&output);
-    outputOpen = true;
+    pause();
+    if (const auto error = output.open(); error.isNotEmpty())
+        return error;
+    test.position = 0;
+    letGoLater();
     return {};
+}
+
+static constexpr double testStep = 1.0;     // seconds for each part
+
+Player::TestPart Player::TestSound::getPart() const
+{
+    const auto now = position.load();
+    const auto step = rate > 0 ? (int) (now / rate / testStep) : 0;
+    return now < 0 || step > 2 ? TestPart::none : step == 0 ? TestPart::left : step == 1 ? TestPart::right : TestPart::both;
+}
+
+void Player::TestSound::add (const juce::AudioSourceChannelInfo& info)
+{
+    auto before = position.load(), now = before;
+    const auto perSecond = rate.load();
+    if (now < 0 || perSecond <= 0)
+        return;
+    constexpr double notes[] { 392.0, 493.88, 587.33 };         // G, B and D
+    const auto gain = 0.11f * volume;
+    for (int i = 0; i < info.numSamples; ++i, ++now)
+    {
+        const auto time = now / perSecond;
+        const auto part = (int) (time / testStep);
+        if (part > 2)
+        {
+            now = -1;
+            break;
+        }
+        const auto inPart = time - part * testStep;
+        double sound = 0;
+        for (int n = 0; n < 3; ++n)
+            if (const auto t = inPart - 0.07 * n; t > 0)
+            {
+                const auto angle = juce::MathConstants<double>::twoPi * notes[n] * t;
+                sound += (std::sin (angle) + 0.35 * std::sin (2 * angle) * std::exp (-6 * t)) * std::exp (-4.5 * t) * juce::jmin (1.0, t / 0.004);
+            }
+        sound *= juce::jmin (1.0, (testStep - inPart) / 0.03);
+        for (int ch = 0; ch < info.buffer->getNumChannels(); ++ch)
+            if (part == 2 || ch == part || info.buffer->getNumChannels() == 1)
+                info.buffer->addSample (ch, info.startSample + i, gain * (float) sound);
+    }
+    position.compare_exchange_strong (before, now);     // unless it was started again meanwhile
 }
 
 juce::String Player::play (const Stems& stems, bool wholeSong)
 {
-    auto error = openOutput();
+    auto error = output.open();
     if (error.isEmpty() && std::none_of (stems.begin(), stems.end(), [] (auto& s) { return ! s.standby && s.file.existsAsFile(); }))
         error = std::count_if (stems.begin(), stems.end(), [] (auto& s) { return ! s.standby; }) == 1 ? "The file isn't there any more" : "The files aren't there any more";
     if (error.isNotEmpty())
@@ -79,6 +118,7 @@ juce::String Player::play (const Stems& stems, bool wholeSong)
     deck->files = std::move (wanted);
     song = wholeSong && ! isReference();
     toldUnreadable = toldSlow = false;
+    test.position = -1;
 
     double length = 0;
     for (auto& s : stems)
@@ -183,10 +223,8 @@ void Player::closeAll()
     playing = false;
     mix.mixer.stop();
     reference.mixer.stop();
-    if (outputOpen)
-        devices.removeAudioCallback (&output);
-    outputOpen = false;
-    devices.closeAudioDevice();
+    output.close();
+    test.position = -1;
     mix.mixer.rest();
     reference.mixer.rest();
 }
@@ -202,7 +240,8 @@ void Player::timerCallback()
         return;
     }
 
-    // An output that was unplugged can also stay open without asking for sound any more.
+    // When an output is unplugged, playing goes on through another one. This is for when there is none, or when it
+    // stays open without asking for sound any more.
     const auto stopWith = [this] (const juce::String& problem)
     {
         closeAll();
@@ -213,7 +252,7 @@ void Player::timerCallback()
     };
     const auto now = deck->mixer.getActivity();
     stuckFor = std::exchange (activity, now) == now ? stuckFor + 1 : 0;
-    if (devices.getCurrentAudioDevice() == nullptr || stuckFor > 90)
+    if (stuckFor > 90)
         return stopWith ("Playback stopped, because the sound output went away");
 
     if (const auto unreadable = deck->mixer.getNumUnreadable(); unreadable > 0 && ! toldUnreadable)

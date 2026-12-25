@@ -1,5 +1,6 @@
 # Uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
-# drags the song and the stems out, and opens the song. Then it goes Home, renames the song's folder and opens it again.
+# drags the song and the stems out, and opens the song. Then it goes Home, changes a few settings, renames the
+# song's folder, opens it again, and starts once more to go on with that song.
 # Pictures of it go into the folder $Pictures.
 param([string] $Program, [string] $Stems, [string] $Pictures)
 $ErrorActionPreference = "Stop"
@@ -183,21 +184,53 @@ try {
     $before = (Get-Content $list -Encoding UTF8 -Raw | ConvertFrom-Json).songs | Where-Object { $_.folder -eq $Stems }
     Check ($before.exported -and $before.exported -ne $before.now -and $before.daw -eq "studio") "the list has the song, exported and changed since"
 
+    # Settings, with things that have to be there again after the next start.
+    Press "Settings"
+    $null = Find "The same as Windows"
+    Press "Play a test sound"
+    Picture "5 settings, sound"
+    Press "Look"
+    Press "Dark"
+    Press "Rose"
+    Picture "6 settings, look"
+    Press "Export"
+    $null = Find "Always in the same folder"
+    Picture "7 settings, export"
+    Press "Songs"
+    Press "Go on with the last song"
+    Picture "8 settings, songs"
+    Press "Back to your songs"
+    $null = Find $name
+
     $renamed = "$Stems (final)"
     Rename-Item $Stems (Split-Path $renamed -Leaf)
     Check (Test-Path $renamed) "its folder can be renamed while Home is open"
     $null = $app.CloseMainWindow()
     Check ($app.WaitForExit(10000) -and $app.ExitCode -eq 0) "MixPrep closes normally"
+    $settings = Get-Content (Join-Path $env:APPDATA "MixPrep\MixPrep.settings") -Encoding UTF8 -Raw
+    Check ($settings -match 'name="look" val="dark"' -and $settings -match 'name="appColour" val="#f29db0"' -and $settings -match 'name="lastSong" val="1"') "it keeps the settings"
 
     $app = Start-Process $Program -ArgumentList "`"$renamed`"" -PassThru
     $null = $app.Handle
     foreach ($i in 1..40) { $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
     $null = Find "This song had another name or place. Your names and mix came along."
-    Picture "5 renamed"
+    Picture "9 renamed"
     $after = @((Get-Content $list -Encoding UTF8 -Raw | ConvertFrom-Json).songs | Where-Object { $_.folder -like "$Stems*" })
     Check ($after.Count -eq 1 -and $after[0].folder -eq $renamed -and $after[0].now -eq $before.now) "a renamed folder keeps its names and mix"
     $null = $app.CloseMainWindow()
     Check ($app.WaitForExit(10000) -and $app.ExitCode -eq 0) "and it closes normally from a song"
+
+    $app = Start-Process $Program -PassThru
+    $null = $app.Handle
+    foreach ($i in 1..40) { $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
+    $null = Find "Your earlier changes to this folder are back. Reset removes them."
+    Picture "10 the last song"
+    "ok: it goes on with the last song"
+    Press "Menu"
+    Press "Settings"
+    Press "Back to $name (final)"
+    $null = $app.CloseMainWindow()
+    Check ($app.WaitForExit(10000) -and $app.ExitCode -eq 0) "and it closes normally then too"
 }
 catch {
     Picture "failed"

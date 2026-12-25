@@ -394,4 +394,6 @@ void SongMemory::remove (const File& folder) const
     write (songs);
 }
 
+void SongMemory::clear() const       { write ({}); }        // without the file, the list would come from the changes
+
 } // namespace mixprep
