@@ -3,10 +3,19 @@
 param([string] $Program, [string] $Stems, [string] $Pictures)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace Win -Name Mouse -MemberDefinition @"
+Add-Type -Namespace Win -Name Mouse -ReferencedAssemblies System.Drawing -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetCursorPos (int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event (uint flags, int x, int y, uint data, System.IntPtr extra);
+[DllImport("user32.dll")] static extern System.IntPtr WindowFromPoint (System.Drawing.Point p);
+[DllImport("user32.dll")] static extern System.IntPtr GetAncestor (System.IntPtr window, uint which);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText (System.IntPtr window, System.Text.StringBuilder text, int size);
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState (int key);
+public static string At (int x, int y) {
+    var text = new System.Text.StringBuilder (200);
+    GetWindowText (GetAncestor (WindowFromPoint (new System.Drawing.Point (x, y)), 2), text, 200);
+    return "'" + text + "' at " + x + ", " + y;
+}
 "@
 $null = [Win.Mouse]::SetProcessDPIAware()
 
@@ -41,13 +50,14 @@ function Press($name, $seconds = 20) {
 }
 # Drags something to a small window that writes down what it gets.
 function Drag($name) {
-    Remove-Item $dropped -ErrorAction SilentlyContinue
-    $target = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", "`"$work\target.ps1`"", "`"$dropped`""
+    Remove-Item $dropped, "$dropped.over" -ErrorAction SilentlyContinue
+    $target = Start-Process $catcher -PassThru -ArgumentList "`"$dropped`""
     foreach ($i in 1..60) { if (Test-Path "$dropped.ready") { break }; Start-Sleep -Milliseconds 250 }
     Remove-Item "$dropped.ready"
     $from = (Find $name).Current.BoundingRectangle
     $x = [int] ($from.X + $from.Width / 2); $y = [int] ($from.Y + $from.Height / 2)
     $null = [Win.Mouse]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+    Write-Host "Dragging '$name' from $([Win.Mouse]::At($x, $y)) to $([Win.Mouse]::At(100, 75))"
     [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200
     foreach ($i in 1..20) {
         $null = [Win.Mouse]::SetCursorPos([int] ($x + (100 - $x) * $i / 20), [int] ($y + (75 - $y) * $i / 20))
@@ -55,6 +65,7 @@ function Drag($name) {
         if ($i -eq 12) { Picture "dragging $name" }
     }
     Start-Sleep -Milliseconds 300
+    Write-Host "Dropping on $([Win.Mouse]::At([System.Windows.Forms.Cursor]::Position.X, [System.Windows.Forms.Cursor]::Position.Y)), button down: $([Win.Mouse]::GetAsyncKeyState(1) -lt 0), dragged over it: $(Test-Path "$dropped.over")"
     [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     foreach ($i in 1..20) { if (Test-Path $dropped) { break }; Start-Sleep -Milliseconds 250 }
     Start-Sleep -Milliseconds 300
@@ -62,15 +73,25 @@ function Drag($name) {
     if (Test-Path $dropped) { Get-Content $dropped -Encoding UTF8 }
 }
 
-@'
-param([string] $out)
-Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object System.Windows.Forms.Form -Property @{ Text = "Drop here"; TopMost = $true; StartPosition = "Manual"; Left = 0; Top = 0; Width = 200; Height = 150; AllowDrop = $true }
-$form.Add_DragEnter({ if ($_.Data.GetDataPresent("FileDrop")) { $_.Effect = "Copy" } })
-$form.Add_DragDrop({ $_.Data.GetData("FileDrop") | Set-Content $out -Encoding UTF8; $form.Close() })
-$form.Add_Shown({ Set-Content "$out.ready" "x" })
-[System.Windows.Forms.Application]::Run($form)
-'@ | Set-Content "$work\target.ps1"
+# The window to drop things on.
+$catcher = Join-Path $work "catcher.exe"
+Add-Type -OutputAssembly $catcher -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System.IO;
+using System.Windows.Forms;
+class Catcher : Form {
+    Catcher (string file) {
+        Text = "Drop here"; TopMost = true; AllowDrop = true;
+        StartPosition = FormStartPosition.Manual; SetBounds (0, 0, 200, 150);
+        DragEnter += delegate (object s, DragEventArgs e) {
+            File.WriteAllLines (file + ".over", e.Data.GetFormats());
+            if (e.Data.GetDataPresent (DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+        };
+        DragDrop += delegate (object s, DragEventArgs e) { File.WriteAllLines (file, (string[]) e.Data.GetData (DataFormats.FileDrop)); Close(); };
+        Shown += delegate { File.WriteAllText (file + ".ready", ""); };
+    }
+    [System.STAThread] static void Main (string[] args) { Application.Run (new Catcher (args[0])); }
+}
+"@
 
 # The stand-in writes down what it is asked to open. Its shortcut has MixPrep's icon, so that is what the tile has to show.
 $daw = Join-Path $work "daw.exe"
