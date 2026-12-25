@@ -32,8 +32,8 @@ void applyGroupColours (Session&, const juce::String& json);
 /** The names, groups, order, colours and mix as text, to keep for the next time this folder is opened. */
 juce::String editsToJson (const Session&, bool withMix = true);
 
-/** Puts saved names, groups and order back. Files that are new since then keep their
-    proposed name and group. Returns false, changing nothing, if the text can't be used. */
+/** Puts saved names, groups and order back, also for files that were moved or renamed. Files that are new
+    since then keep their proposed name and group. Returns false, changing nothing, if the text can't be used. */
 bool applyEdits (Session&, const juce::String& json);
 
 } // namespace mixprep

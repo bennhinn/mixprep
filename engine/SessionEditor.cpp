@@ -83,6 +83,8 @@ static MixSettings mixFromVar (const juce::var& v)
     return m;
 }
 
+static String audioId (const StemFile& s)     { return String::toHexString ((juce::int64) s.audio.audioHash); }
+
 static constexpr const char* unsortedKey = "(unsorted)";
 static juce::Identifier keyFor (const String& group)    { return group.isEmpty() ? unsortedKey : group; }
 
@@ -219,6 +221,8 @@ String editsToJson (const Session& session, bool withMix)
             o->setProperty ("name", s.name.cleanName);
             o->setProperty ("group", s.name.group);
             o->setProperty ("sure", s.name.confidence == Confidence::sure);
+            if (s.audio.audioHash != 0)
+                o->setProperty ("audio", audioId (s));
             if (s.colour.isNotEmpty())
                 o->setProperty ("colour", s.colour);
             if (withMix && s.instrument.isNotEmpty())
@@ -263,10 +267,17 @@ bool applyEdits (Session& session, const String& json)
 
     auto files = session.files;
     std::vector<StemFile> known, fresh, unusable;
+    juce::StringArray paths;
+    for (auto& entry : *saved)
+        paths.add (entry["file"].toString());
     for (auto& entry : *saved)
     {
-        const auto it = std::find_if (files.begin(), files.end(), [&] (auto& s)
-                                      { return s.audio.readable && s.relativePath == entry["file"].toString(); });
+        auto it = std::find_if (files.begin(), files.end(), [&] (auto& s)
+                                { return s.audio.readable && s.relativePath == entry["file"].toString(); });
+        // A file with another name or place is still the same stem when it has the same audio.
+        if (const auto audio = entry["audio"].toString(); it == files.end() && audio.isNotEmpty())
+            it = std::find_if (files.begin(), files.end(), [&] (auto& s)
+                               { return s.audio.readable && audioId (s) == audio && ! paths.contains (s.relativePath); });
         if (it == files.end())
             continue;
         const auto group = entry["group"].toString();

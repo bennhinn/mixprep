@@ -145,8 +145,12 @@ Session scanFolder (const File& folder, const NamingRules& rules, const ScanOpti
     session.folder = folder;
     session.groups = rules.getGroups();
 
-    for (auto& f : folder.findChildFiles (File::findFiles, options.includeSubfolders))
+    // Someone can pick a whole drive by accident, so this can be stopped too.
+    for (auto& entry : juce::RangedDirectoryIterator (folder, options.includeSubfolders, "*", File::findFiles, File::FollowSymlinks::noCycles))
     {
+        if (options.shouldStop && options.shouldStop())
+            return session;
+        const auto f = entry.getFile();
         if (isHidden (f, folder))
             continue;
         if (! looksLikeAudio (f))

@@ -298,6 +298,14 @@ namespace
         return files;
     }
 
+    /** The song's folder, according to the report of an export, or nothing. */
+    File exportedFrom (const File& folder)
+    {
+        const auto lines = juce::StringArray::fromLines (folder.getChildFile (reportName).loadFileAsString());
+        const auto from = lines[1].fromFirstOccurrenceOf ("From: ", false, false).trim();
+        return lines[0].startsWith ("MixPrep ") && File::isAbsolutePath (from) ? File (from) : File();
+    }
+
     /** Moves files one by one and can put them all back. */
     struct Mover
     {
@@ -481,6 +489,23 @@ int ExportResult::numFailed() const
 File suggestExportFolder (const Session& session)
 {
     return session.folder.getParentDirectory().getChildFile (session.folder.getFileName() + " - Mix Prep");
+}
+
+File exportFolderIn (const File& parent, const Session& session)
+{
+    const auto usual = parent.getChildFile (suggestExportFolder (session).getFileName());
+    File firstFree;
+    for (int n = 1;; ++n)
+    {
+        const auto folder = n == 1 ? usual : usual.getSiblingFile (usual.getFileName() + " " + String (n));
+        if (exportedFrom (folder) == session.folder)
+            return folder;
+        const bool isThere = folder.exists();
+        if (firstFree == File() && (! isThere || (folder.isDirectory() && folder.getNumberOfChildFiles (File::findFilesAndDirectories) == 0)))
+            firstFree = folder;
+        if (! isThere)
+            return firstFree;
+    }
 }
 
 ExportResult exportSession (const Session& session, const File& destination, const ExportOptions& options)

@@ -1,15 +1,13 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
-#include <array>
+#include "SoftShapes.h"
 #include <map>
-#include <optional>
 
 /** The app's three materials: clay for what you press, frosted glass for panels, and
     embossing for waveforms and lettering. */
 namespace look
 {
     /** The same in both themes, because clay in a group's colour is. */
-    const juce::Colour ink { 0xff3a2630 }, cream { 0xfffff3ee }, coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 },
+    const juce::Colour ink { 0xff2a2547 }, cream { 0xfffbfaff }, coral { 0xffff8f73 }, coralInk { 0xff5c1a0b }, mint { 0xff6fd0c7 },
                        sun { 0xffffc857 };
 
     /** What changes between light and dark. Read it while drawing; don't keep copies. */
@@ -25,7 +23,6 @@ namespace look
                      dent, shine,               // the dark and light lines that make a dent
                      warning, error, good;
         float gloss;                            // how much light falls on clay
-        juce::Colour orbs[4];
         juce::Colour accent = coral, accentInk = coralInk;      // what matters most, such as the export button
     };
     const Theme& theme();
@@ -72,12 +69,12 @@ namespace look
     /** The logo's glass without its clips. */
     void tile (juce::Graphics&, juce::Rectangle<float>, float alpha);
 
-    /** The coloured shapes behind everything, with panels of frosted glass over them. */
+    /** The soft shapes behind everything, with panels of frosted glass over them. */
     juce::Image scene (int width, int height, float scale, const std::vector<juce::Rectangle<int>>& glass);
+    void forgetScene();     // frees what it keeps for the next one
 
-    /** The parts of the scene, for moving them. */
-    std::array<juce::Rectangle<float>, 4> ballPlaces (float width, float height);
-    void ball (juce::Graphics&, juce::Rectangle<float>, int index);
+    /** The shapes in the theme's colours, for moving them. */
+    std::vector<SoftShape> sceneParts (int width, int height, float scale);
     void glassEdge (juce::Graphics&, juce::Rectangle<float>);
 
     constexpr float glassRadius = 28.0f;
@@ -87,6 +84,9 @@ namespace look
     void exclamation (juce::Graphics&, juce::Point<float> middle, float size, juce::Colour);
     void dash (juce::Graphics&, juce::Point<float> middle, float size, juce::Colour);
 
+    /** For menus. They are part of the window, so that they can have round corners and a shadow everywhere. */
+    juce::PopupMenu::Options menuOptions (juce::Component& owner);
+
     /** Set while the window changes size: soft shapes that aren't ready yet are drawn plainly. */
     extern bool quick;
 
@@ -95,6 +95,7 @@ namespace look
     {
     public:
         explicit Backdrop (juce::Component& c) : owner (c) {}
+        ~Backdrop()         { forgetScene(); }
         void draw (juce::Graphics&, const std::vector<juce::Rectangle<int>>& glass);
         void forget()       { picture = {}; }
 
@@ -120,6 +121,12 @@ public:
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool over, bool down) override;
     void drawProgressBar (juce::Graphics&, juce::ProgressBar&, int, int, double, const juce::String&) override;
     void drawPopupMenuBackground (juce::Graphics&, int, int) override;
+    void drawPopupMenuBackgroundWithOptions (juce::Graphics&, int, int, const juce::PopupMenu::Options&) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>&, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                            const juce::String& text, const juce::String& shortcut, const juce::Drawable*, const juce::Colour*) override;
+    void getIdealPopupMenuItemSize (const juce::String&, bool isSeparator, int standardHeight, int& width, int& height) override;
+    int getPopupMenuBorderSize() override   { return 16; }
+    void drawResizableFrame (juce::Graphics&, int, int, const juce::BorderSize<int>&) override  {}      // around menus
     juce::Font getPopupMenuFont() override  { return look::font (15.0f); }
     void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
     void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override;

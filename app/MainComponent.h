@@ -3,27 +3,32 @@
 #include "Exporter.h"
 #include "ExportView.h"
 #include "FinalCheckView.h"
+#include "HomeView.h"
 #include "LevelsView.h"
 #include "PanView.h"
 #include "ReferenceView.h"
 #include "MixerView.h"
 #include "Player.h"
 #include "SessionEditor.h"
+#include "SettingsView.h"
 #include "Splash.h"
 #include "StemList.h"
 #include "ThemeSwitch.h"
 #include "WaveView.h"
 
 class MainComponent final : public juce::Component,
-                            public juce::FileDragAndDropTarget
+                            public juce::FileDragAndDropTarget,
+                            private juce::DarkModeSettingListener
 {
 public:
     explicit MainComponent (juce::PropertiesFile&);
     ~MainComponent() override;
 
     void openFolder (const juce::File&);
-    /** The opening animation, unless it is turned off here or in the system. */
-    void playOpening();
+    /** Goes on with the last song when that is wanted, or shows the songs. */
+    void begin();
+    /** The window came back to the front. */
+    void activated();
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -58,7 +63,31 @@ private:
     void finish();
     bool waitsOrStops() const;
     std::function<void (int, int, const juce::String&)> progressReporter (const juce::String& verb);
-    void showSession (mixprep::Session&&);
+    /** What comes from the background when a folder was opened. */
+    struct Loaded
+    {
+        mixprep::Session session, suggested;
+        mixprep::SongMemory::Found found = mixprep::SongMemory::Found::nothing;
+        juce::File was, destination;
+    };
+    /** Opens a folder. It can be the new place of a song, and something may have to be done first. */
+    void load (const juce::File& folder, const juce::File& was = {}, std::function<bool()> prepare = {});
+    void showSession (Loaded&&);
+    /** Everything that plays or listens to this song ends. */
+    void stopListening();
+    /** Back to the start screen. The song is already saved. */
+    void goHome();
+    void showSongs();
+    void findSong (const juce::File& song);
+    void openDemo();
+    void showMenu();
+    /** The opening animation, unless it is turned off here or in the system. */
+    void playOpening();
+    /** The settings cover everything else too. */
+    void showSettings();
+    void closeSettings();
+    SettingsView::Values settingsValues() const;
+    void updateSettings();
     /** The window for exporting covers everything else. */
     void showExport();
     void closeExport();
@@ -111,6 +140,10 @@ private:
     void showExportResult (const mixprep::ExportResult&);
     void chooseStems();
     void chooseDestination();
+    /** Where a song is exported to until the user picks another place for it. This can take a while. */
+    juce::File usualDestination (const mixprep::Session&) const;
+    void chooseExportFolder();
+    void setExportFolder (const juce::File&);
     void renameStem (int file, const juce::String& name);
     void moveStems (const std::vector<int>& files, const juce::String& group, int before);
     void edited (mixprep::Session previous, const std::vector<int>& selection);
@@ -120,13 +153,17 @@ private:
     std::vector<int> indicesOf (const juce::StringArray& paths) const;
     void sessionChanged (const std::vector<int>& selection);
     void saveEdits();
-    juce::File editsFile() const;
     void updateCounts();
     void updateControls();
     void updateDetails();
     void setStatus (const juce::String&, look::Tone);
+    void setDragging (bool);
+    SettingsView::Look chosenLook() const;
+    void setLook (SettingsView::Look);
+    void darkModeSettingChanged() override;
     void applyTheme();
-    void chooseAppColour();
+    /** For every song, also the one that is open. It isn't a step to undo. */
+    void changeGroupColours (const std::function<void (mixprep::Session&)>&, bool keep);
     void chooseColour (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> onScreen);
     void showColours();
     void applyThemeToWindow();
@@ -134,9 +171,9 @@ private:
     bool hasSession() const  { return session != nullptr; }
 
     juce::PropertiesFile& settings;
+    const mixprep::SongMemory memory;
     std::unique_ptr<mixprep::Session> session, suggested;   // suggested = as scanned, before any edits
     std::vector<mixprep::Session> undoSteps, redoSteps;
-    bool hasEdits = false;
     juce::File destination, lastExport;
     bool dragging = false, busy = false;
     double progress = 0;
@@ -168,15 +205,16 @@ private:
     VolumeControl volume;
     bool toldTooLoud = false;
     ThemeSwitch themeSwitch;
-    ColourDot appColour { "App colour" }, stemColour { "Colour" };
+    MenuButton menuButton;
+    SignButton settingsButton { "Settings", SignButton::gear };       // on the start screen, where there is no menu
+    ColourDot stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
-    juce::TextButton openButton { "Choose a folder" }, stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
+    juce::TextButton stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
                      levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
-    juce::ToggleButton openingToggle { "Opening animation" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
 
@@ -186,7 +224,9 @@ private:
     std::vector<juce::Rectangle<int>> glass;
     look::Backdrop backdrop { *this };
     DawIcons dawIcons;
+    HomeView home;
     ExportView exportView;
+    SettingsView settingsView;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Splash> splash;
     Worker worker;      // last, so it stops before anything it uses goes away

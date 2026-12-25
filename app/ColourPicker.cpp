@@ -37,20 +37,9 @@ void ColourDot::setColour (Colour c)
 void ColourDot::paintButton (Graphics& g, bool over, bool down)
 {
     const auto area = getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth(), getHeight()), juce::jmin (getWidth(), getHeight()));
-    const auto clay = palette ? look::theme().key : colour;
     if (! isEnabled())
         g.beginTransparencyLayer (0.45f);
-    look::clay (g, area, (float) area.getHeight() / 2, over && ! down ? clay.interpolatedWith (juce::Colours::white, 0.2f) : clay, down, 0.5f);
-    if (palette)
-    {
-        const auto r = (float) area.getWidth() / 2;
-        const Colour drops[] = { look::theme().accent, look::sun, look::mint, look::groupColour ("Vocals", true).clay };
-        for (int i = 0; i < 4; ++i)
-        {
-            g.setColour (drops[i]);
-            g.fillEllipse (Rectangle<float> (r * 0.52f, r * 0.52f).withCentre (area.toFloat().getCentre().getPointOnCircumference (r * 0.46f, juce::MathConstants<float>::pi * (0.25f + 0.5f * (float) i))));
-        }
-    }
+    look::clay (g, area, (float) area.getHeight() / 2, over && ! down ? colour.interpolatedWith (juce::Colours::white, 0.2f) : colour, down, 0.5f);
     if (! isEnabled())
         g.endTransparencyLayer();
     if (hasKeyboardFocus (false))

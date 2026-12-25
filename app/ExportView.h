@@ -1,5 +1,5 @@
 #pragma once
-#include "DawIcons.h"
+#include "Controls.h"
 #include "Look.h"
 #include <optional>
 
@@ -63,20 +63,6 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
-    struct DawTile final : juce::Button
-    {
-        DawTile (const DawIcons& i, const mixprep::Daw& d) : Button (d.name), icons (i), daw (d) {}
-        void paintButton (juce::Graphics&, bool over, bool down) override;
-        const DawIcons& icons;
-        const mixprep::Daw& daw;
-    };
-    /** A switch with a line about what it does. */
-    struct Switch final : juce::Button
-    {
-        explicit Switch (const juce::String& name) : Button (name)   { setClickingTogglesState (true); }
-        void paintButton (juce::Graphics&, bool over, bool down) override;
-        juce::String detail;
-    };
     /** Something to drag out of the window. */
     struct Piece final : juce::Component, juce::SettableTooltipClient
     {

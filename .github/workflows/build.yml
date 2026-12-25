@@ -129,7 +129,42 @@ jobs:
         with:
           name: MixPrep-Windows
           path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: For the sound job
+          path: build/mixprep_tests_artefacts/Release/mixprep_tests.exe
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         with:
           path: out-installer/MixPrep-Setup.exe
           archive: false
+
+  # These computers have no sound. This one gets a virtual sound card from a script of others, so it is kept apart
+  # from the one that makes the installer. When that script doesn't work, there is nothing to test.
+  sound:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MixPrep-Windows
+          path: app
+      - uses: actions/download-artifact@v4
+        with:
+          name: For the sound job
+          path: app
+      - name: Add a virtual sound card
+        id: card
+        continue-on-error: true
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925     # v1.0.6
+      - name: Play through it
+        if: steps.card.outcome == 'success'
+        shell: powershell
+        run: |
+          $stems = Join-Path $env:RUNNER_TEMP "Test Song"
+          New-Item -ItemType Directory $stems | Out-Null
+          $make = "import sys,wave`nfor n in ('Kick In','Bass DI','Lead Vox'):`n w=wave.open(sys.argv[1]+'/'+n+'.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(bytes(range(200))*960);w.close()"
+          python -c $make $stems
+          tests/sound.ps1 (Resolve-Path app/mixprep_tests.exe).Path (Resolve-Path app/MixPrep.exe).Path $stems

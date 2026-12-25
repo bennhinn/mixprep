@@ -4,12 +4,15 @@
 #include "Panning.h"
 #include "Compare.h"
 #include "Daws.h"
+#include "DemoSong.h"
 #include "FinalCheck.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
 #include "SessionEditor.h"
+#include "SongMemory.h"
 #include "SongMixer.h"
+#include "SoundOutput.h"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -2786,19 +2789,515 @@ struct ScanTests : juce::UnitTest
     }
 };
 
+struct SongTests : juce::UnitTest
+{
+    SongTests() : UnitTest ("Songs") {}
+
+    const File temp = File::getSpecialLocation (File::tempDirectory).getChildFile ("mixprep songs " + String::toHexString (juce::Random::getSystemRandom().nextInt64()));
+    const NamingRules rules = NamingRules::builtIn();
+    using Found = SongMemory::Found;
+    using Files = std::vector<std::pair<const char*, float>>;       // a different level makes different audio
+
+    static void write (const File& file, float level, int seconds = 1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+        juce::AudioBuffer<float> audio (1, 8000 * seconds);
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample (0, i, level * std::sin ((float) i * 0.1f));
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (8000).withNumChannels (1).withBitsPerSample (16))
+            ->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+
+    File song (const String& name, const Files& files) const
+    {
+        const auto folder = temp.getChildFile (name);
+        for (auto& [file, level] : files)
+            write (folder.getChildFile (file), level);
+        return folder;
+    }
+
+    /** Opens it, changes a name and the mix, and keeps that. */
+    void prepare (const SongMemory& memory, const File& folder, const String& name)
+    {
+        auto s = scanFolder (folder, rules);
+        memory.open (s);
+        expectEquals (renameStem (s, 0, name), name);
+        s.files[0].mix.fader = -6;
+        s.mainFader = -1;
+        expect (memory.save (s, true));
+    }
+
+    Session open (const SongMemory& memory, const File& folder, Found expected, const File& was = {})
+    {
+        auto s = scanFolder (folder, rules);
+        const auto found = memory.open (s, was);
+        expect (found == expected, folder.getFileName() + ": " + String ((int) found) + " instead of " + String ((int) expected));
+        return s;
+    }
+
+    bool has (const SongMemory& memory, const File& folder) const
+    {
+        const auto songs = memory.getSongs();
+        return std::any_of (songs.begin(), songs.end(), [&] (auto& s) { return s.folder == folder; });
+    }
+
+    void runTest() override
+    {
+        const auto data = temp.getChildFile ("data");
+        const SongMemory memory (data);
+        const Files band { { "Kick.wav", 0.5f }, { "Bass.wav", 0.4f }, { "Lead Vox.wav", 0.3f } };
+
+        beginTest ("The list of songs");
+        {
+            expect (memory.getSongs().empty());
+            const auto one = song ("One", band), two = song ("Two", { { "Gtr.wav", 0.2f } });
+            open (memory, one, Found::nothing);
+            open (memory, two, Found::nothing);
+            auto songs = memory.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == two && songs[1].folder == one);
+            expectEquals (songs[1].numStems, 3);
+            expect (songs[1].parts.size() == 3 && songs[1].parts[0].group == "Drums" && songs[1].parts[2].group == "Vocals");
+            expect (! songs[0].isExported() && dayText (songs[0].opened, juce::Time::getCurrentTime()) == "today");
+
+            auto s = open (memory, one, Found::nothing);
+            memory.wasExported (s, "reaper");
+            songs = memory.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == one && songs[0].isExported() && ! songs[0].changedSinceExport() && songs[0].daw == "reaper");
+            s.files[1].mix.pan = 0.5f;
+            expect (memory.save (s, true) && memory.getSongs()[0].changedSinceExport());
+            s.files[1].mix.pan = 0;
+            expect (memory.save (s, false) && ! memory.getSongs()[0].changedSinceExport(), "put back");
+            s.fine.add ("something");       // makes no difference to the export
+            expect (memory.save (s, true) && ! memory.getSongs()[0].changedSinceExport());
+            write (one.getChildFile ("Bass.wav"), 0.45f);
+            open (memory, one, Found::changes);
+            expect (memory.getSongs()[0].changedSinceExport(), "another file");
+
+            memory.remove (one);
+            expect (! has (memory, one) && has (memory, two) && one.getChildFile ("Kick.wav").existsAsFile());
+            data.getChildFile ("Songs.json").replaceWithText ("{ not a list");
+            expect (has (memory, one) && ! has (memory, two), "what it knows from the changes");
+        }
+
+        beginTest ("Stopping while it is still looking for stems");
+        {
+            ScanOptions options;
+            int asked = 0;
+            options.shouldStop = [&] { return ++asked > 2; };
+            const auto s = scanFolder (song ("Stopped", band), rules, options);
+            expect (s.files.size() == 2 && ! s.files[0].audio.readable && asked == 3);
+        }
+
+        beginTest ("The names of days");
+        {
+            const juce::Time now (2026, 11, 25, 9, 30);         // a Friday; months count from 0
+            expectEquals (dayText (juce::Time (2026, 11, 25, 0, 5), now), String ("today"));
+            expectEquals (dayText (juce::Time (2026, 11, 26, 0, 5), now), String ("today"), "a clock that was wrong");
+            expectEquals (dayText (juce::Time (2026, 11, 24, 23, 55), now), String ("yesterday"));
+            expectEquals (dayText (juce::Time (2026, 11, 21, 12, 0), now), String ("on Monday"));
+            expectEquals (dayText (juce::Time (2026, 11, 19, 1, 0), now), String ("on Saturday"));
+            expectEquals (dayText (juce::Time (2026, 11, 18, 23, 0), now), String ("on 18 December"));
+            expectEquals (dayText (juce::Time (2025, 11, 31, 23, 0), now), String ("on 31 December 2025"));
+        }
+
+        beginTest ("A folder that was moved or renamed keeps its names and mix");
+        {
+            const auto before = song ("Old name", band);
+            prepare (memory, before, "Big kick");
+            memory.wasExported (open (memory, before, Found::changes), "studio");
+            const auto renamed = temp.getChildFile ("New name");
+            expect (before.moveFileTo (renamed));
+            const auto s = open (memory, renamed, Found::moved);
+            expect (s.files[0].name.cleanName == "Big kick" && juce::exactlyEqual (s.files[0].mix.fader, -6.0f) && juce::exactlyEqual (s.mainFader, -1.0f));
+            expect (! has (memory, before) && has (memory, renamed) && memory.getSongs()[0].isExported() && ! memory.getSongs()[0].changedSinceExport());
+            open (memory, renamed, Found::changes);
+
+            // Undoing them all counts too: they don't come back from the old place.
+            expect (memory.save (scanFolder (renamed, rules), false));
+            open (memory, renamed, Found::nothing);
+
+            // The old folder comes back, on a drive that wasn't connected for example. It has its own changes still.
+            const auto back = song ("Old name", band);
+            expectEquals (open (memory, back, Found::changes).files[0].name.cleanName, String ("Big kick"));
+        }
+
+        beginTest ("A copy, or another song with the same names, stays on its own");
+        {
+            const auto original = song ("Original", { { "Kick.wav", 0.11f }, { "Bass.wav", 0.12f } });
+            prepare (memory, original, "Mine");
+            expect (original.copyDirectoryTo (temp.getChildFile ("Copy")));
+            expectEquals (open (memory, temp.getChildFile ("Copy"), Found::nothing).files[0].name.cleanName, String ("Kick"));
+
+            expect (temp.getChildFile ("Away").createDirectory() && original.moveFileTo (temp.getChildFile ("Away").getChildFile ("Original")));
+            open (memory, song ("Same names", { { "Kick.wav", 0.21f }, { "Bass.wav", 0.22f } }), Found::nothing);
+            open (memory, song ("Mostly new", { { "Kick.wav", 0.11f }, { "Bass.wav", 0.12f }, { "a.wav", 0.31f }, { "b.wav", 0.32f }, { "c.wav", 0.33f } }), Found::nothing);
+            expect (has (memory, original));
+
+            // The user can say where it is. Then it only has to be the same song.
+            open (memory, song ("Not it", { { "Pad.wav", 0.41f } }), Found::anotherSong, original);
+            expect (has (memory, original) && has (memory, temp.getChildFile ("Not it")));
+            const auto there = song ("There", { { "Drums/Kick.wav", 0.11f }, { "Bass 2.wav", 0.12f } });
+            const auto s = open (memory, there, Found::moved, original);
+            expect (s.files[0].name.cleanName == "Mine" && juce::exactlyEqual (s.files[0].mix.fader, -6.0f), "files with another name are known by their audio");
+            expect (! has (memory, original));
+        }
+
+        beginTest ("Songs from before there was a list");
+        {
+            const SongMemory old (temp.getChildFile ("old data"));
+            const auto first = song ("First", band), second = song ("Second", { { "Kick.wav", 0.6f }, { "Gtr.wav", 0.7f } });
+            for (auto& folder : { first, second })
+            {
+                auto s = scanFolder (folder, rules);
+                s.files[0].mix.trim = 3;
+                auto text = juce::JSON::parse (editsToJson (s));
+                for (auto& stem : *text["stems"].getArray())
+                    stem.getDynamicObject()->removeProperty ("audio");       // it wasn't written then
+                expect (old.editsFile (folder).getParentDirectory().createDirectory() && old.editsFile (folder).replaceWithText (juce::JSON::toString (text)));
+            }
+            expect (suggestExportFolder (scanFolder (first, rules)).createDirectory());
+            auto songs = old.getSongs();
+            expect (songs.size() == 2 && ! songs[0].isExported() && ! songs[1].isExported());
+            for (auto& s : songs)
+            {
+                SongMemory::look (s);
+                expect (! s.missing && s.isExported() == (s.folder == first) && ! s.changedSinceExport(), s.folder.getFileName());
+            }
+            open (old, first, Found::changes);
+            songs = old.getSongs();
+            expect (songs.size() == 2 && songs[0].folder == first && songs[0].isExported() && ! songs[0].changedSinceExport());
+
+            // Without the audio, the name of the folder has to be the same.
+            expect (second.moveFileTo (temp.getChildFile ("Renamed")));
+            auto gone = old.getSongs()[1];
+            SongMemory::look (gone);
+            expect (gone.folder == second && gone.missing);
+            const auto copy = temp.getChildFile ("Renamed for later");
+            expect (temp.getChildFile ("Renamed").copyDirectoryTo (copy));
+            open (old, temp.getChildFile ("Renamed"), Found::nothing);
+            expect (temp.getChildFile ("Elsewhere").createDirectory() && copy.moveFileTo (temp.getChildFile ("Elsewhere").getChildFile ("Second")));
+            expect (juce::exactlyEqual (open (old, temp.getChildFile ("Elsewhere").getChildFile ("Second"), Found::moved).files[0].mix.trim, 3.0f));
+        }
+
+        beginTest ("Clearing the list");
+        {
+            const SongMemory other (temp.getChildFile ("cleared data"));
+            const auto folder = song ("Cleared", { { "Kick.wav", 0.61f }, { "Bass.wav", 0.62f } });
+            prepare (other, folder, "Mine");
+            other.clear();
+            expect (other.getSongs().empty(), "also not from the changes");
+            expectEquals (open (other, folder, Found::changes).files[0].name.cleanName, String ("Mine"), "names and mix stay");
+            expect (has (other, folder));
+        }
+
+        beginTest ("All exports in one folder");
+        {
+            const auto all = temp.getChildFile ("All exports");
+            Session one, two;
+            one.folder = temp.getChildFile ("Song A/Stems");
+            two.folder = temp.getChildFile ("Song B/Stems");
+            const auto name = String ("Stems - Mix Prep");
+            const auto export_ = [&] (const Session& s, const File& to)
+            {
+                expect (to.createDirectory());
+                ExportResult r;
+                r.folder = to;
+                expect (to.getChildFile ("MixPrep report.txt").replaceWithText (makeExportReport (s, r)));
+            };
+            expect (exportFolderIn (all, one) == all.getChildFile (name) && exportFolderIn (all, two) == all.getChildFile (name));
+            export_ (one, exportFolderIn (all, one));
+            expect (exportFolderIn (all, one) == all.getChildFile (name), "it replaces its own");
+            expect (exportFolderIn (all, two) == all.getChildFile (name + " 2"), "but not another song's");
+            export_ (two, exportFolderIn (all, two));
+            expect (exportFolderIn (all, two) == all.getChildFile (name + " 2"));
+
+            // Something else with that name isn't ours to replace. An empty folder is fine.
+            Session three;
+            three.folder = temp.getChildFile ("Three");
+            const auto usual = all.getChildFile ("Three - Mix Prep");
+            expect (usual.createDirectory() && exportFolderIn (all, three) == usual);
+            expect (usual.getChildFile ("mine.txt").replaceWithText ("x") && exportFolderIn (all, three) == all.getChildFile ("Three - Mix Prep 2"));
+        }
+
+        beginTest ("The demo song");
+        {
+            const auto folder = temp.getChildFile ("Demo");
+            expect (! writeDemoSong (folder, {}, [] { return true; }) && writeDemoSong (folder));
+            const auto s = scanFolder (folder, rules);
+            expectEquals ((int) s.files.size(), 17);
+            const auto stem = [&] (const char* name) -> const StemFile&
+            {
+                for (auto& f : s.files)
+                    if (f.name.cleanName == name)
+                        return f;
+                expect (false, String ("no ") + name);
+                return s.files.front();
+            };
+            for (auto& f : s.files)
+            {
+                expect (f.audio.readable && ! f.audio.isSilent() && f.audio.peak < 0.9f && f.audio.clippedPlaces == 0, f.relativePath);
+                expect (f.issues.empty() == (f.name.cleanName != "Rhodes Stereo"), f.relativePath + (f.issues.empty() ? String() : ": " + f.issues.front().message));
+            }
+            expect (stem ("Rhodes Stereo").audio.stereo == StereoKind::identical && stem ("Strings").audio.stereo == StereoKind::wide);
+            expect (stem ("Lead Vocal").name.group == "Vocals" && stem ("Strings").name.group == "Strings" && stem ("Snare Bottom").name.group == "Drums");
+            const auto problems = findPolarityProblems (s, {});
+            expect (problems.size() == 1);
+
+            write (folder.getChildFile ("01_KICK_IN.wav"), 0.5f);       // what is there stays
+            const auto time = folder.getChildFile ("01_KICK_IN.wav").getSize();
+            folder.getChildFile ("02_snare top.wav").deleteFile();
+            expect (writeDemoSong (folder) && folder.getChildFile ("01_KICK_IN.wav").getSize() == time && folder.getChildFile ("02_snare top.wav").existsAsFile());
+        }
+        temp.deleteRecursively();
+    }
+};
+
+/** Outputs that can be plugged in and out here. */
+struct MadeUpOutputs final : juce::AudioIODeviceType
+{
+    struct Output { String name; int channels = 2; double rate = 48000; bool busy = false; };
+    struct Device final : juce::AudioIODevice
+    {
+        Device (MadeUpOutputs& o, const Output& u) : AudioIODevice (u.name, o.getTypeName()), owner (o), output (u) {}
+        ~Device() override { close(); }
+        juce::StringArray getOutputChannelNames() override      { juce::StringArray n; for (int i = 0; i < output.channels; ++i) n.add (String (i + 1)); return n; }
+        juce::StringArray getInputChannelNames() override       { return {}; }
+        juce::Array<double> getAvailableSampleRates() override  { return { 44100.0, 48000.0, 96000.0 }; }
+        juce::Array<int> getAvailableBufferSizes() override     { return { getDefaultBufferSize() }; }
+        int getDefaultBufferSize() override                     { return juce::roundToInt (output.rate / 100.0); }
+        String open (const juce::BigInteger&, const juce::BigInteger& outputs, double r, int) override
+        {
+            if (output.busy)
+                return "Couldn't open the output device!";
+            channels = outputs;
+            rate = r;
+            isIt = true;
+            return {};
+        }
+        void close() override                                   { stop(); isIt = false; }
+        bool isOpen() override                                  { return isIt; }
+        void start (juce::AudioIODeviceCallback* c) override    { callback = c; if (c != nullptr) { c->audioDeviceAboutToStart (this); owner.playing = this; } }
+        void stop() override
+        {
+            if (auto* c = std::exchange (callback, nullptr))
+                c->audioDeviceStopped();
+            if (owner.playing == this)
+                owner.playing = nullptr;
+        }
+        bool isPlaying() override                               { return callback != nullptr; }
+        String getLastError() override                          { return {}; }
+        int getCurrentBufferSizeSamples() override              { return getDefaultBufferSize(); }
+        double getCurrentSampleRate() override                  { return rate; }
+        int getCurrentBitDepth() override                       { return 32; }
+        juce::BigInteger getActiveOutputChannels() const override   { return channels; }
+        juce::BigInteger getActiveInputChannels() const override    { return {}; }
+        int getOutputLatencyInSamples() override                { return 0; }
+        int getInputLatencyInSamples() override                 { return 0; }
+        MadeUpOutputs& owner;
+        const Output output;
+        juce::AudioIODeviceCallback* callback = nullptr;
+        juce::BigInteger channels;
+        double rate = 0;            // 0 until it is opened, as on Windows
+        bool isIt = false;
+    };
+
+    MadeUpOutputs() : AudioIODeviceType ("Made up") {}
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool inputs) const override
+    {
+        juce::StringArray names;
+        for (auto& o : there)
+            if (! inputs)
+                names.add (o.name);
+        return names;
+    }
+    int getDefaultDeviceIndex (bool) const override             { return usual; }
+    int getIndexOfDevice (juce::AudioIODevice*, bool) const override    { return 0; }
+    bool hasSeparateInputsAndOutputs() const override           { return true; }
+    juce::AudioIODevice* createDevice (const String& name, const String&) override
+    {
+        for (auto& o : there)
+            if (o.name == name)
+                return new Device (*this, o);
+        return nullptr;
+    }
+    void change (std::vector<Output> now, int first = 0)
+    {
+        there = std::move (now);
+        usual = first;
+        callDeviceChangeListeners();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);     // for those that are told later
+    }
+
+    std::vector<Output> there;
+    int usual = 0;
+    Device* playing = nullptr;
+};
+
+struct OutputTests : juce::UnitTest
+{
+    OutputTests() : UnitTest ("Sound output") {}
+
+    struct Listener final : juce::AudioIODeviceCallback
+    {
+        void audioDeviceAboutToStart (juce::AudioIODevice*) override    { ++starts; }
+        void audioDeviceStopped() override                              { ++stops; }
+        int starts = 0, stops = 0;
+    };
+
+    void runTest() override
+    {
+        const juce::ScopedJuceInitialiser_GUI juceIsReady;
+        using Output = MadeUpOutputs::Output;
+        const Output speakers { "Speakers", 2, 48000 }, phones { "Headphones", 2, 44100 }, box { "USB interface", 8, 96000 }, busy { "Busy", 2, 48000, true };
+        auto own = std::make_unique<MadeUpOutputs>();
+        auto& outputs = *own;
+        outputs.there = { speakers, phones };
+        Listener listener;
+        SoundOutput output (listener, std::move (own));
+        int changes = 0;
+        output.onChange = [&] { ++changes; };
+        const auto plays = [&] (const char* name, int firstChannel, double rate)
+        {
+            const auto* d = outputs.playing;
+            expect (d != nullptr && d->output.name == name && d->channels.countNumberOfSetBits() == 2 && d->channels[firstChannel] && d->channels[firstChannel + 1]
+                    && juce::exactlyEqual (d->rate, rate), d == nullptr ? String ("nothing is open instead of ") + name : d->output.name + " at " + String (d->rate) + ", channels " + d->channels.toString (2));
+        };
+
+        beginTest ("The output that the system uses");
+        expect (! output.isOpen() && output.getNames() == juce::StringArray ({ "Speakers", "Headphones" }) && outputs.playing == nullptr);
+        expect (output.open().isEmpty() && output.isOpen());
+        plays ("Speakers", 0, 48000);           // at its own rate
+        const auto before = listener.starts;
+        expect (output.open().isEmpty() && listener.starts == before, "it goes on");
+        outputs.change ({ speakers, phones }, 1);
+        plays ("Headphones", 0, 44100);
+        expect (changes > 0 && output.getNames()[0] == "Headphones" && output.getTarget().name == "Headphones" && ! output.isMissing());
+        outputs.change ({ speakers });
+        plays ("Speakers", 0, 48000);
+
+        beginTest ("One that was chosen");
+        outputs.change ({ speakers, box });
+        plays ("Speakers", 0, 48000);
+        expect (output.describe ("USB interface").channels == 8 && juce::exactlyEqual (output.describe ("USB interface").rate, 96000.0) && output.describe ("Nothing").channels == 0);
+        output.choose ({ "USB interface", 1 });
+        plays ("USB interface", 2, 96000);
+        outputs.change ({ speakers, phones, box }, 1);
+        plays ("USB interface", 2, 96000);      // whatever the system uses
+        outputs.change ({ speakers });
+        plays ("Speakers", 0, 48000);
+        expect (output.isMissing() && output.getChoice().name == "USB interface");
+        outputs.change ({ speakers, box });
+        plays ("USB interface", 2, 96000);
+        expect (! output.isMissing());
+        output.choose ({ "USB interface", 4 });
+        plays ("USB interface", 0, 96000);      // it has no such pair
+        output.choose ({});
+        plays ("Speakers", 0, 48000);
+
+        beginTest ("When it can't be opened");
+        outputs.change ({ speakers, busy });
+        output.choose ({ "Busy", 0 });
+        expect (! output.isOpen() && outputs.playing == nullptr && output.open().startsWith ("Busy can't be opened"));
+        outputs.change ({});
+        expect (output.isMissing() && output.open() == "No sound output was found" && ! output.isOpen());
+        outputs.change ({ speakers });
+        expect (outputs.playing == nullptr, "it doesn't open anything by itself");
+        expect (output.open().isEmpty() && listener.starts == listener.stops + 1);
+        output.close();
+        expect (outputs.playing == nullptr && listener.starts == listener.stops);
+    }
+};
+
 static NameTests nameTests;
 static ScanTests scanTests;
+static SongTests songTests;
+static OutputTests outputTests;
 
 struct ConsoleRunner : juce::UnitTestRunner
 {
     void logMessage (const String& m) override  { std::cout << m << "\n"; }
 };
 
-int main()
+/** For a computer with sound: plays silence through every output that it has, and says how fast that goes. */
+static int tryOutputs()
 {
+    struct Counter final : juce::AudioIODeviceCallback
+    {
+        void audioDeviceAboutToStart (juce::AudioIODevice* d) override
+        {
+            rate = d->getCurrentSampleRate();
+            size = d->getCurrentBufferSizeSamples();
+            channels = d->getActiveOutputChannels().toString (2);
+        }
+        void audioDeviceStopped() override {}
+        void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int numOut, int num, const juce::AudioIODeviceCallbackContext&) override
+        {
+            for (int i = 0; i < numOut; ++i)
+                juce::FloatVectorOperations::clear (out[i], num);
+            samples += num;
+        }
+        std::atomic<double> rate { 0 };
+        std::atomic<int> size { 0 }, samples { 0 };
+        String channels;
+    };
+    const juce::ScopedJuceInitialiser_GUI juceIsReady;
+    Counter counter;
+    SoundOutput output (counter);
+    int problems = 0;
+    const auto listen = [&] (const SoundOutput::Choice& c)
+    {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        counter.samples = 0;
+        auto error = output.choose (c);
+        if (error.isEmpty())
+            error = output.open();
+        while (counter.samples == 0 && juce::Time::getMillisecondCounterHiRes() - start < 3000)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        const auto took = juce::Time::getMillisecondCounterHiRes() - start;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const auto from = counter.samples.load();
+        const auto since = juce::Time::getMillisecondCounterHiRes();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1500);
+        const auto speed = 1000.0 * (counter.samples - from) / (juce::Time::getMillisecondCounterHiRes() - since);
+        const auto own = output.describe (output.getTarget().name).rate;
+        const bool fine = error.isEmpty() && std::abs (speed / counter.rate - 1) < 0.1 && (own <= 0 || juce::exactlyEqual (own, counter.rate.load()));
+        problems += ! fine;
+        std::cout << "  " << (c.name.isEmpty() ? String ("the usual one") : "outputs " + String (2 * c.pair + 1) + " + " + String (2 * c.pair + 2)) << ": "
+                  << (error.isEmpty() ? String (counter.rate, 0) + " Hz, " + String (counter.size) + " samples at a time, channels " + counter.channels + ", " + String (speed, 0) + " samples a second, after "
+                                         + String (took, 0) + " ms" : error) << (fine ? "" : "   <-- not right") << std::endl;
+    };
+    const auto names = output.getNames();
+    std::cout << names.size() << " outputs\n";
+    if (! names.isEmpty())
+        listen ({});
+    for (auto& name : names)
+    {
+        const auto info = output.describe (name);
+        std::cout << name << ": " << info.channels << " channels, " << info.rate << " Hz of its own\n";
+        for (int pair = 0; pair < juce::jmax (1, info.channels / 2); ++pair)
+            listen ({ name, pair });
+    }
+    output.close();
+    return names.isEmpty() || problems > 0 ? 1 : 0;
+}
+
+int main (int argc, char* argv[])
+{
+    if (argc > 1 && String (argv[1]) == "outputs")
+        return tryOutputs();
+    if (argc > 1 && String (argv[1]) == "names")
+    {
+        const juce::ScopedJuceInitialiser_GUI juceIsReady;
+        juce::AudioSourcePlayer nothing;
+        std::cout << SoundOutput (nothing).getNames().joinIntoString ("\n") << "\n";
+        return 0;
+    }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &nameTests, &scanTests });
+    runner.runTests ({ &nameTests, &scanTests, &songTests, &outputTests });
 
     int passes = 0, failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

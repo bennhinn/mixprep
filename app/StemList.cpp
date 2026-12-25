@@ -235,7 +235,7 @@ void StemList::showGroupMenu()
                               safe->onMove (files, group, -1);
                       });
     }
-    menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition().withDeletionCheck (*this));
+    menu.showMenuAsync (look::menuOptions (*this).withMousePosition());
 }
 
 void StemList::mute (const std::vector<int>& files)

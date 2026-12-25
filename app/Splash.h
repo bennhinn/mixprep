@@ -1,8 +1,8 @@
 #pragma once
 #include "Look.h"
 
-/** The opening animation. Balls fall in, glass slides over them, and stems tumble onto it, sort
-    themselves and become the logo. It ends as the start screen it covers, so nothing jumps.
+/** The opening animation. The shapes of the background fall in, glass slides over them, and stems tumble
+    onto it, sort themselves and become the logo. It ends as the start screen it covers, so nothing jumps.
     A click or a key skips it. */
 class Splash final : public juce::Component
 {
@@ -10,7 +10,7 @@ public:
     Splash();
 
     /** Where the start screen has its glass and its logo. */
-    void setPlaces (juce::Rectangle<int> glass, juce::Rectangle<int> logo);
+    void setPlaces (const std::vector<juce::Rectangle<int>>& panels, juce::Rectangle<int> logo);
     void skip();
 
     /** In milliseconds from the start. */
@@ -29,7 +29,8 @@ private:
     struct Pictures
     {
         float scale = 0;
-        juce::Image balls[4], frost, shadow, finished;
+        std::vector<look::SoftShape> shapes;        // the first one is the space behind the others
+        juce::Image frost, shadow, resting, finished;       // resting: its own glass, finished: the start screen's
         std::vector<juce::Image> clips;
     };
 
@@ -41,6 +42,7 @@ private:
     /** From 0 to 1 while this part of the animation runs. */
     float part (double from, double lasts) const        { return (float) juce::jlimit (0.0, 1.0, (time - from) / lasts); }
 
+    std::vector<juce::Rectangle<int>> panels;
     juce::Rectangle<int> glass, logo;
     Pictures pictures;
     double time = 0, lastFrame = 0;

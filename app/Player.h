@@ -1,8 +1,8 @@
 #pragma once
-#include <juce_audio_devices/juce_audio_devices.h>
 #include "SongMixer.h"
+#include "SoundOutput.h"
 
-/** Plays stems through the computer's usual sound output. It only reads the files.
+/** Plays stems through the sound output that the system uses, or another one. It only reads the files.
 
     The place in the song is kept when other stems are played, so they can be compared. */
 class Player final : private juce::Timer
@@ -32,7 +32,13 @@ public:
         itself. Otherwise the playback is turned down. */
     void setMixing (bool);
     /** Only for listening. */
-    void setVolume (float gain)         { mix.mixer.setVolume (gain); reference.mixer.setVolume (gain); }
+    void setVolume (float gain)         { mix.mixer.setVolume (gain); reference.mixer.setVolume (gain); test.volume = gain; }
+    /** Which output it is, and which ones there are. It can be changed while playing. */
+    SoundOutput& getOutput()            { return output; }
+    /** A few notes from the left, the right and both sides. Returns what went wrong, or an empty string. */
+    juce::String playTest();
+    enum class TestPart { none, left, right, both };
+    TestPart getTestPart() const        { return test.getPart(); }
     /** Plays at full level again, until it turns out to be too loud. */
     void forgetTrim();
     mixprep::SongMixer::Levels takeLevels()     { return deck->mixer.takeLevels(); }
@@ -54,7 +60,6 @@ public:
     std::function<void (double decibels)> onTurnedDown;
 
 private:
-    juce::String openOutput();
     void closeAll();
     void letGoLater();
     void timerCallback() override;
@@ -76,15 +81,26 @@ private:
         juce::AudioBuffer<float> second;
     };
 
-    juce::AudioDeviceManager devices;
+    /** Three times the same little chord, one note after the other. */
+    struct TestSound
+    {
+        void add (const juce::AudioSourceChannelInfo&);
+        TestPart getPart() const;
+        std::atomic<double> rate { 0 };
+        std::atomic<int> position { -1 };       // -1 = not playing
+        std::atomic<float> volume { 1.0f };
+    };
+
     Deck mix, reference;
     Deck* deck = &mix;
+    TestSound test;
     Both both { *this };
-    juce::AudioSourcePlayer output;
+    juce::AudioSourcePlayer source;
+    SoundOutput output { source };
     void reportTrim();
 
     float songTrim = 1.0f, reportedTrim = 1.0f;
-    bool playing = false, outputOpen = false, song = false, toldUnreadable = false, toldSlow = false;
+    bool playing = false, song = false, toldUnreadable = false, toldSlow = false;
     juce::uint32 pausedAt = 0, waitedSince = 0;
     int activity = 0, stuckFor = 0;     // timer calls without the output asking for sound
 };

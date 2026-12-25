@@ -8,13 +8,10 @@ class ColourDot final : public juce::Button
 public:
     explicit ColourDot (const juce::String& name);
     void setColour (juce::Colour);
-    /** Several small dots, like a painter's palette, instead of one colour. */
-    void setPalette()       { palette = true; }
     void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
     juce::Colour colour = look::cream;
-    bool palette = false;
 };
 
 /** Ready-made colours, any other colour, and a way back to the usual one. */

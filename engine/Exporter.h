@@ -65,6 +65,10 @@ struct ExportResult
 /** The usual folder next to the stems, such as "My Song - Mix Prep". It may hold an earlier export. */
 juce::File suggestExportFolder (const Session&);
 
+/** The same folder, but inside this one. Many songs have a folder called "Stems", so when another song's
+    export is there already, this one gets a number and nothing of the other is replaced. */
+juce::File exportFolderIn (const juce::File& parent, const Session&);
+
 /** Writes the session to a folder, replacing any earlier export there.
 
     The new files are finished and checked first, and only then swapped in. Files that MixPrep

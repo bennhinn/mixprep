@@ -30,16 +30,13 @@ public:
         window = std::make_unique<Window> (*settings.getUserSettings());
 
         // A folder dropped onto the program's icon arrives here.
-        bool opening = false;
         for (auto& argument : getCommandLineParameterArray())
             if (const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (argument.unquoted()); folder.isDirectory())
             {
                 window->main->openFolder (folder);
-                opening = true;
-                break;
+                return;
             }
-        if (! opening)
-            window->main->playOpening();
+        window->main->begin();
     }
 
     void shutdown() override
@@ -64,6 +61,12 @@ private:
                 centreWithSize (getWidth(), getHeight());
             setVisible (true);
             setWindowIcon (*this);
+        }
+        void activeWindowStatusChanged() override
+        {
+            DocumentWindow::activeWindowStatusChanged();
+            if (main != nullptr && isActiveWindow())
+                main->activated();
         }
         void closeButtonPressed() override
         {
