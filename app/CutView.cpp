@@ -452,6 +452,7 @@ struct CutPanel::Value final : public juce::Component,
 
 CutPanel::CutPanel()
 {
+    setPaintingIsUnclipped (true);      // the shadows of what is at its edges
     pause = std::make_unique<Value> (*this, "Shortest pause", settings.pause, shortestPause, longestPause, 0.1);
     before = std::make_unique<Value> (*this, "Room before", settings.before, 0.0, mostBefore, 0.05);
     after = std::make_unique<Value> (*this, "Room after", settings.after, 0.0, mostAfter, 0.05);
