@@ -357,8 +357,8 @@ bool ExportView::keyPressed (const juce::KeyPress& key)
         backButton.triggerClick();
     else
         stepWithin (*this, key);
-    // Space goes on to the playback. The other keys are for what is behind this window.
-    return ! (key == juce::KeyPress::spaceKey);
+    // Space goes on to the playback, F1 to the help. The other keys are for what is behind this window.
+    return ! (key == juce::KeyPress::spaceKey || key == juce::KeyPress::F1Key);
 }
 
 //==============================================================================

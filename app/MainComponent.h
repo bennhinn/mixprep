@@ -3,6 +3,7 @@
 #include "Exporter.h"
 #include "ExportView.h"
 #include "FinalCheckView.h"
+#include "HelpView.h"
 #include "HomeView.h"
 #include "LevelsView.h"
 #include "PanView.h"
@@ -86,6 +87,12 @@ private:
     /** The settings cover everything else too. */
     void showSettings();
     void closeSettings();
+    /** The help goes in front of the settings, too. */
+    void showHelp();
+    void closeHelp();
+    /** To what can be seen now. */
+    void giveKeyboardBack();
+    juce::String describeProblems();
     SettingsView::Values settingsValues() const;
     void updateSettings();
     /** The window for exporting covers everything else. */
@@ -206,7 +213,7 @@ private:
     bool toldTooLoud = false;
     ThemeSwitch themeSwitch;
     MenuButton menuButton;
-    SignButton settingsButton { "Settings", SignButton::gear };       // on the start screen, where there is no menu
+    SignButton settingsButton { "Settings", SignButton::gear }, helpButton { "Help", SignButton::question };      // on the start screen, where there is no menu
     ColourDot stemColour { "Colour" };
     look::Tone statusTone = look::Tone::text, toneBefore = look::Tone::text;
     juce::String statusBefore;
@@ -227,6 +234,8 @@ private:
     HomeView home;
     ExportView exportView;
     SettingsView settingsView;
+    HelpView helpView;
+    juce::StringArray lastProblems;     // for a report, with the time
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Splash> splash;
     Worker worker;      // last, so it stops before anything it uses goes away

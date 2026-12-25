@@ -1,12 +1,10 @@
 #pragma once
 #include "ColourPicker.h"
-#include "Controls.h"
+#include "PageView.h"
 #include "Player.h"
-#include "ThemeSwitch.h"
 
-/** The settings, in four pages. It covers everything else. Whoever owns it keeps the values and does what is asked. */
-class SettingsView final : public juce::Component,
-                           private juce::Timer
+/** The settings, in four pages. Whoever owns it keeps the values and does what is asked. */
+class SettingsView final : public PageView
 {
 public:
     enum class Look { light, dark, system };
@@ -24,14 +22,13 @@ public:
     };
 
     SettingsView (DawIcons&, Player&);
-    ~SettingsView() override;
 
     void open (const Values&);
     void setValues (const Values&);
     /** Outputs came or went. */
     void outputsChanged();
 
-    std::function<void()> onClose, onUsualGroupColours, onExportNextToStems, onChooseExportFolder, onShowSongFolder, onClearSongs;
+    std::function<void()> onUsualGroupColours, onExportNextToStems, onChooseExportFolder, onShowSongFolder, onClearSongs;
     std::function<void (Look)> onLook;
     std::function<void (std::optional<juce::Colour>)> onAppColour;
     /** While dragging through colours, done is false. */
@@ -41,11 +38,6 @@ public:
     /** Returns what went wrong, or an empty string. */
     std::function<juce::String (const SoundOutput::Choice&)> onOutput;
 
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    void lookAndFeelChanged() override;
-    bool keyPressed (const juce::KeyPress&) override;
-
 private:
     struct Page;
     struct SoundPage;
@@ -53,32 +45,9 @@ private:
     struct ExportPage;
     struct SongsPage;
 
-    /** Goes to one of the pages. */
-    struct Tab final : juce::Button
-    {
-        Tab (const juce::String& name, const char* drawing);
-        void paintButton (juce::Graphics&, bool over, bool down) override;
-        juce::Path icon;
-    };
-
-    void timerCallback() override;
-    void show (int page);
-    void layOutPage();
-
     DawIcons& icons;
     Player& player;
     Values values;
-
-    juce::TextButton backButton;
-    ThemeSwitch themeSwitch;
-    std::vector<std::unique_ptr<Tab>> tabs;
-    std::vector<std::unique_ptr<Page>> pages;
-    int current = 0;
-    juce::Viewport viewport;
-
-    look::Backdrop backdrop { *this };
-    std::vector<juce::Rectangle<int>> glass;
-    juce::Rectangle<int> header;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SettingsView)
 };

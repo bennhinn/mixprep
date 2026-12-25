@@ -30,7 +30,7 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
 - Right-click a song to show its folder or take it off the list. That deletes nothing: open the folder again, and
   everything is back.
 - **Try the demo song** makes a short song with untidy stems, in the folder *MixPrep demo song* in your Music folder.
-- The menu at the top right of a song goes back to your songs, opens another folder (Ctrl+O) or the settings.
+- The menu at the top right of a song goes back to your songs, opens another folder (Ctrl+O), the settings or the help.
 
 ### Stems
 
@@ -72,6 +72,19 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
   name, such as *Stems*, the second gets a number, so one never replaces the other.
 - **Songs**: go on with the last song when MixPrep starts, open the folder with your names and mixes, or clear the
   list of songs. Clearing it deletes no stems, exports or mixes.
+
+### Help
+
+**Help** (F1) is at the top right of the start screen, and in the menu of a song. F1 works everywhere, except while
+a song opens or exports.
+
+- **Shortcuts**: every key, and what it does.
+- **How it works**: a song in three steps.
+- **About**: the version, what's new in it, and the licences of what MixPrep is made with.
+- **Report a problem**: writes down the version, the window, the sound output, the size of the song and the last
+  warnings. You add what went wrong, read the rest and delete what you want, then copy it. It has no audio in it, and
+  no names of songs or stems, except when a warning is about a file. MixPrep sends nothing by itself. **Copy it and
+  open GitHub** opens a page where you can paste it, which everyone can read.
 
 ### Mixer
 
@@ -259,10 +272,14 @@ The second line makes a folder of generated stems with known problems to scan by
 - `cli/`: the command-line tool
 - `installer/`: the Windows installer, made with [Inno Setup](https://jrsoftware.org/isinfo.php), and its test
 - `rules/`: the built-in naming rules
+- `CHANGES.md`: what's new in every version, which the help shows
 
 JUCE is licensed under AGPLv3 or the commercial JUCE licence. Choose one before distributing.
 
-## Font and logos
+## Font, logos and licences
+
+The licences of the libraries in the app are collected when it is built (`mixprep_add_licence` in `CMakeLists.txt`),
+and are under **Help > About > Licences**.
 
 The app contains [Nunito](https://github.com/googlefonts/nunito), under the SIL Open Font License
 (`app/fonts/Nunito-OFL.txt`).

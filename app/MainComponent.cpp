@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "About.h"
 #include "DemoSong.h"
 #include "Report.h"
 
@@ -247,6 +248,9 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     settingsButton.onClick = [this] { showSettings(); };
     settingsButton.setTooltip ("Sound, look, exports and songs");
     addChildComponent (settingsButton);
+    helpButton.onClick = [this] { showHelp(); };
+    helpButton.setTooltip ("Shortcuts, how it works and about MixPrep (F1)");
+    addChildComponent (helpButton);
     addChildComponent (wave);
     addChildComponent (playButton);     // in front of the waveform
     playButton.onClick = [this] { togglePlayback(); };
@@ -337,6 +341,10 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     player.getOutput().choose ({ settings.getValue ("output"), settings.getIntValue ("outputPair") });
     player.getOutput().onChange = [this] { settingsView.outputsChanged(); };
     settingsView.onClose = [this] { closeSettings(); };
+    addChildComponent (helpView);
+    helpView.onClose = [this] { closeHelp(); };
+    helpView.onDark = [this] (bool dark) { setLook (dark ? SettingsView::Look::dark : SettingsView::Look::light); };
+    helpView.getFacts = [this] { return describeProblems(); };
     settingsView.onOutput = [this] (const SoundOutput::Choice& c)
     {
         settings.setValue ("output", c.name);
@@ -667,6 +675,7 @@ void MainComponent::load (const File& folder, const File& was, std::function<boo
         return;
     splash = nullptr;
     settingsView.setVisible (false);
+    helpView.setVisible (false);
     stopListening();
     dawIcons.find();
     ScanOptions options;
@@ -823,6 +832,7 @@ void MainComponent::showMenu()
     item ("Open another folder", &MainComponent::chooseStems, "Ctrl+O");
     menu.addSeparator();
     item ("Settings", &MainComponent::showSettings, "Ctrl+,");
+    item ("Help", &MainComponent::showHelp, "F1");
     menuButton.setToggleState (true, juce::dontSendNotification);
     menu.showMenuAsync (look::menuOptions (*this).withTargetComponent (menuButton).withMinimumWidth (230).withStandardItemHeight (34),
                         [safe] (int) { if (safe != nullptr) safe->menuButton.setToggleState (false, juce::dontSendNotification); });
@@ -854,6 +864,8 @@ void MainComponent::updateSettings()
 {
     if (settingsView.isVisible())
         settingsView.setValues (settingsValues());
+    if (helpView.isVisible())
+        helpView.refresh();
 }
 
 void MainComponent::showSettings()
@@ -870,9 +882,34 @@ void MainComponent::closeSettings()
 {
     settingsView.setVisible (false);
     updateControls();
+    giveKeyboardBack();
+}
+
+void MainComponent::showHelp()
+{
+    if (busy || splash != nullptr || helpView.isVisible())
+        return;
+    stems.finishRenaming (true);
+    helpView.setVisible (true);
+    helpView.open (settingsView.isVisible() ? String ("Back to Settings") : exportView.isVisible() ? String ("Back to the export")
+                   : hasSession() ? "Back to " + session->folder.getFileName() : String ("Back to your songs"));
+}
+
+void MainComponent::closeHelp()
+{
+    helpView.setVisible (false);
+    giveKeyboardBack();
+}
+
+void MainComponent::giveKeyboardBack()
+{
     if (! isShowing())
         return;
-    if (mixing())
+    if (settingsView.isVisible())
+        settingsView.grabKeyboardFocus();
+    else if (exportView.isVisible())
+        exportView.grabKeyboardFocus();
+    else if (mixing())
         mixer.grabKeyboardFocus();
     else if (hasSession())
         stems.focusList();
@@ -1020,6 +1057,13 @@ void MainComponent::sessionChanged (const std::vector<int>& selection)
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     const auto command = juce::ModifierKeys::commandModifier;
+    if (key == juce::KeyPress::F1Key && ! isCurrentlyBlockedByAnotherModalComponent())
+    {
+        showHelp();
+        return true;
+    }
+    if (helpView.isVisible() && ! (key == juce::KeyPress::spaceKey))
+        return helpView.keyPressed (key);
     if (exportView.isVisible() && ! (key == juce::KeyPress::spaceKey))
         return exportView.keyPressed (key);
     if (settingsView.isVisible() && ! (key == juce::KeyPress::spaceKey))
@@ -1866,6 +1910,29 @@ void MainComponent::setExportFolder (const File& folder)
     updateSettings();
 }
 
+String MainComponent::describeProblems()
+{
+    ProblemDetails d;
+    d.window << getWidth() << " x " << getHeight();
+    if (const auto* screen = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+    {
+        const auto size = screen->userBounds * screen->scale;
+        d.window << ", on a screen of " << juce::roundToInt (size.getWidth()) << " x " << juce::roundToInt (size.getHeight()) << " at " << juce::roundToInt (screen->scale * 100) << "%";
+    }
+    auto& output = player.getOutput();
+    if (const auto now = output.getTarget(); now.name.isNotEmpty())
+    {
+        const auto info = output.describe (now.name);
+        d.sound << now.name << ", " << info.channels << " outputs" << (info.rate > 0 ? ", " + formatRate (info.rate) : String());
+    }
+    else
+        d.sound = "no output was found";
+    d.song = session.get();
+    d.daw = findDaw (exportView.getOptions().daw).name;
+    d.messages = lastProblems;
+    return describeProblem (d);
+}
+
 void MainComponent::setStatus (const String& text, look::Tone tone)
 {
     // The polarity question shares this line, so its buttons go away together with it.
@@ -1876,6 +1943,14 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
         resized();
     }
     statusTone = tone;
+    if (tone == look::Tone::warning || tone == look::Tone::error)
+    {
+        const auto line = juce::Time::getCurrentTime().formatted ("%H:%M  ") + text;
+        if (lastProblems.isEmpty() || lastProblems[lastProblems.size() - 1] != line)
+            lastProblems.add (line);
+        if (lastProblems.size() > 20)
+            lastProblems.remove (0);
+    }
     if (busy)
         exportView.setMessage (text, tone);
     home.setMessage (hasSession() ? String() : text, tone);
@@ -1947,6 +2022,7 @@ void MainComponent::updateControls()
         c->setVisible (loaded);
     menuButton.setVisible (loaded);
     settingsButton.setVisible (! loaded && ! busy);
+    helpButton.setVisible (! loaded && ! busy);
     home.setVisible (! loaded);
     home.setWorking (busy);
     for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
@@ -2005,6 +2081,7 @@ void MainComponent::resized()
     status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
     exportView.setBounds (getLocalBounds());
     settingsView.setBounds (getLocalBounds());
+    helpView.setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (24, 20);
 
     // Buttons are larger than they look, because they hold their own shadow.
@@ -2020,6 +2097,8 @@ void MainComponent::resized()
     top.removeFromRight (14);
     if (! hasSession())
     {
+        placeClay (helpButton, top.removeFromRight (108).withSizeKeepingCentre (108, 44));
+        top.removeFromRight (14);
         placeClay (settingsButton, top.removeFromRight (136).withSizeKeepingCentre (136, 44));
         top.removeFromRight (14);
         title.setBounds (top);
@@ -2232,7 +2311,7 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::paintOverChildren (juce::Graphics& g)
 {
-    if (! dragging || ! (hasSession() || settingsView.isVisible()))
+    if (! dragging || ! (hasSession() || settingsView.isVisible() || helpView.isVisible()))
         return;
     g.setColour (look::theme().accent);
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (6.0f), look::glassRadius - 2.0f, 4.0f);

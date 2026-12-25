@@ -12,6 +12,12 @@ static void focusRing (Graphics& g, Rectangle<int> area, float radius)
     g.drawRoundedRectangle (area.toFloat().reduced (1.0f), radius, 2.0f);
 }
 
+void ringAround (Graphics& g, Rectangle<float> area, float radius)
+{
+    g.setColour (look::theme().text);
+    g.drawRoundedRectangle (area.expanded (3.0f), radius + 3.0f, 2.0f);
+}
+
 void stepWithin (juce::Component& page, const juce::KeyPress& key)
 {
     if (! key.isKeyCode (juce::KeyPress::tabKey))
@@ -62,6 +68,8 @@ void DawTile::paintButton (Graphics& g, bool over, bool down)
 /** Eight teeth around a hole, from one line that goes in and out. */
 const char* const SignButton::gear = "M10.3 3.6h3.4l.5 2.3 1.7.7 2-1.3 2.4 2.4-1.3 2 .7 1.7 2.3.5v3.4l-2.3.5-.7 1.7 1.3 2-2.4 2.4-2-1.3-1.7.7-.5 2.3h-3.4l-.5-2.3-1.7-.7-2 1.3-2.4-2.4 1.3-2-.7-1.7-2.3-.5v-3.4l2.3-.5.7-1.7-1.3-2 2.4-2.4 2 1.3 1.7-.7z"
                                      "M15.2 13.6a3.2 3.2 0 1 1-6.4 0a3.2 3.2 0 1 1 6.4 0z";
+
+const char* const SignButton::question = "M8.2 8.8a3.9 3.9 0 1 1 5.7 3.4c-1.3.8-1.9 1.5-1.9 2.9M12 19.2v.1";
 
 SignButton::SignButton (const String& name, const char* drawing) : Button (name), icon (juce::Drawable::parseSVGPath (drawing))
 {

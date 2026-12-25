@@ -738,13 +738,13 @@ void MixPrepLook::drawTooltip (Graphics& g, const juce::String& text, int width,
 
 void MixPrepLook::fillTextEditorBackground (Graphics& g, int width, int height, juce::TextEditor& e)
 {
-    if (! e.isReadOnly())
+    if (! e.isReadOnly() && ! e.isMultiLine())      // a large one lies in a dent of its own
         look::well (g, { width, height }, (float) height / 2, look::theme().key);
 }
 
 void MixPrepLook::drawTextEditorOutline (Graphics& g, int width, int height, juce::TextEditor& e)
 {
-    if (e.isReadOnly())
+    if (e.isReadOnly() || e.isMultiLine())
         return;
     g.setColour (look::theme().text);
     g.drawRoundedRectangle (Rectangle<int> (width, height).toFloat().reduced (1.0f), (float) height / 2, 2.0f);

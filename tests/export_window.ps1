@@ -1,5 +1,5 @@
 # Uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
-# drags the song and the stems out, and opens the song. Then it goes Home, changes a few settings, renames the
+# drags the song and the stems out, and opens the song. Then it goes Home, changes a few settings, reads the help, renames the
 # song's folder, opens it again, and starts once more to go on with that song.
 # Pictures of it go into the folder $Pictures.
 param([string] $Program, [string] $Stems, [string] $Pictures)
@@ -13,6 +13,7 @@ Add-Type -Namespace Win -Name Mouse -ReferencedAssemblies System.Drawing -Member
 [DllImport("user32.dll")] static extern System.IntPtr GetAncestor (System.IntPtr window, uint which);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText (System.IntPtr window, System.Text.StringBuilder text, int size);
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState (int key);
+[DllImport("user32.dll")] public static extern bool PostMessage (System.IntPtr window, uint message, System.IntPtr wide, System.IntPtr rest);
 public static string At (int x, int y) {
     var text = new System.Text.StringBuilder (200);
     GetWindowText (GetAncestor (WindowFromPoint (new System.Drawing.Point (x, y)), 2), text, 200);
@@ -202,6 +203,36 @@ try {
     Press "Back to your songs"
     $null = Find $name
 
+    # The help, from its button and with F1.
+    $version = (Get-Item $Program).VersionInfo.ProductVersion
+    Press "Help"
+    $null = Find "Shortcuts"
+    Picture "9 help, shortcuts"
+    Press "How it works"
+    Picture "10 help, how it works"
+    Press "About"
+    Picture "11 help, about"
+    Press "Report a problem"
+    Press "Copy the report"
+    Picture "12 help, report"
+    $report = Get-Clipboard -Raw
+    Check ($report -match "What went wrong\?" -and $report -match "MixPrep $([regex]::Escape($version)), Windows" -and $report -match "Song: none open") "the report is on the clipboard: $($report -replace '\s+', ' ')"
+    Check (-not $report.Contains($env:USERPROFILE)) "and it doesn't say who you are"
+    Press "Done"
+    Press "What's new"
+    Picture "13 help, what's new"
+    Press "Done"
+    Press "Licences"
+    Picture "14 help, licences"
+    Press "Done"
+    Press "Back to your songs"
+    $null = Find $name
+    # As if someone pressed it, sent to the window itself, because only one window has the keyboard.
+    $null = [Win.Mouse]::PostMessage($app.MainWindowHandle, 0x100, [IntPtr] 0x70, [IntPtr]::Zero)
+    $null = [Win.Mouse]::PostMessage($app.MainWindowHandle, 0x101, [IntPtr] 0x70, [IntPtr]::Zero)
+    Press "Back to your songs"
+    "ok: F1 opens the help"
+
     $renamed = "$Stems (final)"
     Rename-Item $Stems (Split-Path $renamed -Leaf)
     Check (Test-Path $renamed) "its folder can be renamed while Home is open"
@@ -214,7 +245,7 @@ try {
     $null = $app.Handle
     foreach ($i in 1..40) { $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
     $null = Find "This song had another name or place. Your names and mix came along."
-    Picture "9 renamed"
+    Picture "15 renamed"
     $after = @((Get-Content $list -Encoding UTF8 -Raw | ConvertFrom-Json).songs | Where-Object { $_.folder -like "$Stems*" })
     Check ($after.Count -eq 1 -and $after[0].folder -eq $renamed -and $after[0].now -eq $before.now) "a renamed folder keeps its names and mix"
     $null = $app.CloseMainWindow()
@@ -224,7 +255,7 @@ try {
     $null = $app.Handle
     foreach ($i in 1..40) { $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
     $null = Find "Your earlier changes to this folder are back. Reset removes them."
-    Picture "10 the last song"
+    Picture "16 the last song"
     "ok: it goes on with the last song"
     Press "Menu"
     Press "Settings"

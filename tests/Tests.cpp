@@ -1,3 +1,4 @@
+#include "About.h"
 #include "AudioFile.h"
 #include "Levels.h"
 #include "Mix.h"
@@ -26,6 +27,71 @@
 using namespace mixprep;
 using juce::File;
 using juce::String;
+
+struct AboutTests : juce::UnitTest
+{
+    AboutTests() : UnitTest ("About") {}
+
+    void runTest() override
+    {
+        beginTest ("What's new");
+        {
+            const auto some = parseChanges ("# Title\n- not one of them\n\n## 1.2.0\r\n- One.\n-Not this\n- Two.\n## 1.1.0\n");
+            expect (some.size() == 2 && some[0].version == "1.2.0" && some[0].changes == juce::StringArray { "One.", "Two." });
+            expect (some.size() == 2 && some[1].version == "1.1.0" && some[1].changes.isEmpty());
+
+            const auto all = releases();
+            expect (! all.empty() && all.front().version == MIXPREP_VERSION, "this version has to be in CHANGES.md");
+            for (size_t i = 0; i < all.size(); ++i)
+            {
+                expect (! all[i].changes.isEmpty(), all[i].version);
+                const auto number = [] (const String& v) { return v.upToFirstOccurrenceOf (".", false, false).getIntValue() * 1000000 + v.fromFirstOccurrenceOf (".", false, false).getIntValue() * 1000 + v.fromLastOccurrenceOf (".", false, false).getIntValue(); };
+                expect (i == 0 || number (all[i].version) < number (all[i - 1].version), all[i].version + " is in the wrong place");
+            }
+        }
+
+        beginTest ("Licences");
+        {
+            const auto text = licences();
+            for (auto* part : { "JUCE 9.", "SIL OPEN FONT LICENSE", "FLAC", "Xiph.Org Foundation", "Opus", "HarfBuzz", "Apache License", "PNG Reference Library", "Google Inc.", "Independent JPEG Group", "Jean-loup Gailly", "@fefanto" })
+                expect (text.contains (part), part);
+        }
+
+        beginTest ("A report about a problem");
+        {
+            ProblemDetails d;
+            auto text = describeProblem (d);
+            expect (text.startsWith ("MixPrep " MIXPREP_VERSION ", ") && text.contains ("Song: none open") && ! text.contains ("What MixPrep said"));
+            expect (! text.contains ("Window:") && ! text.contains ("Sound:"));
+
+            const auto home = File::getSpecialLocation (File::userHomeDirectory);
+            Session s;
+            s.folder = home.getChildFile ("Secret Song");
+            s.files.resize (3);
+            for (auto& f : s.files)
+            {
+                f.name.cleanName = "Secret Stem";
+                f.audio.readable = true;
+                f.audio.sampleRate = 44100;
+                f.audio.bitDepth = 24;
+                f.audio.lengthInSamples = 44100 * 60;
+            }
+            s.files[1].audio.sampleRate = 48000;
+            s.files[1].audio.lengthInSamples = 48000 * 125;
+            s.files[2].audio.readable = false;
+            d.song = &s;
+            d.window = "1280 x 860";
+            d.sound = "Speakers, 2 outputs, 48 kHz";
+            d.daw = "Reaper";
+            d.messages = { "14:02  Can't open " + home.getChildFile ("a.wav").getFullPathName() + ".", "14:05  Something else." };
+            text = describeProblem (d);
+            expect (text.contains ("Song: 3 stems, 2:05, 44.1 kHz and 48 kHz, 24-bit, 1 can't be read\n"), text);
+            expect (text.contains ("Window: 1280 x 860\n") && text.contains ("Sound: Speakers, 2 outputs, 48 kHz\n") && text.contains ("Exports for: Reaper\n"));
+            expect (text.endsWith ("What MixPrep said:\n14:02  Can't open ~" + File::getSeparatorString() + "a.wav.\n14:05  Something else.\n"), text);
+            expect (! text.contains ("Secret") && ! text.contains (home.getFullPathName()), "no names of songs, stems or people");
+        }
+    }
+};
 
 struct NameTests : juce::UnitTest
 {
@@ -3211,6 +3277,7 @@ struct OutputTests : juce::UnitTest
     }
 };
 
+static AboutTests aboutTests;
 static NameTests nameTests;
 static ScanTests scanTests;
 static SongTests songTests;
@@ -3297,7 +3364,7 @@ int main (int argc, char* argv[])
     }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &nameTests, &scanTests, &songTests, &outputTests });
+    runner.runTests ({ &aboutTests, &nameTests, &scanTests, &songTests, &outputTests });
 
     int passes = 0, failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

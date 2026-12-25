@@ -22,12 +22,6 @@ namespace
 
     std::optional<Colour> colourOf (const String& code)     { return code.isEmpty() ? std::nullopt : std::optional<Colour> (look::colourFrom (code)); }
 
-    void focusRing (Graphics& g, Rectangle<float> area, float radius)
-    {
-        g.setColour (look::theme().text);
-        g.drawRoundedRectangle (area.expanded (3.0f), radius + 3.0f, 2.0f);
-    }
-
     /** The background as it is with other colours. It is drawn again only when something changes. */
     struct Preview
     {
@@ -62,7 +56,7 @@ namespace
             const auto area = getLocalBounds().reduced (6);
             look::clay (g, area, 21.0f, on ? look::mint : over ? t.key.interpolatedWith (juce::Colours::white, t.dark ? 0.12f : 0.3f) : t.key, on || down, 0.8f);
             if (hasKeyboardFocus (false))
-                focusRing (g, area.toFloat().reduced (3.0f), 18.0f);
+                ringAround (g, area.toFloat().reduced (3.0f), 18.0f);
             auto inside = area.reduced (12, 12);
             g.setFont (look::font (15.0f, true));
             g.setColour (on ? look::ink : t.text);
@@ -151,103 +145,16 @@ namespace
             g.setColour (colour.ink);
             g.drawFittedText (getName(), area.reduced (6, 0).translated (0, down ? 1 : 0), juce::Justification::centred, 1, 0.75f);
             if (hasKeyboardFocus (false))
-                focusRing (g, area.toFloat().reduced (3.0f), 13.0f);
+                ringAround (g, area.toFloat().reduced (3.0f), 13.0f);
         }
     };
 }
 
 //==============================================================================
-/** One of the four, with everything under each other. It can be higher than the window. */
-struct SettingsView::Page : juce::Component
+struct SettingsView::Page : PageView::Page
 {
-    explicit Page (SettingsView& v) : view (v)          { setInterceptsMouseClicks (false, true); }
-
-    /** Takes the values over. */
-    virtual void update() = 0;
-    /** Gives everything its place, from the top down. */
-    virtual void place() = 0;
-    /** The settings were opened. */
-    virtual void begin()                                {}
-    /** While it can be seen. False when that isn't needed any more. */
-    virtual bool tick()                                 { return false; }
-
-    void layOut (int width, int room)
-    {
-        setSize (width, juce::jmax (room, height (width, 0)));
-        const auto spare = room - height (width, 0);
-        // A larger window puts some of its room between the parts.
-        height (width, spare > 0 && gaps > 0 ? juce::jmin (26, spare / gaps) : 0);
-        repaint();
-    }
-
-    void paint (Graphics& g) override
-    {
-        for (auto& w : wells)
-            look::well (g, w, 20.0f, look::theme().groove);
-        for (auto& w : words)
-        {
-            g.setFont (look::font (w.size, w.size > 15.5f));
-            const auto colour = look::colourFor (w.tone);
-            if (w.size > 15.5f)
-                look::embossedText (g, w.text, w.area, juce::Justification::centredLeft, colour, 0.75f, 1, 0.8f);
-            else
-            {
-                g.setColour (colour);
-                g.drawFittedText (w.text, w.area, juce::Justification::centredLeft, juce::jmax (1, w.area.getHeight() / 19), 0.85f);
-            }
-        }
-    }
-
-protected:
-    template <typename Kind, typename... Args>
-    Kind& make (Args&&... args)
-    {
-        auto thing = std::make_unique<Kind> (std::forward<Args> (args)...);
-        auto& made = *thing;
-        made.setMouseClickGrabsKeyboardFocus (false);
-        made.setPaintingIsUnclipped (true);
-        addAndMakeVisible (made);
-        things.push_back (std::move (thing));
-        return made;
-    }
-    void remove (juce::Component& c)
-    {
-        things.erase (std::remove_if (things.begin(), things.end(), [&] (auto& t) { return t.get() == &c; }), things.end());
-    }
-
-    Rectangle<int> row (int h)                          { const Rectangle<int> r (margin, y, getWidth() - 2 * margin, h); y += h; return r; }
-    void gap (int usual)                                { y += usual; }
-    /** Between two parts, where there can be more of it. */
-    void parting (int usual)                            { y += usual + extra; ++gaps; }
-
-    void title (const String& text, Rectangle<int> area)                    { words.push_back ({ text, area, 21.0f, look::Tone::text }); }
-    void heading (const String& text, Rectangle<int> area)                  { words.push_back ({ text, area, 17.0f, look::Tone::text }); }
-    void plain (const String& text, Rectangle<int> area, look::Tone tone = look::Tone::soft)    { words.push_back ({ text, area, 15.0f, tone }); }
-    void well (Rectangle<int> area)                     { wells.push_back (area); }
-
-    static int widthOf (const juce::TextButton& b)      { return 40 + (int) std::ceil (juce::GlyphArrangement::getStringWidth (look::font (15.0f, true), b.getButtonText())); }
-
+    explicit Page (SettingsView& v) : view (v) {}
     SettingsView& view;
-
-private:
-    int height (int width, int e)
-    {
-        juce::ignoreUnused (width);
-        extra = e;
-        gaps = 0;
-        y = margin;
-        words.clear();
-        wells.clear();
-        place();
-        return y + margin;
-    }
-
-    static constexpr int margin = 16;           // for the shadows
-    struct Words { String text; Rectangle<int> area; float size; look::Tone tone; };
-    std::vector<Words> words;
-    std::vector<Rectangle<int>> wells;
-    std::vector<std::unique_ptr<juce::Component>> things;
-    int y = 0, extra = 0, gaps = 0;
 };
 
 //==============================================================================
@@ -259,7 +166,7 @@ struct SettingsView::SoundPage final : Page
         test.onClick = [this]
         {
             problem = view.player.playTest();
-            view.startTimerHz (20);
+            view.watchPage();
             view.layOutPage();
         };
         test.setExplicitFocusOrder (100);
@@ -684,185 +591,33 @@ struct SettingsView::SongsPage final : Page
 };
 
 //==============================================================================
-SettingsView::Tab::Tab (const String& name, const char* drawing) : Button (name), icon (juce::Drawable::parseSVGPath (drawing))
+SettingsView::SettingsView (DawIcons& i, Player& p) : PageView ("Settings"), icons (i), player (p)
 {
-    setToggleable (true);
-    setMouseClickGrabsKeyboardFocus (false);
-    setPaintingIsUnclipped (true);
+    addTab ("Sound", "M4 9.5v5h3.6L13 19V5L7.6 9.5zM16.4 9a4.4 4.4 0 0 1 0 6M19 6.4a8 8 0 0 1 0 11.2", std::make_unique<SoundPage> (*this));
+    addTab ("Look", "M12 3.4c3.6 4 6 7 6 10.2a6 6 0 0 1-12 0c0-3.2 2.4-6.2 6-10.2zM9.4 14a2.7 2.7 0 0 0 2.6 2.7", std::make_unique<LookPage> (*this));
+    addTab ("Export", "M12 15V4M7.8 8L12 3.8L16.2 8M5 13.6V19h14v-5.4", std::make_unique<ExportPage> (*this));
+    addTab ("Songs", "M3.6 7.2A1.8 1.8 0 0 1 5.4 5.4h4l2 2.4h7.2a1.8 1.8 0 0 1 1.8 1.8v7.2a1.8 1.8 0 0 1-1.8 1.8H5.4a1.8 1.8 0 0 1-1.8-1.8z", std::make_unique<SongsPage> (*this));
+    onDark = [this] (bool dark) { if (onLook) onLook (dark ? Look::dark : Look::light); };
 }
-
-void SettingsView::Tab::paintButton (Graphics& g, bool over, bool down)
-{
-    const auto& t = look::theme();
-    const bool on = getToggleState();
-    const auto area = getLocalBounds().reduced (6);
-    look::clay (g, area, 18.0f, on ? look::mint : over ? t.key.interpolatedWith (juce::Colours::white, t.dark ? 0.12f : 0.3f) : t.key, on || down, 0.8f);
-    g.setColour (on ? look::ink : t.text);
-    const auto place = area.withTrimmedLeft (18).removeFromLeft (24).withSizeKeepingCentre (24, 24);
-    g.strokePath (icon, juce::PathStrokeType (2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::translation (place.getPosition().toFloat()));
-    g.setFont (look::font (16.0f, true));
-    g.drawFittedText (getName(), area.withTrimmedLeft (18 + 24 + 14), juce::Justification::centredLeft, 1, 0.8f);
-    if (hasKeyboardFocus (false))
-        focusRing (g, area.toFloat().reduced (3.0f), 15.0f);
-}
-
-//==============================================================================
-SettingsView::SettingsView (DawIcons& i, Player& p) : icons (i), player (p)
-{
-    addAndMakeVisible (viewport);       // first, so the header and the tabs come before it with the Tab key only by their order
-    viewport.setScrollBarsShown (true, false);
-    viewport.setScrollBarThickness (12);
-    for (const auto& [name, drawing] : { std::pair { "Sound", "M4 9.5v5h3.6L13 19V5L7.6 9.5zM16.4 9a4.4 4.4 0 0 1 0 6M19 6.4a8 8 0 0 1 0 11.2" },
-                                         { "Look", "M12 3.4c3.6 4 6 7 6 10.2a6 6 0 0 1-12 0c0-3.2 2.4-6.2 6-10.2zM9.4 14a2.7 2.7 0 0 0 2.6 2.7" },
-                                         { "Export", "M12 15V4M7.8 8L12 3.8L16.2 8M5 13.6V19h14v-5.4" },
-                                         { "Songs", "M3.6 7.2A1.8 1.8 0 0 1 5.4 5.4h4l2 2.4h7.2a1.8 1.8 0 0 1 1.8 1.8v7.2a1.8 1.8 0 0 1-1.8 1.8H5.4a1.8 1.8 0 0 1-1.8-1.8z" } })
-    {
-        tabs.push_back (std::make_unique<Tab> (name, drawing));
-        tabs.back()->onClick = [this, n = (int) tabs.size() - 1] { show (n); };
-        tabs.back()->setExplicitFocusOrder ((int) tabs.size());
-        addAndMakeVisible (*tabs.back());
-    }
-    viewport.setExplicitFocusOrder (10);
-    backButton.setExplicitFocusOrder (20);
-    themeSwitch.setExplicitFocusOrder (21);
-    pages.push_back (std::make_unique<SoundPage> (*this));
-    pages.push_back (std::make_unique<LookPage> (*this));
-    pages.push_back (std::make_unique<ExportPage> (*this));
-    pages.push_back (std::make_unique<SongsPage> (*this));
-
-    backButton.setMouseClickGrabsKeyboardFocus (false);
-    backButton.setPaintingIsUnclipped (true);
-    backButton.onClick = [this] { if (onClose) onClose(); };
-    addAndMakeVisible (backButton);
-    addAndMakeVisible (themeSwitch);
-    themeSwitch.onClick = [this] { if (onLook) onLook (themeSwitch.getToggleState() ? Look::dark : Look::light); };
-
-    setTitle ("Settings");
-    setWantsKeyboardFocus (true);
-    setFocusContainerType (FocusContainerType::keyboardFocusContainer);
-    setOpaque (true);
-}
-
-SettingsView::~SettingsView()       { viewport.setViewedComponent (nullptr, false); }
 
 void SettingsView::open (const Values& v)
 {
     values = v;
-    for (auto& p : pages)
-        p->begin();
-    show (current);
-    if (isShowing())
-        grabKeyboardFocus();
+    setBack (v.back);
+    begin();
 }
 
 void SettingsView::setValues (const Values& v)
 {
     values = v;
-    themeSwitch.setToggleState (look::theme().dark, juce::dontSendNotification);
-    pages[(size_t) current]->update();
-    resized();
-    repaint();
+    setBack (v.back);
+    updatePage();
 }
 
 void SettingsView::outputsChanged()
 {
-    if (current != 0 || ! isVisible())
+    if (getCurrent() != 0 || ! isVisible())
         return;
-    pages[0]->update();
-    layOutPage();
-    startTimerHz (20);
-}
-
-void SettingsView::show (int page)
-{
-    current = page;
-    for (int i = 0; i < (int) tabs.size(); ++i)
-        tabs[(size_t) i]->setToggleState (i == page, juce::dontSendNotification);
-    if (viewport.getViewedComponent() != pages[(size_t) page].get())
-    {
-        viewport.setViewedComponent (pages[(size_t) page].get(), false);
-        viewport.setViewPosition (0, 0);
-    }
-    setValues (values);
-    startTimerHz (20);
-}
-
-void SettingsView::timerCallback()
-{
-    if (! isVisible() || ! pages[(size_t) current]->tick())
-        stopTimer();
-}
-
-void SettingsView::lookAndFeelChanged()     { backdrop.forget(); }
-
-bool SettingsView::keyPressed (const juce::KeyPress& key)
-{
-    if (key == juce::KeyPress::escapeKey)
-        backButton.triggerClick();
-    else if (key == juce::KeyPress::pageDownKey || key == juce::KeyPress::pageUpKey)
-        viewport.setViewPosition (0, viewport.getViewPositionY() + (key == juce::KeyPress::pageDownKey ? 1 : -1) * viewport.getViewHeight() * 3 / 4);
-    else
-    {
-        stepWithin (*this, key);
-        // What has the keyboard now can be further down.
-        const auto& page = *pages[(size_t) current];
-        if (const auto* c = getCurrentlyFocusedComponent(); c != nullptr && page.isParentOf (c))
-        {
-            const auto area = page.getLocalArea (c, c->getLocalBounds()).expanded (0, 10);
-            const auto top = viewport.getViewPositionY(), room = viewport.getViewHeight();
-            viewport.setViewPosition (0, juce::jmax (0, area.getY() < top ? area.getY() : area.getBottom() > top + room ? area.getBottom() - room : top));
-        }
-    }
-    // Space goes on to the playback. The other keys are for what is behind this page.
-    return ! (key == juce::KeyPress::spaceKey);
-}
-
-void SettingsView::layOutPage()
-{
-    auto& page = *pages[(size_t) current];
-    const auto width = viewport.getWidth(), room = viewport.getHeight();
-    page.layOut (width, room);
-    if (page.getHeight() > room)
-        page.layOut (width - viewport.getScrollBarThickness(), room);
-}
-
-void SettingsView::resized()
-{
-    // The header is where it is in the rest of the app.
-    auto area = getLocalBounds().reduced (24, 20);
-    header = area.removeFromTop (52);
-    auto top = header;
-    themeSwitch.setBounds (top.removeFromRight (58).withSizeKeepingCentre (58, 32));
-    top.removeFromRight (18);
-    backButton.setButtonText (values.back);
-    const auto wanted = 44 + (int) std::ceil (juce::GlyphArrangement::getStringWidth (look::font (15.0f, true), values.back));
-    placeClay (backButton, top.removeFromRight (juce::jmin (wanted, top.getWidth() - 230)).withSizeKeepingCentre (juce::jmin (wanted, top.getWidth() - 230), 40));
-    header.setRight (top.getRight() - 12);
-    area.removeFromTop (16);
-
-    glass.clear();
-    auto left = area.removeFromLeft (getWidth() < 1140 ? 204 : 236);
-    area.removeFromLeft (20);
-    const int height = juce::jlimit (46, 60, (left.getHeight() - 36) / 4 - 12);
-    auto nav = left.removeFromTop (36 + 4 * height + 3 * 12);
-    glass.push_back (nav);
-    glass.push_back (area);
-    nav = nav.reduced (16, 18);
-    for (auto& t : tabs)
-    {
-        t->setBounds (nav.removeFromTop (height).expanded (6));
-        nav.removeFromTop (12);
-    }
-    viewport.setBounds (area.reduced (10, 10));
-    layOutPage();
-}
-
-void SettingsView::paint (Graphics& g)
-{
-    backdrop.draw (g, glass);
-    auto top = header;
-    look::logo (g, top.removeFromLeft (52));
-    top.removeFromLeft (16);
-    g.setFont (look::font (32.0f, true));
-    look::embossedText (g, "Settings", top, juce::Justification::centredLeft);
+    updatePage();
+    watchPage();
 }

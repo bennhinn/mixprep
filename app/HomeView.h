@@ -53,7 +53,6 @@ private:
         juce::Time today;           // when the text was made
     };
 
-    void paintSteps (juce::Graphics&);
     void paintDrop (juce::Graphics&);
     void updateRows();
     void step (const Row&, int by);

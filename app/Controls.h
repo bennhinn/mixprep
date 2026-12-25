@@ -8,6 +8,9 @@ void stepWithin (juce::Component& page, const juce::KeyPress&);
 /** Buttons are larger than they look, because they hold their own shadow. This is for where the clay goes. */
 void placeClay (juce::Button&, juce::Rectangle<int>);
 
+/** Around what has the keyboard. */
+void ringAround (juce::Graphics&, juce::Rectangle<float>, float radius);
+
 /** A DAW to choose, with its logo. */
 class DawTile final : public juce::Button
 {
@@ -27,6 +30,7 @@ public:
     SignButton (const juce::String& name, const char* drawing);     // 24 x 24, as in an SVG path
     void paintButton (juce::Graphics&, bool over, bool down) override;
     static const char* const gear;
+    static const char* const question;
 
 private:
     juce::Path icon;
