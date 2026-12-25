@@ -80,7 +80,7 @@ private:
     void showView();
     void mixEdited (mixprep::Session previous);
     void toggleMute (const std::vector<int>& files);
-    void chooseLevels();
+    void chooseLevels (std::vector<int> stems = {});
     void choosePlaces();
     void applyTrying();
     /** Keeps the levels or puts everything back. Does nothing when they aren't being set. */

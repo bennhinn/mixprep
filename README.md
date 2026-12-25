@@ -92,24 +92,30 @@ the sound until you move it or press **Set levels**.
     how wide both are. They follow the faders. Click a bar to see in words what it means and which stems it is
     about.
   - A finished song is mastered, so it is denser and often brighter. Aim for the same area, not for zero.
-- **Final check** takes one last look at the whole mix before you export. It only makes suggestions: nothing
-  moves by itself.
-  - **Room on Main**: whether the highest peak leaves about 3 dB or more for mastering, and where it is.
-  - **Lead vocal**: whether it is far behind everything else, or drops back in some part of the song. In most
-    finished songs since the 1970s it is about as loud as everything else together, and a bit further back in
-    rock and metal. Choose the kind of music in **Set levels**.
+- **Final check** takes one last look at the whole song before you export it: is it ready to be mixed with
+  plug-ins? It only makes suggestions: nothing moves by itself.
+  - **Level into plug-ins**: stems that are more than 6 dB louder or quieter than the target for their
+    instrument, so a compressor would work too hard or hardly at all. Plug-ins come before the fader, so only
+    the trim changes this. **Set levels** opens for just those stems.
+  - **Room on Main**: whether the highest peak leaves about 6 dB for what your plug-ins add. It is measured
+    before the Main fader, because plug-ins on Main are before it too.
+  - **Lead vocal**: whether it is far behind or far in front of everything else. As loud as everything else
+    together is a good start, and a bit less for metal. Choose the kind of music in **Set levels**.
   - **Buried stems**: stems that hardly come through, even at their clearest. Layers of one sound, such as
     backing vocals, count together.
-  - **Kick and bass**: whether one hides the other below 120 Hz, or other stems fill up the low end.
+  - **Kick and bass**: whether one hides the other below 120 Hz.
   - **In mono**: stems that fade or disappear on a phone speaker.
   - **Left and right**: whether one side is louder over the whole song.
   - **Loose ends**: stems that are muted, clipped, silent, broken, or in the song twice.
+  - **For later**, with a clock, is what no fader solves: a vocal that sinks in one part of the song, stems
+    that cover each other, a crowded low end, a DC offset. That is work for EQ, compression or automation in
+    Studio Pro, so it doesn't count as a problem here.
   - Click a line to see what it is about, with the stems marked in the mixer. **Listen** plays that part in a
-    loop. The lines follow the faders, so you see when something is solved.
+    loop. The lines follow what you change, so you see when something is solved.
   - **It's fine** is for what you meant to do. MixPrep remembers it for this folder, and Undo takes it back.
 - **Check polarity** finds stems in the same group whose low end cancels, and asks before it flips one.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
-- Ctrl-click and Shift-click select several strips, which then move together. The arrow keys, M and S work too.
+- Ctrl-click and Shift-click select several strips, Ctrl+A all of them, and they then move together. The arrow keys, M and S work too.
 - Playback in the mixer never changes its level by itself. When Main goes over 0 dB you hear it distort, as
   you would in Studio One, and a red sign shows by how much. The volume next to the time is only for your
   ears: it changes neither the meters nor the export.

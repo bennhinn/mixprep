@@ -802,6 +802,18 @@ bool MixerView::keyPressed (const juce::KeyPress& key)
         scrollTo (file);
         return true;
     }
+    if (key == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0))
+    {
+        selected.clear();
+        for (auto& s : all)
+            if (session->files[(size_t) s->index].audio.readable)
+                selected.push_back (s->index);
+        std::sort (selected.begin(), selected.end());
+        if (onSelectionChange)
+            onSelectionChange();
+        repaint();
+        return true;
+    }
     if (selected.empty() || ! editable)
         return false;
     if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)

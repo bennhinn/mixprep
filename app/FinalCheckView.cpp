@@ -7,7 +7,7 @@ using juce::String;
 
 namespace
 {
-    const juce::Colour red (0xffcf3a21);
+    const juce::Colour red (0xffcf3a21), lilac (0xffd8b4ee);
 
     void tick (Graphics& g, juce::Point<float> middle, float size, juce::Colour colour)
     {
@@ -17,6 +17,17 @@ namespace
         p.lineTo (4.8f, -3.6f);
         g.setColour (colour);
         g.strokePath (p, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                      juce::AffineTransform::scale (size).translated (middle));
+    }
+
+    void clock (Graphics& g, juce::Point<float> middle, float size, juce::Colour colour)
+    {
+        juce::Path p;
+        p.startNewSubPath (0.0f, -5.0f);
+        p.lineTo (0.0f, 0.6f);
+        p.lineTo (3.6f, 2.6f);
+        g.setColour (colour);
+        g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
                       juce::AffineTransform::scale (size).translated (middle));
     }
 
@@ -58,9 +69,22 @@ FinalCheckView::FinalCheckView()
         if (nowFine && row < (int) checks.size() && openIn (checks[(size_t) row]) > 0)
             chooseOpen();
     };
+    levelsButton.setTooltip ("Opens Set levels for the stems that are far off");
+    levelsButton.onClick = [this]
+    {
+        juce::StringArray stems;
+        if (getPoint() != nullptr)
+            for (auto& p : checks[(size_t) shownRow()].points)
+                if (p.levels && ! isFine (p))
+                    stems.addArray (p.stems);
+        if (stems.isEmpty() && getPoint() != nullptr)
+            stems = getPoint()->stems;
+        if (onLevels)
+            onLevels (stems);
+    };
     back.onClick = [this] { step (-1); };
     forward.onClick = [this] { step (1); };
-    for (auto* b : std::initializer_list<juce::Button*> { &listenButton, &fineButton, &back, &forward })
+    for (auto* b : std::initializer_list<juce::Button*> { &listenButton, &fineButton, &levelsButton, &back, &forward })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
         b->setPaintingIsUnclipped (true);
@@ -101,7 +125,12 @@ void FinalCheckView::forgetChoice()
 
 int FinalCheckView::openIn (const Check& c) const
 {
-    return (int) std::count_if (c.points.begin(), c.points.end(), [this] (auto& p) { return ! isFine (p); });
+    return (int) std::count_if (c.points.begin(), c.points.end(), [this] (auto& p) { return ! p.later && ! isFine (p); });
+}
+
+bool FinalCheckView::hasLater (const Check& c)
+{
+    return std::any_of (c.points.begin(), c.points.end(), [] (auto& p) { return p.later; });
 }
 
 /** The chosen one, or the first that needs a look. */
@@ -118,7 +147,7 @@ int FinalCheckView::shownRow() const
 /** The first one of this check that still needs a look. */
 int FinalCheckView::firstOpen (const Check& c) const
 {
-    const auto found = std::find_if (c.points.begin(), c.points.end(), [this] (auto& p) { return ! isFine (p); });
+    const auto found = std::find_if (c.points.begin(), c.points.end(), [this] (auto& p) { return ! p.later && ! isFine (p); });
     return found != c.points.end() ? (int) (found - c.points.begin()) : 0;
 }
 
@@ -166,7 +195,8 @@ void FinalCheckView::update()
     back.setVisible (several);
     forward.setVisible (several);
     listenButton.setVisible (p != nullptr && p->to > p->from);
-    fineButton.setVisible (p != nullptr);
+    levelsButton.setVisible (p != nullptr && p->levels);
+    fineButton.setVisible (p != nullptr && ! p->later);
     fineButton.setButtonText (p != nullptr && isFine (*p) ? "Not fine" : "It's fine");
     resized();
     repaint();
@@ -197,9 +227,14 @@ void FinalCheckView::resized()
         counter = line.removeFromLeft (44);
         forward.setBounds (line.removeFromLeft (30));
     }
-    fineButton.setBounds (line.removeFromRight (84).expanded (6, 2));
-    line.removeFromRight (8);
+    if (fineButton.isVisible())
+    {
+        fineButton.setBounds (line.removeFromRight (84).expanded (6, 2));
+        line.removeFromRight (8);
+    }
+    // There is nothing to listen to when it is about a level.
     listenButton.setBounds (line.removeFromRight (80).expanded (6, 2));
+    levelsButton.setBounds (listenButton.getBounds().withLeft (listenButton.getX() - (line.getWidth() >= 14 ? 14 : 0)));
 }
 
 void FinalCheckView::paint (Graphics& g)
@@ -225,7 +260,7 @@ void FinalCheckView::paint (Graphics& g)
             ++open;
             serious = serious || c.state == Check::State::fix;
         }
-    const bool silent = checks.front().state == Check::State::skipped;
+    const bool silent = checks[(size_t) CheckKind::headroom].state == Check::State::skipped;
     const auto pill = verdict.reduced (0, 3);
     const auto clay = silent ? t.key : open == 0 ? look::mint : serious ? red : look::sun;
     const auto ink = silent ? t.text : serious && open > 0 ? juce::Colours::white : look::ink;
@@ -247,10 +282,12 @@ void FinalCheckView::paint (Graphics& g)
         r.reduce (8, 0);
         const auto dot = r.removeFromLeft (20).withSizeKeepingCentre (20, 20).toFloat().reduced (juce::jmax (0.0f, (20.0f - (float) r.getHeight()) / 2));
         const auto size = dot.getWidth() / 20.0f;
-        const bool needs = openIn (c) > 0, accepted = ! needs && ! c.points.empty(), skipped = c.state == Check::State::skipped;
-        look::well (g, dot.toNearestInt(), dot.getWidth() / 2, skipped ? t.off : needs ? (c.state == Check::State::fix ? red : look::sun) : accepted ? t.off : look::mint);
+        const bool needs = openIn (c) > 0, later = ! needs && hasLater (c), accepted = ! needs && ! later && ! c.points.empty(), skipped = c.state == Check::State::skipped;
+        look::well (g, dot.toNearestInt(), dot.getWidth() / 2, skipped ? t.off : needs ? (c.state == Check::State::fix ? red : look::sun) : later ? lilac : accepted ? t.off : look::mint);
         if (needs)
             mark (g, dot.getCentre(), size, c.state == Check::State::fix ? juce::Colours::white : look::ink);
+        else if (later)
+            clock (g, dot.getCentre(), size, look::ink);
         else if (skipped)
         {
             g.setColour (t.soft);
@@ -260,7 +297,7 @@ void FinalCheckView::paint (Graphics& g)
             tick (g, dot.getCentre(), size, accepted ? t.text : look::ink);
         r.removeFromLeft (8);
         g.setFont (look::font (14.0f, true));
-        const auto value = needs && c.value.containsOnly ("0123456789") ? String (openIn (c)) : c.value;
+        const auto value = later ? String ("For later") : needs && c.value.containsOnly ("0123456789") ? String (openIn (c)) : c.value;
         const auto width = juce::jmin (r.getWidth() / 2, (int) std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), value)) + 2);
         g.setColour (needs ? t.text : t.soft);
         g.drawFittedText (value, r.removeFromRight (width), juce::Justification::centredRight, 1, 0.8f);
@@ -275,7 +312,10 @@ void FinalCheckView::paint (Graphics& g)
     else if (shown >= 0)
         text = checks[(size_t) shown].text;
     else
-        text = silent ? checks.front().text : "Everything looks good. Listen to the whole song once more before you export: your ears decide.";
+        text = silent ? checks[(size_t) CheckKind::headroom].text
+                      : std::any_of (checks.begin(), checks.end(), hasLater)
+                            ? "There is nothing left to do here. What says \"For later\" is for EQ, compression or automation in Studio Pro. Listen to the whole song once more before you export."
+                            : "Everything is ready for mixing with plug-ins. Listen to the whole song once more before you export: your ears decide.";
     g.setFont (look::font (14.0f));
     g.setColour (t.text);
     g.drawFittedText (text, words.withTrimmedTop (getHeight() < 480 ? 4 : 16), juce::Justification::topLeft, 8, 0.85f);

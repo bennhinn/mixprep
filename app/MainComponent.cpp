@@ -81,7 +81,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         referenceView.forgetRow();
         updateControls();
     };
-    finalButton.setTooltip ("One last look at the whole mix before you export: levels, lead vocal, low end, mono and more. It only makes suggestions.");
+    finalButton.setTooltip ("Is the song ready to be mixed with plug-ins? One last look at levels, lead vocal, low end, mono and more. It only makes suggestions.");
     finalButton.setClickingTogglesState (true);
     finalButton.onClick = [this]
     {
@@ -198,6 +198,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     addChildComponent (finalCheck);
     finalCheck.onChoose = [this] { markPoint (true); };
     finalCheck.onListen = [this] (const CheckPoint& point) { listenToPoint (point); };
+    finalCheck.onLevels = [this] (const juce::StringArray& paths) { chooseLevels (indicesOf (paths)); };
     finalCheck.onFine = [this] (const CheckPoint& point, bool fine) { setFine (point, fine); };
     references.fromText (settings.getValue ("references"));
     follower.copySession = [this] { return hasSession() ? *session : Session(); };
@@ -946,7 +947,8 @@ void MainComponent::showView()
 }
 
 //==============================================================================
-void MainComponent::chooseLevels()
+/** For the stems that are named, or else for the selected ones, or all of them. */
+void MainComponent::chooseLevels (std::vector<int> files)
 {
     if (busy || ! mixing() || trying())
         return;
@@ -958,9 +960,8 @@ void MainComponent::chooseLevels()
     placing = false;
     levels.setTargets (targets);
     levels.setKeepsBalance (settings.getBoolValue ("keepBalance", true));
-    auto files = mixer.getSelectedFiles();
-    if (files.size() < 2)
-        files.clear();
+    if (files.empty() && mixer.getSelectedFiles().size() > 1)
+        files = mixer.getSelectedFiles();
     levels.setSession (session.get(), files);
     updateControls();
     applyTrying();
@@ -1127,7 +1128,7 @@ void MainComponent::updateFinalCheck()
         return;
     }
     if (const auto* measured = follower.get())
-        finalCheck.show (checkMix (*session, *measured, targets.genre), session->fine);
+        finalCheck.show (checkMix (*session, *measured, targets), session->fine);
     else
         finalCheck.showProgress (follower.getProgress());
     // Once it is solved, its stems aren't marked any more.

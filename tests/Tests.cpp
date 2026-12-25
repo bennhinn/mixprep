@@ -2056,9 +2056,14 @@ struct ScanTests : juce::UnitTest
             auto s = scan();
             find (s, "Rhodes L.wav").mix.pan = -1;
             find (s, "Rhodes R.wav").mix.pan = 1;
+            for (auto& f : s.files)
+                s.buses[f.name.group].fader = -6;       // so there is room on Main
+            LevelTargets targets;                       // these stems are quieter than usual
+            for (auto [kind, level] : std::vector<std::pair<const char*, float>> { { "keys", -28.0f }, { "percussion", -28.0f }, { "synth", -33.0f }, { "backing_vocal", -40.0f }, { "brass_strings", -34.0f } })
+                targets.set (kind, level);
             const auto measured = measureMix (s);
             const auto clean = s;
-            const auto run = [&] { return checkMix (s, measured, Genre::pop); };
+            const auto run = [&] { return checkMix (s, measured, targets); };
             const auto one = [&] (CheckKind kind) { return run()[(size_t) kind]; };
             const auto on = [&] (CheckKind kind, const juce::StringArray& stems, const String& when)
             {
@@ -2081,6 +2086,9 @@ struct ScanTests : juce::UnitTest
                 {
                     expect (c.name.isNotEmpty() && c.value.isNotEmpty(), when);
                     expect (c.points.empty() == c.text.isNotEmpty(), when + ": " + c.name);
+                    const auto later = [] (auto& p) { return p.later; };
+                    expect (std::is_partitioned (c.points.begin(), c.points.end(), [] (auto& p) { return ! p.later; }), when + ": " + c.name);
+                    expect (c.points.empty() || (c.state == Check::State::later) == std::all_of (c.points.begin(), c.points.end(), later), when + ": " + c.name);
                     for (auto& p : c.points)
                     {
                         expect (p.id.isNotEmpty() && p.text.isNotEmpty() && p.text.length() < 260 && ! p.text.contains ("nan") && ! p.text.contains ("inf"), when + ": " + p.text);
@@ -2093,13 +2101,70 @@ struct ScanTests : juce::UnitTest
             for (auto& c : run())
                 expect (c.state == Check::State::good && c.points.empty(), "clean: " + c.name + " " + c.value + (c.points.empty() ? "" : ": " + c.points.front().text));
 
-            // Room on Main, and how far to pull it down.
+            // What the plug-ins get: only the trim counts, and what isn't heard doesn't.
+            find (s, "Kick.wav").mix.fader = -10;
+            find (s, "Pad.wav").mix.fader = 5;
+            expect (one (CheckKind::levels).state == Check::State::good, one (CheckKind::levels).value);
+            s = clean;
+            find (s, "Kick.wav").mix.trim = 10;
+            find (s, "Kick.wav").mix.fader = -10;       // it sounds the same
+            on (CheckKind::levels, { "Kick.wav" }, "hot");
+            expect (one (CheckKind::levels).value == "1 too loud" && one (CheckKind::levels).points[0].levels && one (CheckKind::headroom).state == Check::State::good, one (CheckKind::levels).value);
+            expect (one (CheckKind::levels).points[0].text.contains ("is 10 dB louder than plug-ins expect from its kind"), one (CheckKind::levels).points[0].text);
+            find (s, "Pad.wav").mix.trim = -9;
+            find (s, "BGV 3.wav").mix.trim = -8;
+            {
+                const auto c = one (CheckKind::levels);
+                expect (c.value == "3 are off" && c.points.size() == 2 && c.points[1].stems.size() == 2 && c.points[1].text.contains (" are up to 9 dB quieter than "), c.value);
+            }
+            find (s, "Kick.wav").mix.mute = true;
+            expectEquals (one (CheckKind::levels).value, String ("2 too quiet"));
+            find (s, "Kick.wav").mix.mute = false;
+            {
+                std::vector<std::pair<int, float>> trims;
+                for (auto& a : adviseLevels (s, targets))
+                    trims.push_back ({ a.file, a.trim });
+                setTrims (s, trims, true);
+                expect (one (CheckKind::levels).state == Check::State::good, "after Set levels");
+            }
+            s = clean;
+            expect (checkMix (s, measured, LevelTargets())[(size_t) CheckKind::levels].value.endsWith ("too quiet"), "the usual targets");
+
+            // Room on Main, before its fader: pulling that down helps nothing on Main.
+            s.mainFader = -20;
+            expect (one (CheckKind::headroom).state == Check::State::good && one (CheckKind::headroom).value == run()[(size_t) CheckKind::headroom].value);
+            s = clean;
+            const auto quieter = one (CheckKind::headroom).value;
+            const auto moveAll = [&] (float by) { for (auto& f : s.files) f.mix.fader += by; };
+            moveAll (10);
+            s.mainFader = -20;
+            expect (one (CheckKind::headroom).state == Check::State::look && one (CheckKind::headroom).value.endsWith (" over"), one (CheckKind::headroom).value);
+            expect (one (CheckKind::headroom).points[0].text.contains ("doesn't help them"), one (CheckKind::headroom).points[0].text);
+            s.mainFader = 0;
+            on (CheckKind::headroom, { "Kick.wav", "Lead Vox.wav" }, "stems too loud");       // the bass is a bit quieter than the voice
+            expect (one (CheckKind::headroom).state == Check::State::fix);
+            {
+                const auto text = one (CheckKind::headroom).points[0].text;
+                const auto by = text.fromFirstOccurrenceOf ("fader down ", false, false).getFloatValue();
+                expect (by > 5 && by < 20, text);
+                moveAll (-by);
+                expect (one (CheckKind::headroom).state == Check::State::good, "as advised: " + one (CheckKind::headroom).value);
+                moveAll (by);
+                find (s, "Kick.wav").mix.trim = 10;
+                expect (one (CheckKind::headroom).points[0].text.contains ("Set levels first"), one (CheckKind::headroom).points[0].text);
+            }
+            s = clean;
+            moveAll (5);
+            expect (one (CheckKind::headroom).state == Check::State::look && one (CheckKind::headroom).value.endsWith (" left"), one (CheckKind::headroom).value + " / " + quieter);
+            s = clean;
+
+            // Main itself can also be what pushes it over.
             s.mainFader = 10;
-            on (CheckKind::headroom, { "Kick.wav", "Lead Vox.wav" }, "too loud");       // the bass is a bit quieter than the voice
+            on (CheckKind::headroom, { "Kick.wav", "Lead Vox.wav" }, "Main too loud");
             expect (one (CheckKind::headroom).state == Check::State::fix);
             const auto peakOf = [] (const SoundMap& map) { float p = 0; for (auto& m : map.moments) p = juce::jmax (p, m.peak); return juce::Decibels::gainToDecibels (p); };
-            const auto advised = -std::ceil (peakOf (measureMix (s).mix) + 4.0) + 10.0;
-            expect (one (CheckKind::headroom).points[0].text.contains (String (std::abs (advised), 1) + " dB: the balance stays"), one (CheckKind::headroom).points[0].text + " / " + String (advised));
+            const auto advised = -std::ceil (peakOf (measureMix (s).mix) + 1.0) + 10.0;
+            expect (one (CheckKind::headroom).points[0].text.contains ("Pull Main down to " + String (std::abs (advised), 1) + " dB"), one (CheckKind::headroom).points[0].text + " / " + String (advised));
             s.mainFader = (float) advised;
             expect (one (CheckKind::headroom).state == Check::State::good, "as advised");
             s = clean;
@@ -2132,6 +2197,21 @@ struct ScanTests : juce::UnitTest
             s = clean;
             find (s, "Pad.wav").mix.fader = -32;
             on (CheckKind::buried, { "Pad.wav" }, "buried");
+            // As it comes up, it is first a job for EQ, and then fine.
+            {
+                String states;
+                for (float fader = -36; fader <= 0; fader += 1)
+                {
+                    find (s, "Pad.wav").mix.fader = fader;
+                    const auto c = one (CheckKind::buried);
+                    const String state (c.state == Check::State::look ? "buried" : c.state == Check::State::later ? "covered" : "clear");
+                    if (! states.endsWith (state))
+                        states << " " << state;
+                    if (c.state == Check::State::later)
+                        expect (c.value == "None" && c.points.size() == 1 && c.points[0].stems[0] == "Pad.wav" && c.points[0].stems.size() > 1 && c.points[0].text.contains ("For later: some EQ on "), c.value + " " + c.points[0].text);
+                }
+                expectEquals (states, String (" buried covered clear"));
+            }
             s = clean;
 
             // A hit that is short is heard at a level at which something that is held isn't.
@@ -2142,7 +2222,7 @@ struct ScanTests : juce::UnitTest
                 find (more, "Rhodes L.wav").mix.pan = -1;
                 find (more, "Rhodes R.wav").mix.pan = 1;
                 find (more, "Snare.wav").mix.fader = find (more, "Horn.wav").mix.fader = -15;
-                const auto found = checkMix (more, measureMix (more), Genre::pop)[(size_t) CheckKind::buried];
+                const auto found = checkMix (more, measureMix (more), targets)[(size_t) CheckKind::buried];
                 expect (found.points.size() == 1 && found.points[0].stems == juce::StringArray ("Horn.wav"), found.value + " " + (found.points.empty() ? String() : found.points[0].text));
             }
 
@@ -2156,6 +2236,17 @@ struct ScanTests : juce::UnitTest
             find (s, "Bass.wav").mix.mute = true;
             expect (one (CheckKind::lowEnd).state == Check::State::skipped);
             s = clean;
+
+            // Others in the low end are for a low cut, and a DC offset too.
+            {
+                write ("Drone Synth.wav", 1, length, [&] (int, int i) { return (float) (0.4 * sine (60, i) + 0.02 * sine (700, i)); }, rate, 24);
+                write ("Tuba.wav", 1, length, [&] (int, int i) { return (float) (0.02 + 0.05 * sine (400, i)); }, rate, 24);
+                const auto more = scan();
+                const auto all = checkMix (more, measureMix (more), targets);
+                const auto &low = all[(size_t) CheckKind::lowEnd], &loose = all[(size_t) CheckKind::looseEnds];
+                expect (low.state == Check::State::later && low.value == "Crowded" && low.points[0].stems == juce::StringArray ("Drone Synth.wav") && low.points[0].text.contains ("low cut"), low.value + " " + low.text);
+                expect (loose.state == Check::State::later && loose.value == "None" && loose.points[0].stems == juce::StringArray ("Tuba.wav"), loose.value + " " + loose.text);
+            }
 
             // Mono: one side of a stereo stem flipped is only a problem when both sides are alike, and then it is a large one.
             expectEquals (one (CheckKind::mono).value, String ("Holds"));
@@ -2185,11 +2276,11 @@ struct ScanTests : juce::UnitTest
             dir.getChildFile ("Broken.wav").replaceWithText ("nope");
             {
                 const auto broken = scan();
-                const auto c = checkMix (broken, measureMix (broken), Genre::pop)[(size_t) CheckKind::looseEnds];
-                expect (c.points.size() == 1 && c.points[0].stems == juce::StringArray ("Broken.wav") && c.points[0].text.startsWith ("Broken.wav can't be read"), c.value);
+                const auto c = checkMix (broken, measureMix (broken), targets)[(size_t) CheckKind::looseEnds];
+                expect (c.points.size() == 2 && c.points[1].later && c.points[0].stems == juce::StringArray ("Broken.wav") && c.points[0].text.startsWith ("Broken.wav can't be read"), c.value);
             }
             s.files.clear();
-            expectEquals ((int) checkMix (s, {}, Genre::metal).size(), numChecks);
+            expectEquals ((int) checkMix (s, {}, targets).size(), numChecks);
 
             // What the user is fine with is kept for the next time.
             s = clean;
@@ -2213,23 +2304,34 @@ struct ScanTests : juce::UnitTest
             write ("Triangle.wav", 1, length, [&] (int, int i) { return i > rate * 50 && i < rate * 51 ? (float) (0.05 * sine (6500, i)) : 0.0f; }, rate, 24);
             auto s = scan();
             const auto measured = measureMix (s);
-            auto all = checkMix (s, measured, Genre::pop);
+            const LevelTargets targets;
+            auto all = checkMix (s, measured, targets);
             const auto& vocal = all[(size_t) CheckKind::vocal];
             expectEquals (vocal.value, String ("Sinks"));
+            expect (vocal.state == Check::State::later);        // no fader solves one part of the song
             if (! vocal.points.empty())
             {
                 const auto& p = vocal.points.front();
                 expect (p.from > 14 && p.from < 21 && p.to > 39 && p.to < 46, p.text + " " + String (p.from) + " " + String (p.to));
                 expect (p.stems.contains ("Lead Vox.wav") && p.stems.contains ("EGTR 1.wav") && p.stems.contains ("EGTR 2.wav") && ! p.stems.contains ("Piano.wav"), p.stems.joinIntoString (", "));
+                expect (p.text.contains ("volume automation, or some EQ on Electric Guitar 2 and Electric Guitar 1."), p.text);
             }
             const auto& mono = all[(size_t) CheckKind::mono];
             expect (mono.points.size() == 1 && mono.points[0].stems == juce::StringArray ("EGTR 1.wav") && mono.points[0].text.contains ("almost disappears"), mono.value + " " + mono.text);
             expect (all[(size_t) CheckKind::buried].points.empty());        // once is enough for the triangle
             // Flipping one side is the way out, and it shows.
             find (s, "EGTR 1.wav").mix.flipRight = true;
-            expect (checkMix (s, measured, Genre::pop)[(size_t) CheckKind::mono].state == Check::State::good);
+            expect (checkMix (s, measured, targets)[(size_t) CheckKind::mono].state == Check::State::good);
             find (s, "EGTR 1.wav").mix.fader = find (s, "EGTR 2.wav").mix.fader = -12;
-            expect (checkMix (s, measured, Genre::pop)[(size_t) CheckKind::vocal].state == Check::State::good);
+            expect (checkMix (s, measured, targets)[(size_t) CheckKind::vocal].state == Check::State::good);
+            // It can also be the singing itself.
+            write ("Lead Vox.wav", 1, length, [&] (int, int i) { return (float) ((i > rate * 42 && i < rate * 52 ? 0.035 : 0.1) * sine (700, i)); }, rate, 24);
+            s = scan();
+            find (s, "EGTR 1.wav").mix.mute = find (s, "EGTR 2.wav").mix.mute = true;
+            {
+                const auto c = checkMix (s, measureMix (s), targets)[(size_t) CheckKind::vocal];
+                expect (c.state == Check::State::later && c.points.size() == 1 && c.points[0].from > 38 && c.points[0].to < 56 && c.points[0].text.contains ("clip gain or compression"), c.value + (c.points.empty() ? c.text : c.points[0].text));
+            }
             // Metal has its voice further back.
             s = scan();
             expect (usualVocalLevel (Genre::metal) < usualVocalLevel (Genre::rock) && usualVocalLevel (Genre::rock) < usualVocalLevel (Genre::pop));

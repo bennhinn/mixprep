@@ -155,7 +155,57 @@ namespace
     }
 
     //==============================================================================
-    Check headroom (const Mix& mix)
+    /** Points for later aren't problems. */
+    void setState (Check& c)
+    {
+        std::stable_sort (c.points.begin(), c.points.end(), [] (auto& a, auto& b) { return ! a.later && b.later; });
+        c.state = c.points.empty() ? Check::State::good : c.points.front().later ? Check::State::later : Check::State::look;
+    }
+
+    /** What the plug-ins get. They come before the fader, so only the trim counts. */
+    Check levels (const Session& session, const LevelTargets& targets)
+    {
+        constexpr float limit = 6.0f;
+        Check c;
+        c.name = "Level into plug-ins";
+        struct Side { StringArray paths, names; float most = 0; } loud, quiet;
+        for (auto& a : adviseLevels (session, targets))
+        {
+            const auto& s = session.files[(size_t) a.file];
+            const auto bus = session.buses.find (s.name.group);
+            if (a.silent || s.mix.mute || s.mix.fader <= faderOff || (bus != session.buses.end() && (bus->second.mute || bus->second.fader <= faderOff)))
+                continue;
+            const auto above = s.mix.trim - a.trim;
+            if (std::abs (above) <= limit)
+                continue;
+            auto& side = above > 0 ? loud : quiet;
+            side.paths.add (s.relativePath);
+            side.names.add (s.name.cleanName);
+            side.most = juce::jmax (side.most, std::abs (above));
+        }
+        for (auto* side : { &loud, &quiet })
+        {
+            if (side->paths.isEmpty())
+                continue;
+            const bool one = side->paths.size() == 1, tooLoud = side == &loud;
+            CheckPoint p;
+            p.id = idOf (tooLoud ? "hot" : "quiet", side->paths);
+            p.stems = side->paths;
+            p.levels = true;
+            p.text << listed (side->names) << (one ? " is " : " are up to ") << number (side->most) << " dB " << (tooLoud ? "louder" : "quieter") << " than plug-ins expect from "
+                   << (one ? "its" : "their") << " kind, so a compressor would " << (tooLoud ? "work too hard" : "hardly react") << ". Set levels fixes that; the faders come after the plug-ins.";
+            c.points.push_back (p);
+        }
+        setState (c);
+        const auto num = loud.paths.size() + quiet.paths.size();
+        c.value = num == 0 ? String ("Right") : String (num) + (quiet.paths.isEmpty() ? " too loud" : loud.paths.isEmpty() ? " too quiet" : " are off");
+        if (num == 0)
+            c.text = "Every stem is within 6 dB of the usual level for its kind, so compressors, EQs and amp sims get what they expect.";
+        return c;
+    }
+
+    /** What plug-ins on Main get. They come before its fader. */
+    Check headroom (const Mix& mix, bool stemsTooLoud)
     {
         Check c;
         c.name = "Room on Main";
@@ -167,27 +217,33 @@ namespace
                 peak = mix.map.moments[t].peak;
                 where = t;
             }
-        const auto level = juce::Decibels::gainToDecibels ((double) peak, -200.0);
-        const bool over = level > 0;
-        c.value = over ? number (juce::jmax (0.1, level), 1) + " dB over" : number (juce::jmax (0.0, -level), 1) + " dB left";
-        if (level <= -2.95)
+        const auto after = juce::Decibels::gainToDecibels ((double) peak, -200.0);
+        const auto before = after - mix.session.mainFader;
+        const bool over = after > 0, tight = before > -5.0;
+        const auto shown = tight || ! over ? before : after;
+        c.value = shown > 0 ? number (juce::jmax (0.1, shown), 1) + " dB over" : number (juce::jmax (0.0, -shown), 1) + " dB left";
+        if (! over && ! tight)
         {
-            c.text << "The highest peak stays " << number (-level, 1) << " dB below the top. " << (level < -24 ? "That is very quiet, but it does no harm: you can push Main up."
-                                                                                                        : "That is enough room for mastering.");
+            c.text << "The highest peak stays " << number (-before, 1) << " dB below the top" << (juce::exactlyEqual (mix.session.mainFader, 0.0f) ? "" : ", before the Main fader") << ". "
+                   << (before < -30 ? "That is very quiet, but it does no harm." : "That leaves room for what your plug-ins add.");
             return c;
         }
         c.state = over ? Check::State::fix : Check::State::look;
+        const auto minus = String (juce::CharPointer_UTF8 ("\xe2\x88\x92"));
         const auto loudest = mix.most ([&] (const Heard& h) { return h.plain (where); });
         CheckPoint p;
-        p.id << (over ? "over " : "tight ") << (int) std::ceil (level);     // when it gets worse, it counts again
+        p.id << (! tight ? "main " : over ? "over " : "tight ") << (int) std::ceil (shown);     // when it gets worse, it counts again
         p.stems = mix.pathsOf (loudest);
         mix.place (p, (double) where * moment, (double) (where + 1) * moment);
-        p.text << "The loudest moment " << (over ? "goes " + number (juce::jmax (0.1, level), 1) + " dB over the top, so it can distort"
-                                                 : "leaves only " + number (juce::jmax (0.0, -level), 1) + " dB, and mastering needs about 3 to 6")
-               << ". " << listed (namesOf (loudest)) << (loudest.size() == 1 ? " is" : " are") << " strongest there. "
-               << (level > 8 ? "Set levels brings the stems down first. Or pull Main down to " : "Pull Main down to ")
-               << number (juce::jmax (-99.0, mix.session.mainFader - std::ceil (level + 4.0)), 1).replace ("-", String (juce::CharPointer_UTF8 ("\xe2\x88\x92")))
-               << " dB: the balance stays.";
+        if (! tight)
+            p.text << "The stems leave enough room, but the Main fader pushes the loudest moment " << number (juce::jmax (0.1, after), 1) << " dB over the top, so it can distort. Pull Main down to "
+                   << number (juce::jmax (-99.0, mix.session.mainFader - std::ceil (after + 1.0)), 1).replace ("-", minus) << " dB.";
+        else
+        {
+            p.text << "The loudest moment " << (before > 0 ? "goes " + number (juce::jmax (0.1, before), 1) + " dB over the top" : "leaves only " + number (juce::jmax (0.0, -before), 1) + " dB of room")
+                   << ", mostly from " << listed (namesOf (loudest)) << ". " << (over ? "It can distort. " : before > 0 ? "The Main fader comes after the plug-ins, so it doesn't help them. " : "About 6 dB is a good start. ")
+                   << (stemsTooLoud ? "Use Set levels first, for the stems that are too loud." : "Press Ctrl+A and pull one stem's fader down " + number (std::ceil (before + 6.0)) + " dB: all follow, so the balance stays.");
+        }
         c.points.push_back (p);
         return c;
     }
@@ -296,9 +352,9 @@ namespace
             c.value = "Behind";
             const auto against = competing (0, mix.length);
             auto p = pointWith ("behind", against);
-            p.text << names << isAre << number (-level) << " dB quieter than everything else together, most of the time. In most finished songs "
-                   << (usual < -1 ? "of this kind it is about 2 dB quieter." : "they are about equally loud.")
-                   << (against.empty() ? String() : " " + listed (namesOf (against)) + (against.size() == 1 ? " covers" : " cover") + " the words most.");
+            p.text << names << isAre << number (-level) << " dB quieter than everything else together, most of the time. A good start is "
+                   << (usual < -1 ? "about 2 dB quieter." : "about equally loud.") << " Push " << (voices.size() == 1 ? "it" : "them") << " up"
+                   << (against.empty() ? String (".") : ", or pull down what covers the words most: " + listed (namesOf (against)) + ".");
             mix.placeAtMost (p, voice);
             c.points.push_back (p);
             return c;
@@ -315,13 +371,14 @@ namespace
                 return c;
             }
             auto p = pointWith ("in front", {});
-            p.text << names << isAre << number (level) << " dB louder than everything else together. In most finished songs they are about equally loud, so the band may sound small.";
+            p.text << names << isAre << number (level) << " dB louder than everything else together, so the band sounds small. A good start is about equally loud, so pull " << (voices.size() == 1 ? "it" : "them") << " down.";
             mix.placeAtMost (p, voice);
             c.points.push_back (p);
             return c;
         }
 
         // The parts in which it is much further behind than in the rest of the song.
+        // No fader solves that, because it stays where it is for the whole song.
         struct Sink { size_t from, to; double worst; };
         std::vector<Sink> sinks;
         for (auto [t, here] : parts)
@@ -341,8 +398,20 @@ namespace
             std::stable_sort (sinks.begin(), sinks.end(), [] (auto& a, auto& b) { return a.worst < b.worst; });
             sinks.resize (juce::jmin ((size_t) 4, sinks.size()));
             std::sort (sinks.begin(), sinks.end(), [] (auto& a, auto& b) { return a.from < b.from; });
-            c.state = Check::State::look;
             c.value = "Sinks";
+            const auto sungAt = [&] (size_t from, size_t to)
+            {
+                double sum = 0;
+                int num = 0;
+                for (auto t = from; t < to; ++t)
+                    if (sings[t])
+                    {
+                        sum += voice[t];
+                        ++num;
+                    }
+                return decibels (sum / juce::jmax (1, num));
+            };
+            const auto usually = sungAt (0, mix.length);
             for (auto& s : sinks)
             {
                 const auto against = competing (s.from, s.to);
@@ -350,16 +419,22 @@ namespace
                 p.id << "@" << (int) (s.from * moment / 10);
                 p.text << "At " << formatTime ((double) s.from * moment) << " " << names << (voices.size() == 1 ? " drops to " : " drop to ") << number (-s.worst)
                        << " dB below the rest; most of the time it is " << (level < -0.5 ? number (-level) + " dB below." : level > 0.5 ? number (level) + " dB above." : String ("just as loud."))
-                       << (against.empty() ? String() : " " + listed (namesOf (against)) + (against.size() == 1 ? " is" : " are") + " strongest there.");
+                       << " For later: ";
+                if (usually - sungAt (s.from, s.to) > 3.0)
+                    p.text << "the singing itself is quieter there, so clip gain or compression evens it out.";
+                else
+                    p.text << "volume automation, or some EQ on " << (against.empty() ? String ("what covers it.") : listed (namesOf (against)) + ".");
+                p.later = true;
                 p.from = juce::jmax (0.0, (double) s.from * moment - 1.0);
                 p.to = juce::jmin (mix.seconds(), (double) s.to * moment + 1.0);
                 c.points.push_back (p);
             }
+            setState (c);
             return c;
         }
         c.value = "Clear";
         c.text << names << (level > 1.0 ? isAre + number (level) + " dB louder than" : level < -1.0 ? isAre + number (-level) + " dB quieter than" : isAre + "about as loud as")
-               << " everything else together, and it never drops far below that. In most finished songs they are about equally loud.";
+               << " everything else together, and it never drops far below that. That is a good start.";
         return c;
     }
 
@@ -371,7 +446,7 @@ namespace
     {
         Check c;
         c.name = "Buried stems";
-        constexpr double limit = -18.0;
+        constexpr double limit = -18.0, covered = -14.0;
 
         std::vector<std::array<double, (size_t) numRanges>> total (mix.length);
         for (size_t t = 0; t < mix.length; ++t)
@@ -423,31 +498,55 @@ namespace
             // Its best moments count, so a short solo or an intro is enough.
             const auto place = clear.begin() + (std::ptrdiff_t) ((double) (clear.size() - 1) * 0.9);
             std::nth_element (clear.begin(), place, clear.end());
-            if (*place < limit)
+            if (*place < covered)
                 found.push_back ({ *place, &h });
         }
         if (found.empty())
         {
             c.value = "None";
-            c.text = "Every stem comes through somewhere. None is more than 18 dB below the others all the time.";
+            c.text = "Every stem comes through somewhere. None is far below the others all the time.";
             return c;
         }
         std::stable_sort (found.begin(), found.end(), [] (auto& a, auto& b) { return a.first < b.first; });
-        c.state = Check::State::look;
-        c.value = String ((int) found.size());
+        int num = 0, notes = 0;
         for (auto& [clear, h] : found)
         {
             CheckPoint p;
-            p.id = idOf ("buried", { h->file->relativePath });
+            p.later = clear >= limit;
+            if (p.later && ++notes > 3)
+                break;
+            num += ! p.later;
+            p.id = idOf (p.later ? "covered" : "buried", { h->file->relativePath });
             p.stems.add (h->file->relativePath);
-            p.text << h->file->name.cleanName << " hardly comes through. Even at its clearest it is " << number (juce::jmin (60.0, -clear))
-                   << " dB below what plays around it. Push it up, or mute it if the song doesn't need it.";
+            if (p.later)
+            {
+                // Who is there, in the ranges that it needs most.
+                const auto over = mix.most ([&, own = h] (const Heard& o)
+                {
+                    double sum = 0;
+                    if (! sameKind (o, *own))
+                        for (size_t t = 0; t < mix.length; ++t)
+                            if (own->playsAt (t))
+                                if (const auto whole = own->plain (t); whole > 0)
+                                    for (size_t r = 0; r < (size_t) numRanges; ++r)
+                                        sum += o.at (t, r).sum() * own->at (t, r).sum() / whole;
+                    return sum;
+                });
+                p.stems.addArray (mix.pathsOf (over));
+                p.text << h->file->name.cleanName << " comes through, but only just: even at its clearest it is " << number (-clear) << " dB below what plays around it. For later: some EQ on "
+                       << (over.empty() ? String ("what covers it") : listed (namesOf (over))) << " makes room.";
+            }
+            else
+                p.text << h->file->name.cleanName << " hardly comes through. Even at its clearest it is " << number (juce::jmin (60.0, -clear))
+                       << " dB below what plays around it. Push it up, or mute it if the song doesn't need it.";
             std::vector<double> amount (mix.length);
             for (size_t t = 0; t < mix.length; ++t)
                 amount[t] = h->plain (t);
             mix.placeAtMost (p, amount);
             c.points.push_back (p);
         }
+        c.value = num > 0 ? String (num) : String ("None");
+        setState (c);
         return c;
     }
 
@@ -497,14 +596,13 @@ namespace
         if (comparable && (difference < -14.0 || difference > 8.0))
         {
             const bool kickHides = difference < 0;
-            c.state = Check::State::look;
             c.value = kickHides ? "Kick hidden" : "Bass hidden";
             CheckPoint p;
             p.id = idOf (kickHides ? "kick hidden" : "bass hidden", mix.pathsOf (stems));
             p.stems = mix.pathsOf (stems);
             p.text << "Below 120 Hz, " << (kickHides ? bassNames + (basses.size() == 1 ? " is " : " are ") : kickNames + (kicks.size() == 1 ? " is " : " are "))
                    << number (std::abs (difference)) << " dB stronger on average than " << (kickHides ? kickNames : bassNames) << ", so you may not feel "
-                   << (kickHides ? "the kick" : "the bass") << " there. Listen on speakers that reach that low.";
+                   << (kickHides ? "the kick" : "the bass") << ". Get close with the faders now; EQ can do the rest later.";
             mix.placeAtMost (p, together);
             c.points.push_back (p);
         }
@@ -520,14 +618,15 @@ namespace
             });
             if (c.points.empty())
                 c.value = "Crowded";
-            c.state = Check::State::look;
             CheckPoint p;
+            p.later = true;         // a fader would take away the rest of the sound as well
             p.id = idOf ("crowded", mix.pathsOf (loudest));
             p.stems = mix.pathsOf (loudest);
-            p.text << "More of the low end comes from " << listed (namesOf (loudest)) << " than from the kick and the bass. If that isn't on purpose, a low cut in Studio Pro makes room.";
+            p.text << "More of the low end comes from " << listed (namesOf (loudest)) << " than from the kick and the bass. For later: if that isn't on purpose, a low cut in Studio Pro makes room.";
             mix.placeAtMost (p, other);
             c.points.push_back (p);
         }
+        setState (c);
         if (! c.points.empty())
             return c;
         if (! comparable)
@@ -669,7 +768,7 @@ namespace
         c.name = "Loose ends";
         const auto add = [&] (const char* id, const StringArray& paths, const String& text)
         {
-            c.points.push_back ({ idOf (id, paths), text, paths, 0, 0 });
+            c.points.push_back ({ idOf (id, paths), text, paths });
         };
         const auto collect = [&] (const std::function<bool (const StemFile&)>& fits)
         {
@@ -709,15 +808,19 @@ namespace
                             Note { "clipping", " was clipped when it was recorded or exported. A fader can't repair that, so listen to it alone.", " were clipped when they were recorded or exported. A fader can't repair that, so listen to them alone." },
                             Note { "silent", " is silent from start to end, so you may not need it.", " are silent from start to end, so you may not need them." },
                             Note { "duplicate", " has the same audio as another stem, which makes that part louder. Mute one of them.", " have the same audio as other stems, which makes those parts louder. Mute the extra ones." },
-                            Note { "dc_offset", " has a DC offset. A low cut in Studio Pro removes it.", " have a DC offset. A low cut in Studio Pro removes it." } })
+                            Note { "dc_offset", " has a DC offset. For later: a low cut in Studio Pro removes it.", " have a DC offset. For later: a low cut in Studio Pro removes it." } })
             if (const auto [paths, names] = collect ([&] (auto& s)
                 {
                     return ! s.mix.mute && std::any_of (s.issues.begin(), s.issues.end(), [&] (auto& i) { return i.code == note.code; });
                 }); ! paths.isEmpty())
+            {
                 add (note.code, paths, listed (names) + (names.size() == 1 ? note.one : note.several));
+                c.points.back().later = String (note.code) == "dc_offset";
+            }
 
-        c.state = c.points.empty() ? Check::State::good : Check::State::look;
-        c.value = c.points.empty() ? String ("None") : String ((int) c.points.size());
+        setState (c);
+        const auto num = (int) std::count_if (c.points.begin(), c.points.end(), [] (auto& p) { return ! p.later; });
+        c.value = num == 0 ? String ("None") : String (num);
         if (c.points.empty())
             c.text = "No stem is muted, silent, clipped or broken, and none is in here twice.";
         return c;
@@ -727,13 +830,14 @@ namespace
 //==============================================================================
 double usualVocalLevel (Genre genre)
 {
-    // Lead vocal against everything else in finished songs, after K. Gerdes and K. Siedenburg, "Lead-vocal level in
+    // A balance to start from. Lead vocal against everything else in finished songs, after K. Gerdes and K. Siedenburg, "Lead-vocal level in
     // recordings of popular music 1946-2020": about 1 dB above since 1975, around 0 for rock, and below that for metal.
     return genre == Genre::metal ? -2.0 : genre == Genre::rock ? 0.0 : 1.0;
 }
 
-std::vector<Check> checkMix (const Session& session, const MixMeasurement& measured, Genre genre)
+std::vector<Check> checkMix (const Session& session, const MixMeasurement& measured, const LevelTargets& targets)
 {
+    const auto genre = targets.genre;
     const auto now = gainsInMix (session);
     std::vector<SideGains> gains (measured.stems.size(), SideGains { 0, 0 });
     Mix mix { session, {}, {}, {}, 0, genre };
@@ -756,9 +860,13 @@ std::vector<Check> checkMix (const Session& session, const MixMeasurement& measu
 
     std::vector<Check> checks;
     if (mix.sound.any && ! mix.stems.empty())
-        checks = { headroom (mix), vocal (mix), buried (mix), lowEnd (mix), mono (mix), sides (mix) };
+    {
+        const auto level = levels (session, targets);
+        const bool tooLoud = std::any_of (level.points.begin(), level.points.end(), [] (auto& p) { return p.id.startsWith ("hot"); });
+        checks = { level, headroom (mix, tooLoud), vocal (mix), buried (mix), lowEnd (mix), mono (mix), sides (mix) };
+    }
     else
-        for (auto* name : { "Room on Main", "Lead vocal", "Buried stems", "Kick and bass", "In mono", "Left and right" })
+        for (auto* name : { "Level into plug-ins", "Room on Main", "Lead vocal", "Buried stems", "Kick and bass", "In mono", "Left and right" })
             checks.push_back ({ name, "", Check::State::skipped, "Nothing can be heard in this mix.", {} });
     checks.push_back (looseEnds (session));
     return checks;

@@ -5,8 +5,11 @@
 namespace mixprep
 {
 
-// The last look at the whole mix before it is exported. It only says what it finds, where, and in
-// which stems. Nothing here changes the mix.
+// The last look at the whole mix before it is exported, to be mixed with plug-ins. It only says what it
+// finds, where, and in which stems. Nothing here changes the mix.
+//
+// Some of it can be solved here, with a trim, a fader or a mute. The rest is what EQ, compression and
+// automation are for, so that is only noted for later, and isn't a problem.
 
 /** One thing to listen to. */
 struct CheckPoint
@@ -15,25 +18,27 @@ struct CheckPoint
     juce::String text;
     juce::StringArray stems;    // relative paths
     double from = 0, to = 0;    // seconds; the same twice means the whole song
+    bool later = false;         // for a plug-in, so there is nothing to do here
+    bool levels = false;        // Set levels solves it
 };
 
 struct Check
 {
-    enum class State { good, look, fix, skipped };
+    enum class State { good, later, look, fix, skipped };
     juce::String name, value;   // value: a word or two
     State state = State::good;
     juce::String text;          // when there is nothing to listen to
-    std::vector<CheckPoint> points;
+    std::vector<CheckPoint> points;     // those for later come last
 };
 
-enum class CheckKind { headroom, vocal, buried, lowEnd, mono, sides, looseEnds };
-constexpr int numChecks = 7;
+enum class CheckKind { levels, headroom, vocal, buried, lowEnd, mono, sides, looseEnds };
+constexpr int numChecks = 8;
 
 /** All of them, in the order of CheckKind. The measurement can be from before the last changes to the mix:
     everything follows, but the highest peak is then only about right. */
-std::vector<Check> checkMix (const Session&, const MixMeasurement&, Genre);
+std::vector<Check> checkMix (const Session&, const MixMeasurement&, const LevelTargets&);
 
-/** How much louder or quieter than everything else together the lead vocal usually is, in dB. */
+/** How much louder or quieter than everything else together the lead vocal is in a good start, in dB. */
 double usualVocalLevel (Genre);
 
 } // namespace mixprep
