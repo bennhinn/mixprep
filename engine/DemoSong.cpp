@@ -225,6 +225,9 @@ namespace
                 for (int i = 0; i < 3; ++i)
                     pluck (out, bar * 4.0 + start + late + 0.018 * (right ? 2 - i : i), chords[bar % 4][right ? i + 1 : i] + (right ? 0.05 : -0.04), 0.62 * beat, 0.42, noise);
             }
+        High pickup, again;     // it doesn't hear the slow drift of a plucked string
+        for (auto& s : out)
+            s = (float) again (pickup (s, 90.0), 90.0);
         return out;
     }
 
