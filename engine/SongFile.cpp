@@ -193,7 +193,7 @@ String writeSongFile (const Session& session, const ExportResult& result, const 
     {
         const auto& f = result.files[(size_t) i];
         if (options.onProgress)
-            options.onProgress (total + i, total * 2, "song file, " + f.stem->name.cleanName);
+            options.onProgress (i, total, "song file, " + f.stem->name.cleanName);
         if (f.error.isEmpty())
             ok = zip.add (audioPath (f), result.folder.getChildFile (f.fileName), options.shouldStop);
     }

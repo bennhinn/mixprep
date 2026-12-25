@@ -35,7 +35,7 @@ In the app:
   what you hear right now, and Shift+Space goes back to its start. The loop is only for listening.
 - **Selected** plays the stems you select, and picking others while it plays goes on from the same
   moment. **Song** plays all stems together, with mute (M) and solo (S) for each one. Solo only
-  changes what you hear. Mutes also go into the song file, but every stem is exported. If the stems are too loud together here, playback is
+  changes what you hear. Mutes also go into the export, but every stem is exported. If the stems are too loud together here, playback is
   turned down, never the files. In the mixer it isn't.
 - All stems of the folder stay ready while you change between the list, the mixer, **Selected** and **Song**, so
   nothing has to load again. When the time shows *Loading...*, playback waits for the drive, and MixPrep
@@ -53,7 +53,7 @@ the sound until you move it or press **Set levels**.
 | Trim | Gain staging, up to 24 dB either way | the exported file |
 | Ø | Flips polarity, for each side of a stereo stem | the exported file |
 | Width of a stereo stem | From mono to 150%, in **Set panning** | the exported file |
-| Pan, fader, mute | The static mix, also for buses and the main output | the song file |
+| Pan, fader, mute | The static mix, also for buses and the main output | the song file, or the mix sheet |
 | Solo, Mono, Compare original | For listening | nowhere |
 
 - **Set levels** suggests a trim for every stem, or the ones you select. Each kind of instrument has its own
@@ -109,7 +109,7 @@ the sound until you move it or press **Set levels**.
   - **Loose ends**: stems that are muted, clipped, silent, broken, or in the song twice.
   - **For later**, with a clock, is what no fader solves: a vocal that sinks in one part of the song, stems
     that cover each other, a crowded low end, a DC offset. That is work for EQ, compression or automation in
-    Studio Pro, so it doesn't count as a problem here.
+    your DAW, so it doesn't count as a problem here. It goes on the mix sheet when you export.
   - Click a line to see what it is about, with the stems marked in the mixer. **Listen** plays that part in a
     loop. The lines follow what you change, so you see when something is solved.
   - **It's fine** is for what you meant to do. MixPrep remembers it for this folder, and Undo takes it back.
@@ -117,12 +117,33 @@ the sound until you move it or press **Set levels**.
 - Drag up or down, with Shift for small steps. Double-click a control for zero, or a fader's number to type one.
 - Ctrl-click and Shift-click select several strips, Ctrl+A all of them, and they then move together. The arrow keys, M and S work too.
 - Playback in the mixer never changes its level by itself. When Main goes over 0 dB you hear it distort, as
-  you would in Studio One, and a red sign shows by how much. The volume next to the time is only for your
+  you would in your DAW, and a red sign shows by how much. The volume next to the time is only for your
   ears: it changes neither the meters nor the export.
 - The bar in a meter is the average, the line the peak. The small arrow marks where a stem should be
   with the right trim: its peaks for drums, its average for everything else.
 
-Without a song file, faders, pan and mutes aren't exported.
+### Export
+
+**Export** (Ctrl+E) opens a window that asks where you mix, and says what goes along to that program.
+
+| Program | What it gets |
+| --- | --- |
+| Studio Pro (Studio One 6.5+), Cubase and Nuendo 14+, Bitwig 5.0.9+ | One `.dawproject` file with the audio in it |
+| Reaper | A `.rpp` project that plays the stems in the export folder, so keep them together |
+| Pro Tools, Logic Pro, Ableton Live, FL Studio, any other | The stems |
+
+- A song file has folder tracks in your colours, a bus for each group, and faders, pan and mutes where the mixer
+  has them.
+- For programs that only get the stems, choose what is in them. **Clean stems** have trims, polarity and width, which
+  is best for plug-ins. **Mix printed in** also has faders, pan, buses and Main, so everything sounds right with all
+  faders at 0, but the level into your plug-ins changes. Stems that are muted then go into a folder `Muted`,
+  without the mix.
+- **Rough mix** is your balance in one stereo file, to compare with later. **Mix sheet** is a text file that says
+  where every fader, pan and mute is, and what the final check noted for later.
+- When it's done, drag the song or the stems from MixPrep right into your DAW, or let MixPrep open it there.
+  Windows blocks dragging into a program that runs as administrator.
+- MixPrep shows the icon that a program has on your computer. For the others it has a drawing.
+- A Reaper project that you saved in Reaper yourself is never replaced: the next export gets another name.
 
 The waveforms are scaled to fill their clips, so quiet stems can be read too. They don't show how
 loud a stem is, and the stems themselves keep their level.
@@ -155,7 +176,8 @@ libxrender-dev libfreetype-dev libfontconfig1-dev`.
 
 On Windows you can also drop a folder of stems onto `mixprep.exe`.
 
-Each group gets its own folder, such as `01 Drums` (`--flat` puts everything in one). `--song` also
+Each group gets its own folder, such as `01 Drums` (`--flat` puts everything in one). `--reaper` also writes a
+Reaper project, `--rough-mix` the mix as one file and `--mix-sheet` the faders as text. `--song` also
 writes a `.dawproject` file, which Studio One 6.5+ (Pro), Fender Studio Pro, Cubase 14 and Bitwig can
 open as a song: groups are folder tracks, faders are where the mixer has them and every clip starts at zero.
 Each folder plays through its own bus, such as Drum Bus (`--no-buses` leaves those out).
@@ -210,7 +232,11 @@ The second line makes a folder of generated stems with known problems to scan by
 
 JUCE is licensed under AGPLv3 or the commercial JUCE licence. Choose one before distributing.
 
-## Font
+## Font and logos
 
 The app contains [Nunito](https://github.com/googlefonts/nunito), under the SIL Open Font License
 (`app/fonts/Nunito-OFL.txt`).
+
+The drawings of DAW logos are based on [fontaudio](https://github.com/fefanto/fontaudio) by @fefanto
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with colours added) and on
+[Simple Icons](https://simpleicons.org) (CC0) for Bitwig. The names and logos belong to their owners, who have nothing to do with MixPrep.

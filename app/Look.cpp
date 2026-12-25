@@ -496,6 +496,49 @@ Image scene (int width, int height, float scale, const std::vector<Rectangle<int
     }
     return juce::NativeImageType().convert (image);
 }
+void tick (Graphics& g, juce::Point<float> middle, float size, Colour colour)
+{
+    Path p;
+    p.startNewSubPath (-4.5f, 0.5f);
+    p.lineTo (-1.2f, 3.8f);
+    p.lineTo (4.8f, -3.6f);
+    g.setColour (colour);
+    g.strokePath (p, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::scale (size).translated (middle));
+}
+
+void exclamation (Graphics& g, juce::Point<float> middle, float size, Colour colour)
+{
+    g.setColour (colour);
+    g.fillRoundedRectangle (Rectangle<float> (2.6f * size, 6.4f * size).withCentre (middle.translated (0, -1.9f * size)), 1.3f * size);
+    g.fillEllipse (Rectangle<float> (3.0f * size, 3.0f * size).withCentre (middle.translated (0, 4.3f * size)));
+}
+
+void dash (Graphics& g, juce::Point<float> middle, float size, Colour colour)
+{
+    g.setColour (colour);
+    g.fillRoundedRectangle (Rectangle<float> (8.0f * size, 2.2f * size).withCentre (middle), 1.1f * size);
+}
+
+void Backdrop::draw (Graphics& g, const std::vector<Rectangle<int>>& glass)
+{
+    // A new size means drawing every soft shape again, so while the size changes they are drawn plainly.
+    const auto now = owner.getLocalBounds();
+    if (! picture.isNull() && size != now && ! quick)
+        quick = true;
+    if (quick && size != now)
+        settle.startTimer (120);
+
+    const auto wanted = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor()) * (quick ? 0.5f : 1.0f);
+    if (picture.isNull() || ! juce::approximatelyEqual (wanted, scale) || panels != glass || size != now)
+    {
+        picture = scene (now.getWidth(), now.getHeight(), wanted, glass);
+        scale = wanted;
+        panels = glass;
+        size = now;
+    }
+    g.drawImageTransformed (picture, juce::AffineTransform::scale (1.0f / scale));
+}
+
 } // namespace look
 
 //==============================================================================

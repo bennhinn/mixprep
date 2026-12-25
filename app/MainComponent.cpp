@@ -5,7 +5,19 @@ using namespace mixprep;
 using juce::File;
 using juce::String;
 
-MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
+static ExportView::Options exportOptions (juce::PropertiesFile& settings)
+{
+    ExportView::Options o;
+    o.daw = settings.getValue ("daw");
+    o.printMix = settings.getBoolValue ("printMix", o.printMix);
+    o.roughMix = settings.getBoolValue ("roughMix", o.roughMix);
+    o.mixSheet = settings.getBoolValue ("mixSheet", o.mixSheet);
+    o.mono = settings.getBoolValue ("mono", o.mono);
+    o.silence = settings.getBoolValue ("mute", o.silence);
+    return o;
+}
+
+MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), exportView (dawIcons, exportOptions (p), progress)
 {
     title.setText ("MixPrep", juce::dontSendNotification);
     title.setFont (look::font (32.0f, true));
@@ -121,7 +133,9 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     checkButton.setTooltip ("Stems with a note, or where MixPrep isn't sure of the group");
     openButton.onClick = [this] { chooseStems(); };
     targetButton.onClick = [this] { chooseDestination(); };
-    exportButton.onClick = [this] { startExport(); };
+    exportButton.setButtonText ("Export");
+    exportButton.setTooltip ("Choose where you mix, and what goes along (Ctrl+E)");
+    exportButton.onClick = [this] { showExport(); };
     showButton.onClick = [this] { (lastExport.isDirectory() ? lastExport : destination).startAsProcess(); };
     confirmButton.onClick = [this]
     {
@@ -142,20 +156,10 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
         setStatus ("Stopping after this file...", look::Tone::soft);
     };
 
-    const auto addToggle = [this] (juce::ToggleButton& t, const char* key, bool initially, const String& tip)
-    {
-        t.setToggleState (settings.getBoolValue (key, initially), juce::dontSendNotification);
-        t.setTooltip (tip);
-        t.setMouseClickGrabsKeyboardFocus (false);
-        t.onClick = [this, &t, key] { settings.setValue (key, t.getToggleState()); };
-        addAndMakeVisible (t);
-    };
-    addToggle (songToggle, "songFile", true, "Also writes a .dawproject file with a folder track and a bus for each group. "
-                                             "It needs about as much disk space again as the stems.");
-    addToggle (monoToggle, "mono", false, "Only for stereo files whose two sides are the same.\nSome DAWs play a mono file in the centre a little quieter.");
-    addToggle (muteToggle, "mute", false, "Silences hiss or hum in gaps of 1 second or more. Nothing moves, and it skips a file when it isn't sure.");
-
-    addToggle (openingToggle, "opening", true, "Plays when MixPrep starts. A click or a key skips it.");
+    openingToggle.setToggleState (settings.getBoolValue ("opening", true), juce::dontSendNotification);
+    openingToggle.setTooltip ("Plays when MixPrep starts. A click or a key skips it.");
+    openingToggle.setMouseClickGrabsKeyboardFocus (false);
+    addAndMakeVisible (openingToggle);
     openingToggle.onClick = [this]
     {
         settings.setValue ("opening", openingToggle.getToggleState());
@@ -295,6 +299,38 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p)
     };
     progressBar.setPercentageDisplay (false);
 
+    addChildComponent (exportView);     // in front of everything
+    exportView.onClose = [this] { closeExport(); };
+    exportView.onExport = [this] { startExport(); };
+    exportView.onStop = stopButton.onClick;
+    exportView.onChangeFolder = targetButton.onClick;
+    exportView.onOpenFolder = showButton.onClick;
+    exportView.onOpenInDaw = [this] { openInDaw(); };
+    exportView.onFinalCheck = [this]
+    {
+        closeExport();
+        mixerButton.setToggleState (true, juce::sendNotificationSync);
+        if (! finalButton.getToggleState())
+            finalButton.setToggleState (true, juce::sendNotificationSync);
+    };
+    exportView.onOptions = [this]
+    {
+        const auto& o = exportView.getOptions();
+        settings.setValue ("daw", o.daw);
+        settings.setValue ("printMix", o.printMix);
+        settings.setValue ("roughMix", o.roughMix);
+        settings.setValue ("mixSheet", o.mixSheet);
+        settings.setValue ("mono", o.mono);
+        settings.setValue ("mute", o.silence);
+    };
+    dawIcons.onChange = [this]
+    {
+        // The first time, it starts with one that is on this computer.
+        if (settings.getValue ("daw").isEmpty() && ! busy && dawIcons.getFirstInstalled().isNotEmpty())
+            exportView.setDaw (dawIcons.getFirstInstalled());
+        exportView.repaint();
+    };
+
     setWantsKeyboardFocus (true);
     setOpaque (true);
     auto size = juce::Rectangle<int> (1280, 860);
@@ -319,7 +355,7 @@ void MainComponent::applyTheme()
         b->setColour (juce::TextButton::buttonColourId, b == &exportButton ? look::theme().accent : look::mint);
         b->setColour (juce::TextButton::textColourOffId, b == &exportButton ? look::theme().accentInk : look::ink);
     }
-    scene = {};
+    backdrop.forget();
     applyThemeToWindow();
     if (auto* top = getTopLevelComponent())
     {
@@ -461,7 +497,9 @@ void MainComponent::finish()
     updateControls();
     // The button that was clicked may be gone, and the keyboard with it.
     const auto* peer = getPeer();
-    if (mixing() && splash == nullptr && peer != nullptr && peer->isFocused())
+    if (exportView.isVisible() && peer != nullptr && peer->isFocused())
+        exportView.grabKeyboardFocus();
+    else if (mixing() && splash == nullptr && peer != nullptr && peer->isFocused())
         mixer.grabKeyboardFocus();
 }
 
@@ -513,6 +551,9 @@ void MainComponent::openFolder (const File& folder)
     follower.follow (nullptr, false);
     finalCheck.forgetChoice();
     stems.finishRenaming (true);
+    exportView.setVisible (false);
+    exportView.forgetResult();
+    dawIcons.find();
     loopStart = loopEnd = 0;
     loopButton.setToggleState (false, juce::dontSendNotification);
     applyLoop();
@@ -581,18 +622,10 @@ void MainComponent::showSession (Session&& s)
 
 void MainComponent::updateCounts()
 {
-    int toCheck = 0, usable = 0, fakeStereo = 0;
-    for (auto& f : session->files)
-    {
-        toCheck += StemList::needsCheck (f);
-        usable += f.audio.readable;
-        fakeStereo += f.audio.stereo == StereoKind::identical;
-    }
+    const auto toCheck = std::count_if (session->files.begin(), session->files.end(), [] (auto& f) { return StemList::needsCheck (f); });
     title.setText (session->folder.getFileName(), juce::dontSendNotification);
     title.setTooltip (session->folder.getFullPathName());
-    checkButton.setButtonText ("To check " + String (toCheck));
-    exportButton.setButtonText ("Export " + String (usable) + (usable == 1 ? " stem" : " stems"));
-    monoToggle.setButtonText ("Fake stereo to mono" + (fakeStereo > 0 ? " (" + String (fakeStereo) + ")" : String()));
+    checkButton.setButtonText ("To check " + String ((int) toCheck));
 }
 
 //==============================================================================
@@ -733,12 +766,16 @@ File MainComponent::editsFile() const
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     const auto command = juce::ModifierKeys::commandModifier;
+    if (exportView.isVisible() && ! (key == juce::KeyPress::spaceKey))
+        return exportView.keyPressed (key);
     if (key == juce::KeyPress ('z', command, 0))
         swapSession (undoSteps, redoSteps);
     else if (key == juce::KeyPress ('y', command, 0) || key == juce::KeyPress ('z', command | juce::ModifierKeys::shiftModifier, 0))
         swapSession (redoSteps, undoSteps);
     else if (key == juce::KeyPress::escapeKey && trying())
         stopTrying (false);
+    else if (key == juce::KeyPress ('e', command, 0))
+        showExport();
     else if (key == juce::KeyPress::F3Key && hasSession())
         (mixing() ? stemsButton : mixerButton).setToggleState (true, juce::sendNotificationSync);
     else if (key == juce::KeyPress::spaceKey && hasSession())
@@ -1115,13 +1152,23 @@ void MainComponent::updateReference()
     references.setSections (hearsReference() ? part (mixLoop.start, mixLoop.end, mixLoop.on) : now,
                             hearsReference() ? now : song != nullptr ? part (song->loopStart, song->loopEnd, song->loops) : juce::Range<double>());
     player.setReferenceGain (references.getGain());
-    follower.setActive (showsFinalCheck() || (showsReference() && song != nullptr));
+    follower.setActive (exportView.isVisible() ? ! busy : showsFinalCheck() || (showsReference() && song != nullptr));
     referenceView.refresh();
 }
 
 //==============================================================================
 void MainComponent::updateFinalCheck()
 {
+    if (exportView.isVisible() && hasSession())
+    {
+        if (const auto* measured = follower.get())
+        {
+            const auto checks = checkMix (*session, *measured, targets);
+            exportView.setFinalCheck ((int) std::count_if (checks.begin(), checks.end(), [this] (auto& c) { return pointsToLookAt (c, session->fine) > 0; }), 1.0);
+        }
+        else if (! busy)
+            exportView.setFinalCheck ({}, follower.getProgress());
+    }
     if (! showsFinalCheck())
     {
         markedPoint = {};
@@ -1300,6 +1347,8 @@ void MainComponent::updatePlayback()
 {
     playButton.setPlaying (player.isPlaying());
     follower.setPlaying (player.isPlaying());
+    if (exportView.isVisible())
+        return;         // the rest can't be seen
     if (player.isPlaying() && ! hearsReference())
     {
         meterFall.stopTimer();
@@ -1311,7 +1360,7 @@ void MainComponent::updatePlayback()
             if (mixer.isTooLoud() && ! toldTooLoud)
             {
                 toldTooLoud = true;
-                setStatus ("Main is too loud, so you may hear it distort, just as in Studio Pro. " + String (trying() ? "You can pull it down when you are done here." : "Pull Main or the loudest faders down."), look::Tone::warning);
+                setStatus ("Main is too loud, so you may hear it distort, just as in your DAW. " + String (trying() ? "You can pull it down when you are done here." : "Pull Main or the loudest faders down."), look::Tone::warning);
             }
         }
         else if (mixing() && player.isWaiting())
@@ -1328,23 +1377,83 @@ void MainComponent::updatePlayback()
     playTime.setText (player.isWaiting() ? String ("Loading...") : formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
 }
 
+ExportView::Song MainComponent::songToExport() const
+{
+    ExportView::Song song;
+    song.name = session->folder.getFileName();
+    song.folder = destination;
+    song.replaces = destination.isDirectory();
+    for (auto& f : session->files)
+        if (f.audio.readable)
+        {
+            song.stems.push_back ({ StemList::colourOf (f).clay, f.audio.seconds() });
+            song.fakeStereo += f.audio.stereo == StereoKind::identical;
+        }
+    return song;
+}
+
+void MainComponent::showExport()
+{
+    if (busy || trying() || ! hasSession() || exportView.isVisible())
+        return;
+    stems.finishRenaming (true);
+    exportView.setVisible (true);
+    exportView.open (songToExport());
+    updateControls();
+}
+
+void MainComponent::closeExport()
+{
+    if (busy)
+        return;
+    exportView.setVisible (false);
+    updateControls();
+    updatePlayback();
+    if (! isShowing())
+        return;
+    if (mixing())
+        mixer.grabKeyboardFocus();
+    else
+        stems.focusList();
+}
+
 void MainComponent::startExport()
 {
     if (busy || trying() || ! hasSession())
         return;
 
-    stems.finishRenaming (true);
+    const auto wanted = exportView.getOptions();
+    const auto gets = findDaw (wanted.daw).gets;
     ExportOptions options;
-    options.songFile = songToggle.getToggleState();
-    options.fakeStereoToMono = monoToggle.getToggleState();
-    options.muteGaps = muteToggle.getToggleState();
+    options.songFile = gets == Daw::Gets::dawproject;
+    options.reaperFile = gets == Daw::Gets::reaperFile;
+    options.printMix = wanted.printMix && gets == Daw::Gets::stems;
+    options.roughMix = wanted.roughMix;
+    options.mixSheet = wanted.mixSheet;
+    options.fakeStereoToMono = wanted.mono;
+    options.muteGaps = wanted.silence;
     options.onProgress = progressReporter ("Exporting");
     options.shouldStop = [this] { return waitsOrStops(); };
 
+    // What the final check noted for later goes on the mix sheet.
+    const bool listens = options.mixSheet && follower.get() == nullptr;
+    if (listens)
+        follower.follow (nullptr, false);       // the export does it now
+    else if (options.mixSheet)
+        options.notes = notesForLater (checkMix (*session, *follower.get(), targets));
+
     // Nothing replaces the session while busy, so the worker can read it safely.
-    start ("Exporting...", [safe = SafePointer<MainComponent> (this), stemsToExport = session.get(), to = destination, options]
+    start ("Exporting...", [safe = SafePointer<MainComponent> (this), stemsToExport = session.get(), to = destination, options, listens,
+                            onListen = progressReporter ("Listening to your mix"), levelTargets = targets]
     {
-        auto result = std::make_shared<ExportResult> (exportSession (*stemsToExport, to, options));
+        auto now = options;
+        if (listens)
+        {
+            const auto measured = measureMix (*stemsToExport, false, [&] (double p) { onListen (juce::roundToInt (p * 100.0), 100, {}); }, options.shouldStop);
+            if (! options.shouldStop())
+                now.notes = notesForLater (checkMix (*stemsToExport, measured, levelTargets));
+        }
+        auto result = std::make_shared<ExportResult> (exportSession (*stemsToExport, to, now));
         juce::MessageManager::callAsync ([safe, result]
         {
             if (safe == nullptr)
@@ -1358,42 +1467,77 @@ void MainComponent::startExport()
 void MainComponent::showExportResult (const ExportResult& r)
 {
     if (r.error.isNotEmpty())
-    {
-        setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::Tone::soft : look::Tone::error);
-        return;
-    }
+        return setStatus (r.error + ".", r.error.startsWith ("Stopped") ? look::Tone::soft : look::Tone::error);
 
     lastExport = r.folder;
-    int mono = 0, muted = 0, trimmed = 0, widths = 0, flipped = 0;
-    bool mixLeftOut = r.songFile == File() && (! juce::exactlyEqual (session->mainFader, 0.0f) || ! session->buses.empty());
+    ExportView::Result shown;
+    shown.daw = exportView.getOptions().daw;
+    shown.folder = r.folder;
+    shown.songFile = r.songFile;
+    shown.roughMix = r.roughMix;
+    shown.mixSheet = r.mixSheet;
+
+    int mono = 0, silenced = 0, trimmed = 0, widths = 0, flipped = 0, off = 0;
     for (auto& f : r.files)
     {
         mono += f.madeMono;
         trimmed += ! juce::exactlyEqual (f.trim, 0.0f);
         widths += f.changesWidth();
         flipped += f.flippedLeft || f.flippedRight;
-        mixLeftOut = mixLeftOut || (r.songFile == File() && (! juce::exactlyEqual (f.stem->mix.fader, 0.0f) || ! juce::exactlyEqual (f.stem->mix.pan, 0.0f) || f.stem->mix.mute));
-        muted += ! f.muted.empty();
+        silenced += ! f.muted.empty();
+        off += f.off;
+        if (f.error.isEmpty() && ! f.off)
+            shown.stems.add (r.folder.getChildFile (f.fileName).getFullPathName());
     }
-    const auto failed = r.numFailed();
-    String text;
-    text << "Exported " << (int) r.files.size() - failed << " of " << (int) r.files.size() << " stems";
-    if (trimmed > 0)            text << ", " << trimmed << " trimmed";
-    if (widths > 0)             text << ", " << widths << " with another width";
-    if (flipped > 0)            text << ", " << flipped << " with polarity flipped";
-    if (mono > 0)               text << ", " << mono << " made mono";
-    if (muted > 0)              text << ", " << muted << " with noise silenced";
-    text << ".";
-    if (mixLeftOut && r.songFileError.isEmpty())
-        text << " Faders, pan and mutes need the song file, which is turned off.";
-    if (r.replacedPrevious)     text << " The last export was replaced.";
-    if (failed > 0)             text << " See \"MixPrep report.txt\" for the ones that failed.";
-    if (r.songFileError.isNotEmpty())
-        text << " No song file: " << r.songFileError << ".";
-    if (r.previousInUse)
-        text << " The last export is still open in another program, so this one is in \"" << r.folder.getFileName() << "\".";
+    const auto failed = r.numFailed(), all = (int) r.files.size();
+    shown.title << (failed > 0 ? String (all - failed) + " of " : String()) << all << (all == 1 ? " stem" : " stems") << " exported";
 
-    setStatus (text, r.succeeded() ? (r.previousInUse ? look::Tone::warning : look::Tone::good) : look::Tone::error);
+    // What needs attention comes first.
+    String& text = shown.text;
+    if (r.songFileError.isNotEmpty())   text << "No song file: " << r.songFileError << ". ";
+    if (r.roughMixError.isNotEmpty())   text << "No rough mix: " << r.roughMixError << ". ";
+    if (failed > 0)                     text << "See \"MixPrep report.txt\" for the ones that failed. ";
+    if (r.previousInUse)                text << "The last export is still open in another program, so this one is in \"" << r.folder.getFileName() << "\". ";
+    if (r.songFile.hasFileExtension ("rpp") && r.songFile.getFileNameWithoutExtension() != session->folder.getFileName())
+        text << "You saved the last song in Reaper, so that one stays, and this one is \"" << r.songFile.getFileName() << "\". ";
+    if (off > 0)                        text << off << (off == 1 ? " muted stem is" : " muted stems are") << " in the folder \"Muted\". ";
+
+    juce::StringArray changes;
+    if (trimmed > 0)    changes.add (String (trimmed) + " trimmed");
+    if (widths > 0)     changes.add (String (widths) + " with another width");
+    if (flipped > 0)    changes.add (String (flipped) + " with polarity flipped");
+    if (mono > 0)       changes.add (String (mono) + " made mono");
+    if (silenced > 0)   changes.add (String (silenced) + " with noise silenced");
+    if (! changes.isEmpty())
+        text << changes.joinIntoString (", ") << ". ";
+    if (r.replacedPrevious)
+        text << "The last export was replaced.";
+    text = text.trim();
+    if (text.isEmpty())
+        text = r.folder.getFileName();
+    shown.tone = ! r.succeeded() ? look::Tone::error : r.previousInUse ? look::Tone::warning : look::Tone::good;
+
+    setStatus (shown.title + ". " + (text == r.folder.getFileName() ? String() : text), shown.tone);
+    busy = false;       // the view shows the result from here on
+    exportView.setWorking (false);
+    exportView.show (shown);
+}
+
+void MainComponent::openInDaw()
+{
+    const auto* r = exportView.getResult();
+    if (r == nullptr)
+        return;
+    const auto name = findDaw (r->daw).inText();
+    if (! r->songFile.existsAsFile())
+        return exportView.tell ("The song file isn't there any more. Export it again.", look::Tone::error);
+    if (! findDaw (r->daw).opensSong)
+        return r->songFile.revealToUser();
+    player.pause();
+    const auto program = dawIcons.getShortcut (r->daw);
+    const bool started = program != File() ? juce::Process::openDocument (program.getFullPathName(), r->songFile.getFullPathName().quoted())
+                                           : r->songFile.startAsProcess();
+    exportView.tell (started ? "Opening it in " + name + "..." : "It didn't open. Drag it into " + name + " instead.", started ? look::Tone::text : look::Tone::warning);
 }
 
 //==============================================================================
@@ -1437,6 +1581,8 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
         resized();
     }
     statusTone = tone;
+    if (busy)
+        exportView.setMessage (text, tone);
     status.setColour (juce::Label::textColourId, look::colourFor (tone));
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);
@@ -1504,7 +1650,7 @@ void MainComponent::updateControls()
     for (auto* c : std::initializer_list<juce::Component*> { &title, &stemsButton, &mixerButton, &undoButton, &resetButton })
         c->setVisible (loaded);
     for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &stemName, &stemInfo, &notes, &renameButton, &groupButton, &target, &targetButton,
-                                                             &showButton, &songToggle, &monoToggle, &muteToggle })
+                                                             &showButton })
         c->setVisible (loaded && ! mixing());
     for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton })
     {
@@ -1519,12 +1665,15 @@ void MainComponent::updateControls()
     referenceView.setVisible (showsReference());
     finalCheck.setVisible (showsFinalCheck());
     finalCheck.setEditable (! busy);
-    if (showsReference() || showsFinalCheck())
-        follower.follow (session.get(), originalButton.getToggleState() && ! showsFinalCheck());
+    if (exportView.isVisible() ? ! busy : showsReference() || showsFinalCheck())
+        follower.follow (session.get(), originalButton.getToggleState() && ! showsFinalCheck() && ! exportView.isVisible());
     references.setActive (showsReference());
     updateReference();
     updateFinalCheck();
-    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton, &songToggle, &monoToggle, &muteToggle })
+    exportView.setWorking (busy);
+    if (exportView.isVisible() && ! busy)
+        exportView.setSong (songToExport());
+    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &targetButton, &exportButton })
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! trying() && ! undoSteps.empty());
     resetButton.setEnabled (! busy && ! trying() && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
@@ -1556,6 +1705,7 @@ void MainComponent::resized()
     flipButton.setVisible (false);
     leaveButton.setVisible (false);
     status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
+    exportView.setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (24, 20);
     themeSwitch.setBounds (area.getRight() - 58, area.getY() + 10, 58, 32);
     appColour.setBounds (themeSwitch.getX() - 42, themeSwitch.getY(), 32, 32);
@@ -1613,15 +1763,12 @@ void MainComponent::resized()
     glass.push_back (area);
     stems.setBounds (area.reduced (10, 12));
 
-    auto bottom = right.removeFromBottom (juce::jlimit (316, 346, right.getHeight() - 220));
+    auto bottom = right.removeFromBottom (juce::jlimit (206, 232, right.getHeight() - 220));
     right.removeFromBottom (16);
     glass.push_back (right);
     glass.push_back (bottom);
 
-    bottom = bottom.reduced (20, 12);
-    for (auto* t : { &songToggle, &monoToggle, &muteToggle })
-        t->setBounds (bottom.removeFromTop (36));
-    bottom.removeFromTop (6);
+    bottom = bottom.reduced (20, 14);
     target.setBounds (bottom.removeFromTop (22).reduced (4, 0));
     const auto pair = [] (juce::Rectangle<int> row, juce::Button& a, juce::Button& b, float share)
     {
@@ -1765,21 +1912,7 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    // A new size means drawing every soft shape again, so while the size changes they are drawn plainly.
-    if (! scene.isNull() && sceneSize != getLocalBounds() && ! look::quick)
-        look::quick = true;
-    if (look::quick && sceneSize != getLocalBounds())
-        startTimer (120);
-
-    const auto scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor()) * (look::quick ? 0.5f : 1.0f);
-    if (scene.isNull() || ! juce::approximatelyEqual (scale, sceneScale) || sceneGlass != glass || sceneSize != getLocalBounds())
-    {
-        scene = look::scene (getWidth(), getHeight(), scale, glass);
-        sceneScale = scale;
-        sceneGlass = glass;
-        sceneSize = getLocalBounds();
-    }
-    g.drawImageTransformed (scene, juce::AffineTransform::scale (1.0f / scale));
+    backdrop.draw (g, glass);
 
     look::logo (g, logo);
 
@@ -1809,13 +1942,6 @@ void MainComponent::paint (juce::Graphics& g)
         look::well (g, listenTabs, 16.0f, look::theme().groove);
 }
 
-void MainComponent::timerCallback()
-{
-    stopTimer();
-    look::quick = false;
-    repaint();
-}
-
 void MainComponent::paintOverChildren (juce::Graphics& g)
 {
     if (! dragging)
@@ -1835,7 +1961,7 @@ static File folderFrom (const juce::StringArray& paths)
     return f.isDirectory() ? f : f.getParentDirectory();
 }
 
-bool MainComponent::isInterestedInFileDrag (const juce::StringArray& paths)  { return ! busy && ! paths.isEmpty(); }
+bool MainComponent::isInterestedInFileDrag (const juce::StringArray& paths)  { return ! busy && ! paths.isEmpty() && ! exportView.isDraggingOut(); }
 void MainComponent::fileDragEnter (const juce::StringArray&, int, int)      { splash = nullptr; dragging = true; repaint(); }
 void MainComponent::fileDragExit (const juce::StringArray&)                 { dragging = false; repaint(); }
 

@@ -14,15 +14,8 @@ void tickBox (Graphics& g, Rectangle<int> area, bool on)
 {
     const auto box = Rectangle<int> (20, 20).withCentre (area.getCentre());
     look::well (g, box, 7.0f, on ? look::mint : look::theme().off);
-    if (! on)
-        return;
-    juce::Path tick;
-    tick.startNewSubPath (-4.5f, 0.5f);
-    tick.lineTo (-1.2f, 3.8f);
-    tick.lineTo (4.8f, -3.6f);
-    g.setColour (look::ink);
-    g.strokePath (tick, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                  juce::AffineTransform::translation (box.toFloat().getCentre()));
+    if (on)
+        look::tick (g, box.toFloat().getCentre(), 1.0f, look::ink);
 }
 
 void namePill (Graphics& g, Rectangle<int> area, const StemFile& stem)

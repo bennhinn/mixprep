@@ -3,6 +3,7 @@
 #include "Mix.h"
 #include "Panning.h"
 #include "Compare.h"
+#include "Daws.h"
 #include "FinalCheck.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
@@ -50,6 +51,32 @@ struct NameTests : juce::UnitTest
 
     void runTest() override
     {
+        beginTest ("Which DAW a shortcut starts");
+        {
+            struct Case { const char* name; const char* id; double version; };
+            for (auto& c : std::initializer_list<Case> { { "Studio One 7", "studio", 7 }, { "Studio One 6.5 Professional", "studio", 6.5 }, { "Studio One 5", "", 0 },
+                                                         { "Fender Studio Pro 8", "studio", 8 }, { "Studio Pro", "studio", 0 }, { "Fender Studio", "", 0 }, { "Studio One 7 Help", "", 0 },
+                                                         { "Visual Studio Pro 2022", "", 0 }, { "Cubase 14", "cubase", 14 }, { "Cubase Artist 13", "", 0 }, { "Nuendo 14", "cubase", 14 },
+                                                         { "Cubasis 3", "", 0 }, { "Bitwig Studio", "bitwig", 0 }, { "Bitwig Studio 5.2", "bitwig", 5.2 }, { "REAPER (x64)", "reaper", 0 },
+                                                         { "REAPER (x64) (create new project)", "", 0 }, { "ReaperBlog", "", 0 }, { "Pro Tools", "protools", 0 }, { "Pro Tools Intro", "protools", 0 },
+                                                         { "Ableton Live 12 Suite", "ableton", 12 }, { "FL Studio 2024", "fl", 2024 }, { "FL Studio 20 (64bit)", "fl", 20 },
+                                                         { "Uninstall REAPER", "", 0 }, { "", "", 0 } })
+            {
+                double version = 0;
+                const auto id = dawOfShortcut (c.name, &version);
+                expect (id == c.id && (id.isEmpty() || juce::exactlyEqual (version, c.version)), String (c.name) + ": " + id + " " + String (version));
+            }
+            juce::StringArray ids;
+            for (auto& d : daws())
+            {
+                ids.add (d.id);
+                expect (&findDaw (d.id) == &d && String (d.hint).isNotEmpty() && (! d.opensSong || d.takesSong()));
+            }
+            ids.removeDuplicates (false);
+            expectEquals (ids.size(), (int) daws().size());
+            expect (daws().back().isOther() && &findDaw ("nothing") == &daws().front());
+        }
+
         beginTest ("Common names");
         check ("KIK_in_03", "Kick In", "Drums");
         check ("01_Kick", "Kick", "Drums");
@@ -1509,6 +1536,253 @@ struct ScanTests : juce::UnitTest
             expect (isNeutral (s));
         }
 
+        beginTest ("Printed stems add up to the rough mix, and to what the mixer plays");
+        {
+            freshBoth();
+            write ("Kick.wav", 1, n, sine (50, 0.9), 48000, 16);
+            write ("Snare.wav", 1, n / 2, noise(), 48000, 24);
+            write ("Bass.wav", 2, n, sine (70, 0.5), 48000, 24);        // the same on both sides
+            write ("Gtr.wav", 2, n, noise(), 48000, 32);
+            write ("Keys.wav", 2, n + 777, noise(), 48000, 24);
+            write ("Vox.wav", 1, n, sine (90, 0.4), 48000, 24);
+            write ("Synth.wav", 2, n, noise(), 48000, 24);
+            auto s = scan();
+            const auto find = [&] (const String& path) -> StemFile& { return *std::find_if (s.files.begin(), s.files.end(), [&] (auto& f) { return f.relativePath == path; }); };
+            find ("Snare.wav").mix = { 3.0f, -4.0f, -0.5f, 1.0f, true };
+            find ("Bass.wav").mix.fader = 2.0f;
+            find ("Gtr.wav").mix = { -2.0f, 1.0f, 0.25f, 1.3f, false, true };
+            find ("Vox.wav").mix.mute = true;
+            find ("Vox.wav").mix.fader = -3.0f;
+            find ("Synth.wav").mix.fader = faderOff;
+            s.buses["Drums"] = { -1.5f, false };
+            s.buses["Keys"] = { -6.0f, false };
+            s.mainFader = 1.0f;
+            const auto expected = gainsInMix (s);
+
+            ExportOptions options;
+            options.printMix = options.roughMix = options.mixSheet = options.fakeStereoToMono = true;
+            options.notes.add ("Automate the vocal.");
+            std::vector<int> steps;
+            int total = 0;
+            options.onProgress = [&] (int done, int of, const String&) { steps.push_back (done); total = of; };
+            auto r = exportSession (s, out, options);
+            expect (r.succeeded() && r.printedMix, r.error + r.roughMixError);
+            expect (std::is_sorted (steps.begin(), steps.end()) && steps.front() == 0 && steps.back() == total - 1 && total == 8);
+
+            const auto values = [&] (const File& f)
+            {
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+                juce::AudioBuffer<float> b;
+                if (reader != nullptr)
+                {
+                    b.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+                    reader->read (b.getArrayOfWritePointers(), b.getNumChannels(), 0, b.getNumSamples());
+                }
+                return b;
+            };
+            const auto rough = values (r.roughMix);
+            expectEquals (rough.getNumChannels(), 2);
+            expectEquals (rough.getNumSamples(), n + 777);
+            juce::AudioBuffer<float> sum (2, n + 777);
+            sum.clear();
+            std::map<String, String> places;
+            for (auto& f : r.files)
+            {
+                const auto path = f.stem->relativePath;
+                places[path] = f.fileName;
+                const auto before = values (f.stem->file), after = values (out.getChildFile (f.fileName));
+                expectEquals (after.getNumSamples(), before.getNumSamples(), path);
+                if (f.off)
+                {
+                    expect (f.fileName.startsWith ("Muted/") && f.stem->file.hasIdenticalContentTo (out.getChildFile (f.fileName)), path);
+                    continue;
+                }
+                expectEquals (after.getNumChannels(), path == "Kick.wav" || path == "Bass.wav" ? 1 : 2, path);
+                // Worked out here once more, without the exporter.
+                const auto g = expected[(size_t) (f.stem - s.files.data())];
+                float worst = 0;
+                for (int i = 0; i < before.getNumSamples(); ++i)
+                {
+                    const float left = before.getSample (0, i), right = before.getSample (before.getNumChannels() - 1, i);
+                    worst = juce::jmax (worst, std::abs (after.getSample (0, i) - (left * g.left + right * g.leftFromRight)),
+                                        std::abs (after.getSample (after.getNumChannels() - 1, i) - (right * g.right + left * g.rightFromLeft)));
+                }
+                expect (worst < 1.0e-6f, path + " " + String (worst));
+                for (int c = 0; c < 2; ++c)
+                    sum.addFrom (c, 0, after, juce::jmin (c, after.getNumChannels() - 1), 0, after.getNumSamples());
+            }
+            expectEquals (places["Vox.wav"], String ("Muted/07_Vocal.wav"));
+            expectEquals (places["Synth.wav"].upToFirstOccurrenceOf ("/", false, false), String ("Muted"));
+            expect (places["Gtr.wav"].startsWith ("03 Guitars/") && places["Keys.wav"].startsWith ("04 Keys/"), "folders of muted groups leave no gap");
+            const auto worstDifference = [&]
+            {
+                float worst = 0;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < sum.getNumSamples(); ++i)
+                        worst = juce::jmax (worst, std::abs (sum.getSample (c, i) - rough.getSample (c, i)));
+                return worst;
+            };
+            expect (worstDifference() < 1.0e-5f && rough.getMagnitude (0, n) > 0.5f, String (worstDifference()));
+
+            // What the mixer plays is the same again.
+            {
+                SongMixer mixer;
+                std::vector<SongMixer::Stem> playing;
+                for (size_t i = 0; i < s.files.size(); ++i)
+                    playing.push_back ({ s.files[i].file, s.files[i].audio.seconds(), true, expected[i].left, expected[i].right, 0, expected[i].leftFromRight, expected[i].rightFromLeft });
+                mixer.prepareToPlay (480, 48000);
+                mixer.setStems (playing);
+                mixer.setBuses ({ 1.0f }, 0.125f);      // or it would turn itself down
+                mixer.start();
+                sum.clear();
+                juce::AudioBuffer<float> block (2, 480);
+                for (int pos = 0; pos + 480 <= n;)
+                {
+                    nextBlock (mixer, block);
+                    for (int c = 0; c < 2; ++c)
+                        sum.copyFrom (c, pos, block, c, 0, 480);
+                    pos += 480;
+                }
+                float worst = 0;
+                for (int i = 4800; i < n; ++i)      // it fades in
+                    worst = juce::jmax (worst, std::abs (sum.getSample (0, i) - rough.getSample (0, i) / 8), std::abs (sum.getSample (1, i) - rough.getSample (1, i) / 8));
+                expect (worst < 1.0e-5f, String (worst));
+            }
+
+            const auto sheet = r.mixSheet.loadFileAsString();
+            const auto has = [&] (const String& text, const juce::StringArray& parts)
+            {
+                for (auto& line : juce::StringArray::fromLines (text))
+                    if (std::all_of (parts.begin(), parts.end(), [&] (auto& p) { return line.contains (p); }))
+                        return true;
+                return false;
+            };
+            expect (has (sheet, { "Main", "+1.0" }) && has (sheet, { "Drum Bus", "-1.5" }) && has (sheet, { "Snare", "-4.0", "L50" }) && has (sheet, { "Guitar", "+1.0", "R25" })
+                    && has (sheet, { "Vocal.wav", "-3.0", "Muted" }) && has (sheet, { "Synth", "off", "Muted" }) && has (sheet, { "- Automate the vocal." }), sheet);
+            expect (sheet.contains ("in the audio already. Leave the faders at 0"));
+            const auto report = out.getChildFile ("MixPrep report.txt").loadFileAsString();
+            expect (report.contains ("The mix is in the audio") && has (report, { "Rough mix: Rough mix.wav" }) && has (report, { "Mix sheet: Mix sheet.txt" }));
+
+            // A Main fader that is all the way down doesn't make everything silent.
+            s.mainFader = faderOff;
+            r = exportSession (s, out, options);
+            expect (r.succeeded() && r.replacedPrevious);
+            expect (values (r.roughMix).getMagnitude (0, n) > 0.5f);
+            expectEquals (out.getChildFile ("Muted").getNumberOfChildFiles (File::findFiles), 2);
+
+            // Stopping while the rough mix is made leaves everything as it was.
+            bool mixingDown = false;
+            options.onProgress = [&] (int, int, const String& step) { mixingDown = mixingDown || step == "rough mix"; };
+            options.shouldStop = [&] { return mixingDown; };
+            const auto lengthBefore = r.roughMix.getLastModificationTime();
+            r = exportSession (s, out, options);
+            expect (r.error.isNotEmpty() && mixingDown && out.getChildFile ("Rough mix.wav").getLastModificationTime() == lengthBefore);
+            expect (! out.getSiblingFile (out.getFileName() + " (working)").exists());
+
+            // Without the options, nothing of that is left.
+            r = exportSession (s, out);
+            expect (r.succeeded() && r.replacedPrevious && ! r.printedMix);
+            expect (! out.getChildFile ("Rough mix.wav").exists() && ! out.getChildFile ("Mix sheet.txt").exists() && ! out.getChildFile ("Muted").exists());
+            for (auto& f : r.files)
+                expect (! f.printed && ! f.off, f.fileName);
+
+            // Clean stems get a sheet that says what to set.
+            ExportOptions clean;
+            clean.mixSheet = true;
+            r = exportSession (s, out, clean);
+            expect (r.succeeded() && r.mixSheet.loadFileAsString().contains ("Set the faders") && has (r.mixSheet.loadFileAsString(), { "Vocal.wav", "muted" }));
+        }
+
+        beginTest ("The rough mix of stems with different sample rates");
+        {
+            freshBoth();
+            write ("Kick.wav", 1, 48000, sine (100, 0.5), 48000);
+            write ("Bass.wav", 1, 48000, sine (100, 0.25), 48000);
+            write ("Gtr.wav", 1, 44100, sine (100, 0.25, 44100), 44100);
+            const auto s = scan();
+            ExportOptions options;
+            options.roughMix = true;
+            const auto r = exportSession (s, out, options);
+            expect (r.succeeded(), r.roughMixError);
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (r.roughMix));
+            expect (reader != nullptr && juce::exactlyEqual (reader->sampleRate, 48000.0) && reader->lengthInSamples == 48000 && reader->bitsPerSample == 32);
+            juce::AudioBuffer<float> b (2, 48000);
+            reader->read (&b, 0, 48000, 0, true, true);
+            expect (std::abs (b.getMagnitude (0, 5000, 30000) - 1.0f) < 0.01f, String (b.getMagnitude (0, 5000, 30000)));
+        }
+
+        beginTest ("The song file for Reaper");
+        {
+            freshBoth();
+            write ("Kick.wav", 1, n, sine (50, 0.9));
+            write ("Snare.wav", 1, n / 2, noise());
+            write ("Gtr 6\" L.wav", 2, n, noise());
+            write ("Vox.wav", 1, n, sine (90, 0.4));
+            auto s = scan();
+            for (auto& f : s.files)
+                if (f.name.group == "Drums")
+                    f.mix = { 0, -6.0f, -0.5f };
+            s.files.back().mix.mute = true;
+            s.buses["Drums"] = { -3.0f, false };
+            s.mainFader = 2.0f;
+            s.groupColours["Drums"] = "#102030";
+            ExportOptions options;
+            options.reaperFile = true;
+            auto r = exportSession (s, out, options);
+            expect (r.succeeded() && r.songFile.existsAsFile() && r.songFile.hasFileExtension ("rpp"), r.songFileError);
+            const auto lines = juce::StringArray::fromLines (r.songFile.loadFileAsString());
+            juce::StringArray tracks;
+            int depth = 0, openTracks = 0;
+            for (auto& l : lines)
+            {
+                const auto word = l.trim().upToFirstOccurrenceOf (" ", false, false), rest = l.trim().fromFirstOccurrenceOf (" ", false, false);
+                depth += word.startsWith ("<");
+                depth -= word == ">";
+                const auto values = juce::StringArray::fromTokens (rest, " ", {});
+                if (word == "NAME" && depth == 2)
+                    tracks.add (rest);
+                else if (word == "VOLPAN" && depth == 2)
+                    tracks.getReference (tracks.size() - 1) << " " << String (values[0].getDoubleValue(), 3) << " " << String (values[1].getDoubleValue(), 2) << " " << String (values[2].getDoubleValue(), 2);
+                else if (word == "MUTESOLO")
+                    tracks.getReference (tracks.size() - 1) << (values[0] == "1" ? " muted" : "");
+                else if (word == "ISBUS")
+                {
+                    openTracks += values[1].getIntValue();
+                    tracks.getReference (tracks.size() - 1) << " " << rest;
+                }
+                else if (word == "FILE")
+                    expect (r.songFile.getSiblingFile (rest.unquoted()).existsAsFile(), rest);
+                else if (word == "LENGTH")
+                    expect (rest.startsWith ("2.000") || rest.startsWith ("1.000"), rest);
+                expect (openTracks >= 0 && openTracks <= 1 && depth >= 0);
+            }
+            expectEquals (depth, 0);
+            expectEquals (openTracks, 0);
+            expectEquals (tracks.joinIntoString (", "), String ("\"Drums\" 0.708 0.00 1.00 1 1, \"Kick\" 0.501 -0.50 1.41 0 0, \"Snare\" 0.501 -0.50 1.41 2 -1, "
+                                                                "\"Guitars\" 1.000 0.00 1.00 1 1, ") + tracks[4] + ", \"Vocals\" 1.000 0.00 1.00 1 1, \"Vocal\" 1.000 0.00 1.41 muted 2 -1");
+            expect (lines.contains ("  MASTER_VOLUME 1.25892544 0 -1 -1 1") || lines.joinIntoString ("|").contains ("MASTER_VOLUME 1.2589"));
+            expect (lines.contains ("    PEAKCOL " + String (0x1302010)), "red and blue change places");
+
+            // Exporting again replaces it, but not once somebody has worked on it in Reaper.
+            const auto name = r.songFile.getFileName();
+            r = exportSession (s, out, options);
+            expect (r.succeeded() && r.songFile.getFileName() == name);
+            const String theirs ("<REAPER_PROJECT 0.1 \"7.22/win64\" 1700000000\r\n>\r\n");
+            r.songFile.replaceWithText (theirs, false, false, nullptr);
+            for (int i = 0; i < 2; ++i)
+            {
+                r = exportSession (s, out, options);
+                expect (r.succeeded() && r.songFile.getFileName() == name.upToLastOccurrenceOf (".", false, false) + " 2.rpp", r.songFile.getFileName());
+                expectEquals (out.getChildFile (name).loadFileAsString(), theirs);
+            }
+            r = exportSession (s, out);
+            expect (r.succeeded() && out.getChildFile (name).existsAsFile() && out.findChildFiles (File::findFiles, false, "*.rpp").size() == 1);
+        }
+
         beginTest ("Chosen colours are kept, and go into the song");
         {
             for (auto* good : { "#4f7fd9", " #4F7FD9 " })
@@ -2289,6 +2563,47 @@ struct ScanTests : juce::UnitTest
             expect (applyEdits (again, editsToJson (s)) && again.fine == s.fine, again.fine.joinIntoString (", "));
             expect (editsToJson (s) != editsToJson (clean) && editsToJson (s, false) == editsToJson (clean, false));
             expect (applyEdits (again, editsToJson (clean)) && again.fine.isEmpty());
+        }
+
+        beginTest ("What the final check leaves for later goes on the mix sheet");
+        {
+            Check c;
+            const auto add = [&] (const char* id, const char* text, double from, double to, bool later)
+            {
+                c.points.push_back ({ id, text, {}, from, to, later, false });
+            };
+            add ("a", "Lead Vocal is far behind.", 10, 20, false);
+            add ("b", "Kick is too loud.", 0, 0, false);
+            add ("c", "Lead Vocal sinks. For later: ride it with automation.", 62, 70, true);
+            add ("d", "At 0:12, Bass covers Kick. For later: EQ.", 12, 20, true);
+            add ("e", "Bass has a DC offset. For later: a low cut.", 0, 0, true);
+            const juce::StringArray expected { "Around 1:02: Lead Vocal sinks. Ride it with automation.", "At 0:12, Bass covers Kick. EQ.", "Bass has a DC offset. A low cut." };
+            const auto notes = notesForLater ({ Check(), c });
+            expect (notes == expected, notes.joinIntoString (" | "));
+            expectEquals (pointsToLookAt (c, {}), 2);
+            expectEquals (pointsToLookAt (c, { "b", "c" }), 1);
+        }
+
+        beginTest ("Finding the DAWs on this computer");
+        freshBoth();
+        {
+            const auto places = dir.getChildFile ("start menu"), other = dir.getChildFile ("desktop");
+            for (auto* path : { "Studio One 6/Studio One 6.lnk", "Fender/Fender Studio Pro 8.lnk", "Fender/Uninstall Fender Studio Pro 8.lnk", "Fender/Studio Pro 9 Manual.lnk",
+                                "REAPER (x64)/REAPER (x64).lnk", "REAPER (x64)/REAPER (x64) (reset configuration).lnk", "Steinberg/Cubase 13.lnk", "Notes.txt" })
+            {
+                const auto file = places.getChildFile (path);
+                file.getParentDirectory().createDirectory();
+                file.replaceWithText ("x");
+            }
+            other.createDirectory();
+            other.getChildFile ("Studio One 7.lnk").replaceWithText ("x");
+            const auto found = findInstalledDaws ({ places, other, dir.getChildFile ("missing") });
+            expectEquals ((int) found.size(), 2);
+            if (found.size() == 2)
+            {
+                expect (found[0].id == "studio" && found[0].shortcut.getFileName() == "Fender Studio Pro 8.lnk", found[0].shortcut.getFileName());
+                expect (found[1].id == "reaper" && found[1].shortcut.getFileName() == "REAPER (x64).lnk", found[1].shortcut.getFileName());
+            }
         }
 
         beginTest ("The final check knows when it happens");

@@ -82,8 +82,30 @@ namespace look
 
     constexpr float glassRadius = 28.0f;
 
+    /** Signs for in a small circle of 20 pixels, or another size of it. */
+    void tick (juce::Graphics&, juce::Point<float> middle, float size, juce::Colour);
+    void exclamation (juce::Graphics&, juce::Point<float> middle, float size, juce::Colour);
+    void dash (juce::Graphics&, juce::Point<float> middle, float size, juce::Colour);
+
     /** Set while the window changes size: soft shapes that aren't ready yet are drawn plainly. */
     extern bool quick;
+
+    /** Keeps the scene of a component that fills the window, and draws it plainly while its size changes. */
+    class Backdrop final
+    {
+    public:
+        explicit Backdrop (juce::Component& c) : owner (c) {}
+        void draw (juce::Graphics&, const std::vector<juce::Rectangle<int>>& glass);
+        void forget()       { picture = {}; }
+
+    private:
+        juce::Component& owner;
+        juce::Image picture;
+        std::vector<juce::Rectangle<int>> panels;
+        juce::Rectangle<int> size;
+        float scale = 0;
+        juce::TimedCallback settle { [this] { settle.stopTimer(); quick = false; owner.repaint(); } };
+    };
 }
 
 class MixPrepLook final : public juce::LookAndFeel_V4

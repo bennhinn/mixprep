@@ -18,6 +18,20 @@ struct SideGains
     float leftFromRight = 0, rightFromLeft = 0;     // what each side gets of the other, when the width changes
 };
 
+/** Nothing comes through. */
+inline bool isOff (const SideGains& g)
+{
+    return juce::exactlyEqual (g.left, 0.0f) && juce::exactlyEqual (g.right, 0.0f)
+           && juce::exactlyEqual (g.leftFromRight, 0.0f) && juce::exactlyEqual (g.rightFromLeft, 0.0f);
+}
+
+/** Nothing changes. */
+inline bool isUnity (const SideGains& g)
+{
+    return juce::exactlyEqual (g.left, 1.0f) && juce::exactlyEqual (g.right, 1.0f)
+           && juce::exactlyEqual (g.leftFromRight, 0.0f) && juce::exactlyEqual (g.rightFromLeft, 0.0f);
+}
+
 /** The part of its own and of the other side that each side of a stereo stem gets. At width 1 that is
     all of its own and nothing of the other. */
 struct WidthShares
@@ -39,6 +53,9 @@ void clearMix (Session&);
 
 /** The bus a stem plays through: its place in the groups, and the last one for unsorted stems. */
 int busOf (const Session&, const StemFile&);
+
+/** "C" for the middle, "L30" for a bit to the left. */
+juce::String panText (float pan);
 
 /** "Drums" becomes "Drum Bus"; names such as "Keys" and "Bass" stay as they are. */
 juce::String busName (const juce::String& group);

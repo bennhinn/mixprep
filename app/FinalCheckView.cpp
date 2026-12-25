@@ -9,17 +9,6 @@ namespace
 {
     const juce::Colour red (0xffcf3a21), lilac (0xffd8b4ee);
 
-    void tick (Graphics& g, juce::Point<float> middle, float size, juce::Colour colour)
-    {
-        juce::Path p;
-        p.startNewSubPath (-4.5f, 0.5f);
-        p.lineTo (-1.2f, 3.8f);
-        p.lineTo (4.8f, -3.6f);
-        g.setColour (colour);
-        g.strokePath (p, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                      juce::AffineTransform::scale (size).translated (middle));
-    }
-
     void clock (Graphics& g, juce::Point<float> middle, float size, juce::Colour colour)
     {
         juce::Path p;
@@ -29,13 +18,6 @@ namespace
         g.setColour (colour);
         g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
                       juce::AffineTransform::scale (size).translated (middle));
-    }
-
-    void mark (Graphics& g, juce::Point<float> middle, float size, juce::Colour colour)
-    {
-        g.setColour (colour);
-        g.fillRoundedRectangle (Rectangle<float> (2.6f, 6.4f).withCentre (middle.translated (0, -1.9f * size)).withSizeKeepingCentre (2.6f * size, 6.4f * size), 1.3f * size);
-        g.fillEllipse (Rectangle<float> (3.0f * size, 3.0f * size).withCentre (middle.translated (0, 4.3f * size)));
     }
 }
 
@@ -125,7 +107,7 @@ void FinalCheckView::forgetChoice()
 
 int FinalCheckView::openIn (const Check& c) const
 {
-    return (int) std::count_if (c.points.begin(), c.points.end(), [this] (auto& p) { return ! p.later && ! isFine (p); });
+    return pointsToLookAt (c, fine);
 }
 
 bool FinalCheckView::hasLater (const Check& c)
@@ -285,16 +267,13 @@ void FinalCheckView::paint (Graphics& g)
         const bool needs = openIn (c) > 0, later = ! needs && hasLater (c), accepted = ! needs && ! later && ! c.points.empty(), skipped = c.state == Check::State::skipped;
         look::well (g, dot.toNearestInt(), dot.getWidth() / 2, skipped ? t.off : needs ? (c.state == Check::State::fix ? red : look::sun) : later ? lilac : accepted ? t.off : look::mint);
         if (needs)
-            mark (g, dot.getCentre(), size, c.state == Check::State::fix ? juce::Colours::white : look::ink);
+            look::exclamation (g, dot.getCentre(), size, c.state == Check::State::fix ? juce::Colours::white : look::ink);
         else if (later)
             clock (g, dot.getCentre(), size, look::ink);
         else if (skipped)
-        {
-            g.setColour (t.soft);
-            g.fillRoundedRectangle (Rectangle<float> (8.0f * size, 2.2f * size).withCentre (dot.getCentre()), 1.1f * size);
-        }
+            look::dash (g, dot.getCentre(), size, t.soft);
         else
-            tick (g, dot.getCentre(), size, accepted ? t.text : look::ink);
+            look::tick (g, dot.getCentre(), size, accepted ? t.text : look::ink);
         r.removeFromLeft (8);
         g.setFont (look::font (14.0f, true));
         const auto value = later ? String ("For later") : needs && c.value.containsOnly ("0123456789") ? String (openIn (c)) : c.value;
@@ -314,7 +293,7 @@ void FinalCheckView::paint (Graphics& g)
     else
         text = silent ? checks[(size_t) CheckKind::headroom].text
                       : std::any_of (checks.begin(), checks.end(), hasLater)
-                            ? "There is nothing left to do here. What says \"For later\" is for EQ, compression or automation in Studio Pro. Listen to the whole song once more before you export."
+                            ? "There is nothing left to do here. What says \"For later\" is for EQ, compression or automation in your DAW. Listen to the whole song once more before you export."
                             : "Everything is ready for mixing with plug-ins. Listen to the whole song once more before you export: your ears decide.";
     g.setFont (look::font (14.0f));
     g.setColour (t.text);

@@ -622,7 +622,7 @@ namespace
             p.later = true;         // a fader would take away the rest of the sound as well
             p.id = idOf ("crowded", mix.pathsOf (loudest));
             p.stems = mix.pathsOf (loudest);
-            p.text << "More of the low end comes from " << listed (namesOf (loudest)) << " than from the kick and the bass. For later: if that isn't on purpose, a low cut in Studio Pro makes room.";
+            p.text << "More of the low end comes from " << listed (namesOf (loudest)) << " than from the kick and the bass. For later: if that isn't on purpose, a low cut makes room.";
             mix.placeAtMost (p, other);
             c.points.push_back (p);
         }
@@ -808,7 +808,7 @@ namespace
                             Note { "clipping", " was clipped when it was recorded or exported. A fader can't repair that, so listen to it alone.", " were clipped when they were recorded or exported. A fader can't repair that, so listen to them alone." },
                             Note { "silent", " is silent from start to end, so you may not need it.", " are silent from start to end, so you may not need them." },
                             Note { "duplicate", " has the same audio as another stem, which makes that part louder. Mute one of them.", " have the same audio as other stems, which makes those parts louder. Mute the extra ones." },
-                            Note { "dc_offset", " has a DC offset. For later: a low cut in Studio Pro removes it.", " have a DC offset. For later: a low cut in Studio Pro removes it." } })
+                            Note { "dc_offset", " has a DC offset. For later: a low cut removes it.", " have a DC offset. For later: a low cut removes it." } })
             if (const auto [paths, names] = collect ([&] (auto& s)
                 {
                     return ! s.mix.mute && std::any_of (s.issues.begin(), s.issues.end(), [&] (auto& i) { return i.code == note.code; });
@@ -833,6 +833,26 @@ double usualVocalLevel (Genre genre)
     // A balance to start from. Lead vocal against everything else in finished songs, after K. Gerdes and K. Siedenburg, "Lead-vocal level in
     // recordings of popular music 1946-2020": about 1 dB above since 1975, around 0 for rock, and below that for metal.
     return genre == Genre::metal ? -2.0 : genre == Genre::rock ? 0.0 : 1.0;
+}
+
+int pointsToLookAt (const Check& c, const juce::StringArray& fine)
+{
+    return (int) std::count_if (c.points.begin(), c.points.end(), [&] (auto& p) { return ! p.later && ! fine.contains (p.id); });
+}
+
+juce::StringArray notesForLater (const std::vector<Check>& checks)
+{
+    juce::StringArray notes;
+    for (auto& c : checks)
+        for (auto& p : c.points)
+            if (p.later)
+            {
+                const juce::String later (" For later: ");
+                const auto todo = p.text.fromFirstOccurrenceOf (later, false, false);
+                notes.add ((p.to > p.from && ! p.text.startsWith ("At ") ? "Around " + formatTime (p.from) + ": " : juce::String())
+                           + p.text.upToFirstOccurrenceOf (later, false, false) + " " + todo.substring (0, 1).toUpperCase() + todo.substring (1));
+            }
+    return notes;
 }
 
 std::vector<Check> checkMix (const Session& session, const MixMeasurement& measured, const LevelTargets& targets)

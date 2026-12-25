@@ -40,12 +40,6 @@ namespace
         return (rounded > 0 ? "+" : rounded < 0 ? String (juce::CharPointer_UTF8 ("\xe2\x88\x92")) : String()) + String (std::abs (rounded), 1);
     }
 
-    String panText (float pan)
-    {
-        const auto amount = juce::roundToInt (std::abs (pan) * 100.0f);
-        return amount == 0 ? String ("C") : (pan < 0 ? "L" : "R") + String (amount);
-    }
-
     float decibelsOf (double squared)  { return squared > 1.0e-10 ? (float) (10.0 * std::log10 (squared)) : -100.0f; }
 
     String letterO()  { return juce::CharPointer_UTF8 ("\xc3\x98"); }

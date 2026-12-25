@@ -98,6 +98,78 @@ String makeTextReport (const Session& session, bool useColour)
     return out;
 }
 
+static String faderText (float dB)
+{
+    return dB <= faderOff ? String ("off") : (dB >= 0.05f ? "+" : "") + String (std::abs (dB) < 0.05f ? 0.0f : dB, 1);
+}
+
+/** In lines that can be read without scrolling sideways. */
+static String wrapped (const String& text, const String& first, const String& others, int width = 92)
+{
+    String out, line = first;
+    bool empty = true;
+    for (auto& word : juce::StringArray::fromTokens (text, " ", {}))
+    {
+        if (! empty && line.length() + 1 + word.length() > width)
+        {
+            out << line << "\n";
+            line = others;
+            empty = true;
+        }
+        line << (empty ? "" : " ") << word;
+        empty = false;
+    }
+    return out + line + "\n";
+}
+
+String makeMixSheet (const Session& session, const ExportResult& result, const juce::StringArray& notes)
+{
+    int width = 24;
+    for (auto& f : result.files)
+        width = juce::jmax (width, f.fileName.fromLastOccurrenceOf ("/", false, false).length() + 2);
+
+    String out;
+    out << "Mix sheet: " << session.folder.getFileName() << "\n"
+        << "Made with MixPrep " << MIXPREP_VERSION << " on " << juce::Time::getCurrentTime().toString (true, false) << "\n\n"
+        << "Every stem starts at zero, so put them all at the very start of your song.\n"
+        << wrapped (result.printedMix ? "Everything below is in the audio already. Leave the faders at 0 and the pans in the middle to hear this mix."
+                    : result.songFile != juce::File() || result.songFileError.isNotEmpty()
+                        ? "Trims, polarity and width are in the audio already. The faders, pans and mutes below are in the song file too."
+                        : "Trims, polarity and width are in the audio already. Set the faders, pans and mutes below by hand.", {}, {});
+
+    const auto row = [&] (const String& name, const String& fader, const String& pan, const String& note)
+    {
+        out << (name.paddedRight (' ', width) + fader.paddedLeft (' ', 8) + pan.paddedLeft (' ', 8) + (note.isEmpty() ? String() : "    " + note)).trimEnd() << "\n";
+    };
+    out << "\n";
+    row ({}, "Fader", "Pan", {});
+    row ("Main", faderText (session.mainFader), {}, {});
+    String group;
+    bool first = true;
+    for (auto& f : result.files)
+    {
+        if (f.error.isNotEmpty())
+            continue;
+        const auto& s = *f.stem;
+        if (std::exchange (first, false) || s.name.group != group)
+        {
+            group = s.name.group;
+            const auto found = session.buses.find (group);
+            const auto bus = found != session.buses.end() ? found->second : BusSettings();
+            out << "\n";
+            row (busName (group), faderText (bus.fader), {}, bus.mute ? "muted" : "");
+        }
+        row ("  " + f.fileName.fromLastOccurrenceOf ("/", false, false), faderText (s.mix.fader), panText (s.mix.pan), f.off ? "muted, in the folder \"Muted\"" : s.mix.mute ? "muted" : "");
+    }
+    if (! notes.isEmpty())
+    {
+        out << "\nFor later, with plug-ins\n";
+        for (auto& n : notes)
+            out << wrapped (n, "  - ", "    ");
+    }
+    return out;
+}
+
 String makeExportReport (const Session& session, const ExportResult& result)
 {
     int width = 0, copied = 0;
@@ -116,9 +188,17 @@ String makeExportReport (const Session& session, const ExportResult& result)
     if (failed > 0)
         out << ", " << failed << " FAILED";
     if (result.songFile != juce::File())
-        out << ".\nSong file with folder tracks: " << result.songFile.getFileName();
+        out << (result.songFile.hasFileExtension ("rpp") ? ".\nSong file for Reaper: " : ".\nSong file with folder tracks: ") << result.songFile.getFileName();
     else if (result.songFileError.isNotEmpty())
         out << ".\nSONG FILE NOT MADE: " << result.songFileError;
+    if (result.roughMix != juce::File())
+        out << ".\nRough mix: " << result.roughMix.getFileName();
+    else if (result.roughMixError.isNotEmpty())
+        out << ".\nROUGH MIX NOT MADE: " << result.roughMixError;
+    if (result.mixSheet != juce::File())
+        out << ".\nMix sheet: " << result.mixSheet.getFileName();
+    if (result.printedMix)
+        out << ".\nThe mix is in the audio: with every fader at 0, the stems add up to it";
     out << ".\nEvery exported file keeps the start point and length of its original.\n";
 
     String heading;
@@ -140,6 +220,10 @@ String makeExportReport (const Session& session, const ExportResult& result)
         }
         if (f.madeMono)
             line ("Changed: stereo to mono (both sides were the same)");
+        if (f.printed)
+            line ("Changed: fader " + faderText (f.stem->mix.fader) + (f.stem->mix.fader > faderOff ? " dB" : "") + " and pan " + panText (f.stem->mix.pan) + " are in the audio, with its bus and Main, as 32-bit float");
+        if (f.off)
+            line ("Muted in the mix, so it is in a folder of its own, without its fader and pan");
         if (! juce::exactlyEqual (f.trim, 0.0f))
             line ("Changed: trimmed by " + String (f.trim, 1) + " dB, and saved as 32-bit float so nothing is lost");
         if (f.changesWidth())

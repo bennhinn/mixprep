@@ -26,6 +26,9 @@ static const char* const usage =
     "      --to <folder>           where to export (default: next to the stems)\n"
     "      --song                  also make a .dawproject song file with folder tracks, for\n"
     "                              Studio One 6.5+, Fender Studio Pro, Cubase 14 and Bitwig\n"
+    "      --reaper                also make a song file for Reaper\n"
+    "      --rough-mix             also write the stems together as one stereo file\n"
+    "      --mix-sheet             also write down where every fader, pan and mute is\n"
     "      --flat                  one folder for everything, instead of one per group\n"
     "      --no-buses              leave the group buses out of the song file\n"
     "      --mono                  turn stereo files with two identical sides into mono\n"
@@ -99,13 +102,19 @@ static int process (Mode mode, const juce::StringArray& args)
     for (int i = 0; i < args.size(); ++i)
     {
         const auto& a = args[i];
-        if (mode != Mode::exportNow && (a == "--to" || a == "--song" || a == "--flat" || a == "--no-buses" || a == "--mono" || a == "--mute-gaps"))
+        if (mode != Mode::exportNow && (a == "--to" || a == "--song" || a == "--reaper" || a == "--rough-mix" || a == "--mix-sheet" || a == "--flat" || a == "--no-buses" || a == "--mono" || a == "--mute-gaps"))
             return fail (a + " only works with: mixprep export");
 
         if (a == "--no-subfolders")
             scanOptions.includeSubfolders = false;
         else if (a == "--song")
             exportOptions.songFile = true;
+        else if (a == "--reaper")
+            exportOptions.reaperFile = true;
+        else if (a == "--rough-mix")
+            exportOptions.roughMix = true;
+        else if (a == "--mix-sheet")
+            exportOptions.mixSheet = true;
         else if (a == "--no-buses")
             exportOptions.groupBuses = false;
         else if (a == "--flat")
@@ -142,6 +151,8 @@ static int process (Mode mode, const juce::StringArray& args)
             folder = cwd.getChildFile (a);
     }
 
+    if (exportOptions.songFile && exportOptions.reaperFile)
+        return fail ("choose one kind of song file: --song or --reaper");
     if (folder == juce::File())
         return fail ("which folder? Try: mixprep scan \"path/to/stems\"");
     if (! folder.isDirectory())
@@ -223,7 +234,7 @@ static int process (Mode mode, const juce::StringArray& args)
                    + "Details are in \"MixPrep report.txt\" there.\n");
     if (result.previousInUse)
         print (stdout, "\nNOTE: the previous export couldn't be replaced because one of its files is open.\n"
-                       "Close Studio One and export again to replace it. For now, this export has its own folder (above).\n");
+                       "Close your DAW and export again to replace it. For now, this export has its own folder (above).\n");
     else if (result.folder != destination)
         print (stdout, "\nNOTE: this export is incomplete, so the previous one was kept and this one has its own folder (above).\n");
 
@@ -233,6 +244,8 @@ static int process (Mode mode, const juce::StringArray& args)
    #endif
     if (result.songFileError.isNotEmpty())
         print (stdout, "SONG FILE NOT MADE: " + result.songFileError + "\n");
+    if (result.roughMixError.isNotEmpty())
+        print (stdout, "ROUGH MIX NOT MADE: " + result.roughMixError + "\n");
     return result.succeeded() ? 0 : 1;
 }
 

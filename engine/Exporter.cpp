@@ -1,6 +1,6 @@
 #include "Exporter.h"
 #include "AudioFile.h"
-#include "Mix.h"
+#include "Compare.h"
 #include "Report.h"
 #include "SongFile.h"
 #include <cmath>
@@ -23,17 +23,19 @@ namespace
     /** One block of samples exactly as stored: left-aligned integers, or float bits. */
     struct RawBlock
     {
-        explicit RawBlock (int channels) : data ((size_t) channels, std::vector<int> (blockSize))
+        /** It can hold more channels than are read. */
+        explicit RawBlock (int channels, int held = 0) : data ((size_t) juce::jmax (channels, held), std::vector<int> (blockSize)), numToRead (channels)
         {
             for (auto& d : data)
                 pointers.push_back (d.data());
         }
         bool read (juce::AudioFormatReader& r, int64 pos, int n)
         {
-            return r.read (pointers.data(), (int) pointers.size(), pos, n, false);
+            return r.read (pointers.data(), numToRead, pos, n, false);
         }
         std::vector<std::vector<int>> data;
         std::vector<int*> pointers;
+        int numToRead;
     };
 
     float asFloat (int bits)    { float f; std::memcpy (&f, &bits, sizeof (f)); return f; }
@@ -69,11 +71,30 @@ namespace
         float gain;
     };
 
-    /** Trim, polarity and width for a whole block. Writing and checking both use this. */
-    void applyLevels (const ExportedFile& job, std::vector<std::vector<int>>& data, int channels, int n, bool isFloat)
+    /** The same, with everything else the mix does. Two channels may come out of one. */
+    void applyMix (const SideGains& g, std::vector<std::vector<int>>& data, int from, int to, int n, bool isFloat)
+    {
+        const auto value = [isFloat] (int raw) { return isFloat ? asFloat (raw) : (float) ((double) raw / 2147483648.0); };
+        for (size_t i = 0; i < (size_t) n; ++i)
+        {
+            const float left = value (data[0][i]), right = from > 1 ? value (data[1][i]) : left;
+            data[0][i] = asBits (left * g.left + right * g.leftFromRight + 0.0f);
+            if (to > 1)
+                data[1][i] = asBits (right * g.right + left * g.rightFromLeft + 0.0f);
+            // The mixer only plays the first two. The rest follows along.
+            for (int c = 2; c < to; ++c)
+                data[(size_t) c][i] = asBits (value (data[(size_t) c][i]) * (std::abs (g.left) > std::abs (g.right) ? g.left : g.right) + 0.0f);
+        }
+    }
+
+    /** Trim, polarity and width for a whole block, or all of the mix. Writing and checking both use this. */
+    void applyLevels (const ExportedFile& job, std::vector<std::vector<int>>& data, int sourceChannels, int n, bool isFloat)
     {
         if (! job.changesLevel())
             return;
+        const auto channels = job.channelsFrom (sourceChannels);
+        if (job.printed)
+            return applyMix (*job.printed, data, sourceChannels, channels, n, isFloat);
         for (int c = 0; c < channels; ++c)
         {
             const Level level (job, c, isFloat);
@@ -146,7 +167,7 @@ namespace
 
     String writeProcessed (juce::AudioFormatReader& reader, const File& to, const ExportedFile& job)
     {
-        const auto inChannels = (int) reader.numChannels, outChannels = job.madeMono ? 1 : inChannels;
+        const auto inChannels = (int) reader.numChannels, outChannels = job.channelsFrom (inChannels);
         const auto bits = (int) reader.bitsPerSample;
         const auto length = reader.lengthInSamples;
         const auto fade = (int64) (reader.sampleRate * fadeSeconds);
@@ -177,7 +198,7 @@ namespace
         if (writer == nullptr)
             return cantWrite;
 
-        RawBlock block (inChannels);
+        RawBlock block (inChannels, outChannels);
         for (int64 pos = 0; pos < length; pos += blockSize)
         {
             const auto n = (int) juce::jmin ((int64) blockSize, length - pos);
@@ -189,12 +210,12 @@ namespace
                 for (int i = first; i < last; ++i)
                 {
                     const auto gain = gapGain (g, pos + i, length, fade);
-                    for (int c = 0; c < outChannels; ++c)
+                    for (int c = 0; c < inChannels; ++c)
                         block.data[(size_t) c][(size_t) i] = scaleSample (block.data[(size_t) c][(size_t) i], gain, isFloat, bits);
                 }
             });
 
-            applyLevels (job, block.data, outChannels, n, isFloat);
+            applyLevels (job, block.data, inChannels, n, isFloat);
 
             std::vector<const int*> out (block.pointers.begin(), block.pointers.begin() + outChannels);
             out.push_back (nullptr);
@@ -208,7 +229,7 @@ namespace
     String checkProcessed (juce::AudioFormatReader& source, const File& written, const ExportedFile& job)
     {
         const Reader result (juce::WavAudioFormat().createReaderFor (std::make_unique<LargeReads> (written).release(), true));
-        const auto outChannels = job.madeMono ? 1 : (int) source.numChannels;
+        const auto inChannels = (int) source.numChannels, outChannels = job.channelsFrom (inChannels);
         const bool trimmed = job.becomesFloat();
 
         if (result == nullptr || result->lengthInSamples != source.lengthInSamples
@@ -217,7 +238,7 @@ namespace
             || ! juce::approximatelyEqual (result->sampleRate, source.sampleRate))
             return "The new file didn't match the original's length or format";
 
-        RawBlock before ((int) source.numChannels), after (outChannels);
+        RawBlock before (inChannels, outChannels), after (outChannels);
         for (int64 pos = 0; pos < source.lengthInSamples; pos += blockSize)
         {
             const auto n = (int) juce::jmin ((int64) blockSize, source.lengthInSamples - pos);
@@ -231,7 +252,7 @@ namespace
                     for (auto& channel : block->data)
                         std::fill (channel.begin() + first, channel.begin() + last, 0);
             });
-            applyLevels (job, before.data, outChannels, n, source.usesFloatingPointData);
+            applyLevels (job, before.data, inChannels, n, source.usesFloatingPointData);
             for (size_t c = 0; c < (size_t) outChannels; ++c)
             {
                 const auto& expected = before.data[c];
@@ -247,6 +268,9 @@ namespace
 
     constexpr const char* reportName = "MixPrep report.txt";
     constexpr const char* workMarker = "MixPrep is working here.txt";
+    constexpr const char* mutedFolder = "Muted";
+    constexpr const char* roughMixName = "Rough mix.wav";
+    constexpr const char* mixSheetName = "Mix sheet.txt";
 
     /** What an earlier export put in this folder, according to its own report. */
     juce::StringArray listPreviousExport (const File& folder)
@@ -260,15 +284,16 @@ namespace
         files.add (reportName);
         for (auto& line : lines)
         {
-            const String song ("Song file with folder tracks: ");
-            if (line.startsWith (song))
-                files.add (line.fromFirstOccurrenceOf (song, false, false).trimCharactersAtEnd ("."));
-            else if (line.startsWith ("  ") && line.substring (2, 3).containsOnly ("0123456789") && line.contains ("   from "))
+            for (auto* kind : { "Song file with folder tracks: ", "Song file for Reaper: ", "Rough mix: ", "Mix sheet: " })
+                if (line.startsWith (kind))
+                    files.add (line.fromFirstOccurrenceOf (kind, false, false).trimCharactersAtEnd ("."));
+            if (line.startsWith ("  ") && line.contains ("   from ") && (line.substring (2, 3).containsOnly ("0123456789") || line.startsWith (String ("  ") + mutedFolder + "/")))
                 files.add (line.upToFirstOccurrenceOf ("   from ", false, false).trim());
         }
         // The song name loses its full stop above, so this only needs to guard against odd paths.
         for (int i = files.size(); --i >= 0;)
-            if (files[i].contains ("..") || ! folder.getChildFile (files[i]).isAChildOf (folder))
+            if (files[i].contains ("..") || ! folder.getChildFile (files[i]).isAChildOf (folder)
+                || (files[i].endsWith (".rpp") && isSavedInReaper (folder.getChildFile (files[i]))))
                 files.remove (i);
         return files;
     }
@@ -360,20 +385,35 @@ namespace
                 return f;
     }
 
-    ExportedFile exportFile (const StemFile& stem, const File& folder, const String& subfolder, const ExportOptions& options, juce::AudioFormatManager& formats)
+    /** With Main all the way down everything would be silent, and nobody means to export that. */
+    std::vector<SideGains> gainsForExport (const Session& session)
+    {
+        if (session.mainFader > faderOff)
+            return gainsInMix (session);
+        auto other = session;
+        other.mainFader = 0;
+        return gainsInMix (other);
+    }
+
+    /** inMix: everything the mix does to it, when that is to be printed. */
+    ExportedFile exportFile (const StemFile& stem, const File& folder, const String& subfolder, std::optional<SideGains> inMix, const ExportOptions& options, juce::AudioFormatManager& formats)
     {
         ExportedFile job;
         job.stem = &stem;
-        job.fileName = subfolder + stem.proposedFileName;
+        job.off = inMix && isOff (*inMix);
+        job.fileName = (job.off ? String (mutedFolder) + "/" : subfolder) + stem.proposedFileName;
+        if (job.off || (inMix && isUnity (*inMix)) || stem.audio.isSilent())
+            inMix.reset();
 
         const bool silent = stem.audio.isSilent();
         const bool flipLeft = stem.mix.flipLeft && ! silent, flipRight = stem.audio.channels == 2 && stem.mix.flipRight && ! silent;
         const auto trim = silent ? 0.0f : stem.mix.trim;
         // With the same audio on both sides, there is no width to change.
         const auto width = silent || stem.audio.channels != 2 || (stem.audio.stereo == StereoKind::identical && flipLeft == flipRight) ? 1.0f : stem.mix.width;
-        const bool wantsLevel = flipLeft || flipRight || ! juce::exactlyEqual (trim, 0.0f) || ! juce::exactlyEqual (width, 1.0f);
-        // With one side upside down, the two aren't the same any more.
-        const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical && flipLeft == flipRight;
+        const bool wantsLevel = inMix || flipLeft || flipRight || ! juce::exactlyEqual (trim, 0.0f) || ! juce::exactlyEqual (width, 1.0f);
+        // With one side upside down, or louder than the other, the two aren't the same any more.
+        const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical && flipLeft == flipRight
+                               && (! inMix || std::abs (inMix->left + inMix->leftFromRight - inMix->right - inMix->rightFromLeft) < 1.0e-6f);
         const bool wantsMute = options.muteGaps && ! stem.audio.isSilent();
 
         if (wantsMono || wantsMute || wantsLevel)
@@ -400,6 +440,7 @@ namespace
             job.width = width;
             job.flippedLeft = flipLeft;
             job.flippedRight = flipRight;
+            job.printed = inMix;
 
             if (! job.isExactCopy())
             {
@@ -420,6 +461,7 @@ namespace
                 job.trim = 0;
                 job.width = 1;
                 job.flippedLeft = job.flippedRight = false;
+                job.printed.reset();
             }
         }
 
@@ -456,14 +498,17 @@ ExportResult exportSession (const Session& session, const File& destination, con
 
     int total = 0;
     int64 bytes = 0;
+    double longest = 0;
+    const bool print = options.printMix && ! options.songFile && ! options.reaperFile;
     for (auto& s : session.files)
         if (s.number > 0)
         {
             ++total;
             // A FLAC or MP3 can grow when it is saved as WAV.
             // Trimmed files are 32-bit, and so are those with another width.
-            const auto bits = juce::exactlyEqual (s.mix.trim, 0.0f) && juce::exactlyEqual (s.mix.width, 1.0f) ? s.audio.bitDepth : 32;
-            bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * s.audio.channels * bits / 8);
+            const auto bits = ! print && juce::exactlyEqual (s.mix.trim, 0.0f) && juce::exactlyEqual (s.mix.width, 1.0f) ? s.audio.bitDepth : 32;
+            bytes += juce::jmax (s.file.getSize(), s.audio.lengthInSamples * (print ? juce::jmax (2, s.audio.channels) : s.audio.channels) * bits / 8);
+            longest = juce::jmax (longest, s.audio.seconds());
         }
     if (total == 0)
     {
@@ -484,6 +529,8 @@ ExportResult exportSession (const Session& session, const File& destination, con
 
     if (options.songFile)
         bytes *= 2;     // it holds its own copy of the audio
+    if (options.roughMix)
+        bytes += (int64) (longest * rateOfMix (session)) * 2 * (int64) sizeof (float);
     if (const auto space = finished.getBytesFreeOnVolume(); space > 0 && space < bytes)
     {
         removeWorkFolder (work);
@@ -505,6 +552,10 @@ ExportResult exportSession (const Session& session, const File& destination, con
         result.error = "Stopped. Nothing was exported";
         return true;
     };
+    // Steps: the stems, a few for the mix, and the stems again for a song file.
+    const auto mixSteps = options.roughMix ? juce::jmax (1, total / 4) : 0, steps = total + mixSteps + (options.songFile ? total : 0);
+    result.printedMix = print;
+    const auto inMix = print || options.roughMix ? gainsForExport (session) : std::vector<SideGains>();
     String group, subfolder;
     int folderNumber = 0;
     for (auto& s : session.files)
@@ -513,24 +564,64 @@ ExportResult exportSession (const Session& session, const File& destination, con
             if (stopIfAsked())
                 return result;
             if (options.onProgress)
-                options.onProgress ((int) result.files.size(), options.songFile ? total * 2 : total, s.proposedFileName);
+                options.onProgress ((int) result.files.size(), steps, s.proposedFileName);
 
-            if (options.groupFolders && (folderNumber == 0 || s.name.group != group))
+            std::optional<SideGains> own;
+            if (print)
+                own = inMix[(size_t) (&s - session.files.data())];
+            if (own && isOff (*own))
+                finished.getChildFile (mutedFolder).createDirectory();
+            else if (options.groupFolders && (folderNumber == 0 || s.name.group != group))
             {
                 group = s.name.group;
                 const auto name = File::createLegalFileName (group.isEmpty() ? String ("Unsorted") : group);
                 subfolder = String (++folderNumber).paddedLeft ('0', 2) + " " + name + "/";
                 finished.getChildFile (subfolder.dropLastCharacters (1)).createDirectory();
             }
-            result.files.push_back (exportFile (s, finished, subfolder, options, formats));
+            result.files.push_back (exportFile (s, finished, subfolder, own, options, formats));
         }
 
-    const auto songName = File::createLegalFileName (session.folder.getFileName()) + ".dawproject";
-    if (options.songFile)
+    if (options.roughMix)
     {
-        result.songFileError = writeSongFile (session, result, finished.getChildFile (songName), options);
+        result.roughMixError = result.numFailed() > 0 ? String ("Not every stem could be read")
+                                                      : writeMix (session, inMix, finished.getChildFile (roughMixName), [&] (double done)
+        {
+            if (options.onProgress)
+                options.onProgress (total + juce::jmin (mixSteps - 1, (int) (done * mixSteps)), steps, "rough mix");
+        }, options.shouldStop);
         if (stopIfAsked())
             return result;
+        if (result.roughMixError.isNotEmpty())
+            finished.getChildFile (roughMixName).deleteFile();
+    }
+
+    const auto song = File::createLegalFileName (session.folder.getFileName());
+    auto songName = song + (options.songFile ? ".dawproject" : ".rpp");
+    if (options.reaperFile)     // somebody's work in Reaper is never replaced
+        for (int n = 2; isSavedInReaper (destination.getChildFile (songName)); ++n)
+            songName = song + " " + String (n) + ".rpp";
+    if (options.songFile)
+    {
+        auto own = options;
+        own.onProgress = [&] (int done, int, const String& name)
+        {
+            if (options.onProgress)
+                options.onProgress (total + mixSteps + done, steps, name);
+        };
+        result.songFileError = writeSongFile (session, result, finished.getChildFile (songName), own);
+        if (stopIfAsked())
+            return result;
+    }
+    else if (options.reaperFile)
+        result.songFileError = writeReaperFile (session, result, finished.getChildFile (songName));
+
+    if (options.mixSheet && ! finished.getChildFile (mixSheetName).replaceWithText (makeMixSheet (session, result, options.notes), false, false, "\r\n"))
+    {
+        removeWorkFolder (work);
+        result.files.clear();
+        result.folder = destination;
+        result.error = "The mix sheet couldn't be written; check that the drive isn't full";
+        return result;
     }
 
     // An incomplete export doesn't push out a complete one.
@@ -551,8 +642,12 @@ ExportResult exportSession (const Session& session, const File& destination, con
     }
     removeWorkFolder (work);
 
-    if (options.songFile && result.songFileError.isEmpty())
+    if ((options.songFile || options.reaperFile) && result.songFileError.isEmpty())
         result.songFile = result.folder.getChildFile (songName);
+    if (options.roughMix && result.roughMixError.isEmpty())
+        result.roughMix = result.folder.getChildFile (roughMixName);
+    if (options.mixSheet)
+        result.mixSheet = result.folder.getChildFile (mixSheetName);
     result.folder.getChildFile (reportName).replaceWithText (makeExportReport (session, result), false, false, "\r\n");
     return result;
 }

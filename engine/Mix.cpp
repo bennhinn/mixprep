@@ -58,6 +58,12 @@ int busOf (const Session& session, const StemFile& s)
     return g < 0 ? session.groups.size() : g;
 }
 
+juce::String panText (float pan)
+{
+    const auto amount = juce::roundToInt (std::abs (pan) * 100.0f);
+    return amount == 0 ? juce::String ("C") : (pan < 0 ? "L" : "R") + juce::String (amount);
+}
+
 juce::String busName (const juce::String& group)
 {
     static const juce::StringArray plurals { "Drums", "Guitars", "Synths", "Vocals" };

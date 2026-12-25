@@ -16,4 +16,10 @@ juce::String groupColour (int groupIndex);
     When options.shouldStop returns true it gives up and returns an error. */
 juce::String writeSongFile (const Session&, const ExportResult&, const juce::File& destination, const ExportOptions&);
 
+/** The same as a .rpp project for Reaper, which plays the exported stems from the folder it is in. Every group
+    is a folder track, which is also its bus. Items stay where they are when the tempo changes. */
+juce::String writeReaperFile (const Session&, const ExportResult&, const juce::File& destination);
+/** Reaper has saved something over it since then. False when there is no file. */
+bool isSavedInReaper (const juce::File&);
+
 } // namespace mixprep

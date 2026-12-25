@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <complex>
+#include <cstring>
 #include <thread>
 
 #if defined (__SSE__) || defined (_M_X64)
@@ -313,49 +314,45 @@ std::vector<SideGains> gainsInMix (const Session& session, bool original)
     return all;
 }
 
-MixMeasurement measureMix (const Session& session, bool original, const std::function<void (double)>& onProgress,
-                           const std::function<bool()>& shouldStop, const std::function<int()>& numThreads)
+double rateOfMix (const Session& session)  { return session.usualSampleRate > 0 ? session.usualSampleRate : 48000.0; }
+
+bool addUp (const Session& session, const std::vector<SideGains>& gains, const AddingUp& to)
 {
     constexpr int blockSize = 65536;
     struct Reading
     {
         std::unique_ptr<PlaybackSource> source;
-        std::unique_ptr<SoundMeter> meter;
         juce::AudioBuffer<float> block;
         juce::int64 length = 0;
     };
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
-    const auto rate = session.usualSampleRate > 0 ? session.usualSampleRate : 48000.0;
 
-    MixMeasurement result;
-    result.gains = gainsInMix (session, original);
     std::vector<Reading> all (session.files.size());
     juce::int64 length = 0;
     for (size_t i = 0; i < all.size(); ++i)
     {
-        auto& s = session.files[i];
-        result.stems.push_back ({ s.relativePath, s.name.cleanName, {} });
-        if (! s.audio.readable || s.audio.isSilent())
+        const auto& s = session.files[i];
+        if (! s.audio.readable || s.audio.isSilent() || (! to.onStem && isOff (gains[i])))
             continue;
         auto reader = openAudioFile (s.file, formats);
         if (reader == nullptr)
             continue;
         auto& r = all[i];
         r.source = std::make_unique<PlaybackSource> (std::move (reader));
-        r.source->prepareToPlay (blockSize, rate);
-        r.meter = std::make_unique<SoundMeter> (rate);
+        r.source->prepareToPlay (blockSize, to.rate);
         r.length = r.source->getTotalLength();
         r.block.setSize (2, blockSize);
         length = juce::jmax (length, r.length);
     }
+    if (to.onStart)
+        to.onStart (length);
 
-    SoundMeter together (rate);
     juce::AudioBuffer<float> sum (2, blockSize);
     for (juce::int64 pos = 0; pos < length; pos += blockSize)
     {
-        if (shouldStop && shouldStop())
-            return {};
+        if (to.shouldStop && to.shouldStop())
+            return false;
         const auto n = (int) juce::jmin ((juce::int64) blockSize, length - pos);
         std::atomic<size_t> next { 0 };
         std::atomic<bool> stopped { false };
@@ -364,31 +361,32 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
             for (auto i = next++; i < all.size(); i = next++)
                 if (auto& r = all[i]; pos < r.length)
                 {
-                    if (stopped || (shouldStop && shouldStop()))
+                    if (stopped || (to.shouldStop && to.shouldStop()))
                     {
                         stopped = true;
                         return;
                     }
                     const auto own = (int) juce::jmin ((juce::int64) n, r.length - pos);
                     r.source->getNextAudioBlock ({ &r.block, 0, own });
-                    r.meter->push (r.block.getReadPointer (0), r.block.getReadPointer (1), own);
+                    if (to.onStem)
+                        to.onStem (i, r.block, own);
                 }
         };
         std::vector<std::thread> helpers;
-        for (int t = juce::jlimit (1, 8, numThreads ? numThreads() : (int) std::thread::hardware_concurrency()); --t > 0;)
+        for (int t = juce::jlimit (1, 8, to.numThreads ? to.numThreads() : (int) std::thread::hardware_concurrency()); --t > 0;)
             helpers.emplace_back (work);
         work();
         for (auto& h : helpers)
             h.join();
         if (stopped)
-            return {};
+            return false;
 
         sum.clear();
         for (size_t i = 0; i < all.size(); ++i)
             if (pos < all[i].length)
             {
                 const auto own = (int) juce::jmin ((juce::int64) n, all[i].length - pos);
-                const auto& g = result.gains[i];
+                const auto& g = gains[i];
                 sum.addFrom (0, 0, all[i].block, 0, 0, own, g.left);
                 sum.addFrom (1, 0, all[i].block, 1, 0, own, g.right);
                 if (! juce::exactlyEqual (g.leftFromRight, 0.0f) || ! juce::exactlyEqual (g.rightFromLeft, 0.0f))
@@ -397,13 +395,113 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
                     sum.addFrom (1, 0, all[i].block, 0, 0, own, g.rightFromLeft);
                 }
             }
-        together.push (sum.getReadPointer (0), sum.getReadPointer (1), n);
-        if (onProgress)
-            onProgress ((double) (pos + n) / (double) length);
+        if (! to.onSum (sum, n))
+            return false;
+        if (to.onProgress)
+            to.onProgress ((double) (pos + n) / (double) length);
     }
-    for (size_t i = 0; i < all.size(); ++i)
-        if (all[i].meter != nullptr)
-            result.stems[i].map = all[i].meter->finish();
+    return true;
+}
+
+juce::String writeMix (const Session& session, const std::vector<SideGains>& gains, const juce::File& file, const std::function<void (double)>& onProgress, const std::function<bool()>& shouldStop)
+{
+    const juce::String cantWrite ("It couldn't be written; check that the drive isn't full");
+    AddingUp mix;
+    mix.rate = rateOfMix (session);
+    mix.shouldStop = shouldStop;
+    mix.onProgress = onProgress;
+
+    // Two sums over every sample, one of them going up with its place, so nothing can change or move without being seen.
+    struct Trace
+    {
+        void add (const juce::AudioBuffer<float>& b, int num)
+        {
+            for (int i = 0; i < num; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    juce::uint32 bits;
+                    const auto value = b.getSample (c, i) + 0.0f;       // no -0
+                    std::memcpy (&bits, &value, sizeof (bits));
+                    plain += bits;
+                    placed += plain;
+                }
+        }
+        bool operator== (const Trace& o) const  { return plain == o.plain && placed == o.placed; }
+        juce::uint64 plain = 0, placed = 0;
+    } written, found;
+
+    juce::int64 length = 0;
+    mix.onStart = [&] (juce::int64 l) { length = l; };
+    {
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        if (stream == nullptr)
+            return cantWrite;
+        auto* status = static_cast<juce::FileOutputStream*> (stream.get());
+        juce::WavAudioFormat wav;
+        const auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (mix.rate).withNumChannels (2).withBitsPerSample (32)
+                                                             .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        if (writer == nullptr)
+            return cantWrite;
+        bool full = false;
+        mix.onSum = [&] (const juce::AudioBuffer<float>& sum, int num)
+        {
+            written.add (sum, num);
+            full = ! writer->writeFromAudioSampleBuffer (sum, 0, num) || status->getStatus().failed();
+            return ! full;
+        };
+        if (! addUp (session, gains, mix))
+            return full ? cantWrite : juce::String ("Stopped");
+        if (! writer->flush() || status->getStatus().failed())
+            return cantWrite;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const auto reader = openAudioFile (file, formats);
+    juce::AudioBuffer<float> block (2, 65536);
+    if (reader != nullptr && reader->lengthInSamples == length && reader->numChannels == 2)
+        for (juce::int64 pos = 0; pos < length; pos += block.getNumSamples())
+        {
+            const auto n = (int) juce::jmin ((juce::int64) block.getNumSamples(), length - pos);
+            if (! reader->read (&block, 0, n, pos, true, true))
+                return "It couldn't be read back";
+            found.add (block, n);
+        }
+    return found == written && reader != nullptr && reader->lengthInSamples == length ? juce::String() : juce::String ("What was written isn't what it should be");
+}
+
+MixMeasurement measureMix (const Session& session, bool original, const std::function<void (double)>& onProgress,
+                           const std::function<bool()>& shouldStop, const std::function<int()>& numThreads)
+{
+    MixMeasurement result;
+    result.gains = gainsInMix (session, original);
+    AddingUp mix;
+    mix.rate = rateOfMix (session);
+    mix.onProgress = onProgress;
+    mix.shouldStop = shouldStop;
+    mix.numThreads = numThreads;
+
+    std::vector<std::unique_ptr<SoundMeter>> meters (session.files.size());     // each belongs to one stem, so to one thread at a time
+    SoundMeter together (mix.rate);
+    mix.onStem = [&] (size_t i, const juce::AudioBuffer<float>& block, int num)
+    {
+        if (meters[i] == nullptr)
+            meters[i] = std::make_unique<SoundMeter> (mix.rate);
+        meters[i]->push (block.getReadPointer (0), block.getReadPointer (1), num);
+    };
+    mix.onSum = [&] (const juce::AudioBuffer<float>& sum, int num)
+    {
+        together.push (sum.getReadPointer (0), sum.getReadPointer (1), num);
+        return true;
+    };
+    if (! addUp (session, result.gains, mix))
+        return {};
+
+    for (size_t i = 0; i < meters.size(); ++i)
+    {
+        auto& s = session.files[i];
+        result.stems.push_back ({ s.relativePath, s.name.cleanName, meters[i] != nullptr ? meters[i]->finish() : SoundMap() });
+    }
     result.mix = together.finish();
     return result;
 }

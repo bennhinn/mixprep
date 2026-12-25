@@ -1,6 +1,7 @@
 #pragma once
 #include "ColourPicker.h"
 #include "Exporter.h"
+#include "ExportView.h"
 #include "FinalCheckView.h"
 #include "LevelsView.h"
 #include "PanView.h"
@@ -14,8 +15,7 @@
 #include "WaveView.h"
 
 class MainComponent final : public juce::Component,
-                            public juce::FileDragAndDropTarget,
-                            private juce::Timer
+                            public juce::FileDragAndDropTarget
 {
 public:
     explicit MainComponent (juce::PropertiesFile&);
@@ -59,7 +59,12 @@ private:
     bool waitsOrStops() const;
     std::function<void (int, int, const juce::String&)> progressReporter (const juce::String& verb);
     void showSession (mixprep::Session&&);
+    /** The window for exporting covers everything else. */
+    void showExport();
+    void closeExport();
+    ExportView::Song songToExport() const;
     void startExport();
+    void openInDaw();
     void togglePlayback();
     void play();
     void updatePlayback();
@@ -116,7 +121,6 @@ private:
     void sessionChanged (const std::vector<int>& selection);
     void saveEdits();
     juce::File editsFile() const;
-    void timerCallback() override;
     void updateCounts();
     void updateControls();
     void updateDetails();
@@ -172,20 +176,17 @@ private:
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
                      levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
-    juce::ToggleButton songToggle { "Song file for Studio One" },
-                       monoToggle { "Fake stereo to mono" },
-                       muteToggle { "Silence noise between parts" },
-                       openingToggle { "Opening animation" };
+    juce::ToggleButton openingToggle { "Opening animation" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
 
     double listenLength = 0;        // seconds
     double loopStart = 0, loopEnd = 0;      // seconds; stays when the loop is off
     juce::Rectangle<int> logo, tabs, listenTabs;
-    std::vector<juce::Rectangle<int>> glass, sceneGlass;
-    juce::Image scene;
-    juce::Rectangle<int> sceneSize;
-    float sceneScale = 0;
+    std::vector<juce::Rectangle<int>> glass;
+    look::Backdrop backdrop { *this };
+    DawIcons dawIcons;
+    ExportView exportView;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Splash> splash;
     Worker worker;      // last, so it stops before anything it uses goes away

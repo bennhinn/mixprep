@@ -38,6 +38,12 @@ constexpr int numChecks = 8;
     everything follows, but the highest peak is then only about right. */
 std::vector<Check> checkMix (const Session&, const MixMeasurement&, const LevelTargets&);
 
+/** How many of its points still need a look here. fine: the ids of those that are meant to be like that. */
+int pointsToLookAt (const Check&, const juce::StringArray& fine);
+
+/** What is left to do with plug-ins, in sentences that say when. */
+juce::StringArray notesForLater (const std::vector<Check>&);
+
 /** How much louder or quieter than everything else together the lead vocal is in a good start, in dB. */
 double usualVocalLevel (Genre);
 

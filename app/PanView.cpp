@@ -12,12 +12,6 @@ namespace
 {
     using rowparts::rowHeight;
 
-    String placeText (float pan)
-    {
-        const auto amount = juce::roundToInt (std::abs (pan) * 100.0f);
-        return amount == 0 ? String ("C") : (pan < 0 ? "L" : "R") + String (amount);
-    }
-
     String percent (float x)    { return String (juce::roundToInt (x * 100.0f)) + "%"; }
 
     /** The same for the headings and every row. */
@@ -95,7 +89,7 @@ struct PanView::Row final : public juce::Component,
             }
             look::clay (g, Rectangle<int> (26, 26).withCentre ({ juce::roundToInt (at (a.pan)), lane.getCentreY() }), 13.0f, colour, dragging == Part::lane, 0.7f);
 
-            value (g, c.place, placeText (a.pan), view.ownPans.count (a.file) > 0, dragging == Part::place);
+            value (g, c.place, panText (a.pan), view.ownPans.count (a.file) > 0, dragging == Part::place);
             if (a.stereo)
                 value (g, c.width, percent (a.width), view.ownWidths.count (a.file) > 0, dragging == Part::width);
             else

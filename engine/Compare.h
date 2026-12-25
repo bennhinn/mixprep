@@ -63,6 +63,27 @@ SoundMap mapOfFile (const juce::File&, juce::AudioFormatManager&, const std::fun
     ones have no gain. */
 std::vector<SideGains> gainsInMix (const Session&, bool original = false);
 
+/** Reads stems together, a block at a time, and adds them up with these gains. Every block of every stem goes to
+    onStem, which many threads call at once; then their sum goes to onSum. Without onStem, stems that have no gain
+    aren't read. Returns false when it was stopped, or when onSum returned false. */
+struct AddingUp
+{
+    double rate = 48000;
+    std::function<void (juce::int64 length)> onStart;                                   // in samples, before the first block
+    std::function<void (size_t stem, const juce::AudioBuffer<float>&, int num)> onStem;
+    std::function<bool (const juce::AudioBuffer<float>&, int num)> onSum;
+    std::function<void (double)> onProgress;
+    std::function<bool()> shouldStop;
+    std::function<int()> numThreads;        // asked now and then, so it can hold back while something plays
+};
+bool addUp (const Session&, const std::vector<SideGains>&, const AddingUp&);
+
+/** The usual sample rate of the stems, or 48 kHz when there is none. */
+double rateOfMix (const Session&);
+
+/** Writes the mix as one stereo file, in 32-bit float so it can't clip, and reads it back. Returns an error, or nothing. */
+juce::String writeMix (const Session&, const std::vector<SideGains>&, const juce::File&, const std::function<void (double)>& onProgress = {}, const std::function<bool()>& shouldStop = {});
+
 struct MixMeasurement
 {
     struct Stem
