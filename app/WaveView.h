@@ -11,7 +11,9 @@ class WaveView final : public juce::Component,
 public:
     WaveView();
 
-    void show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId);
+    /** The parts are what a cut leaves, from 0 to 1; none = all of it. */
+    void show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId,
+               const std::vector<juce::Range<double>>& newParts = {});
 
     /** All of these go from 0 to 1. */
     void setPlayhead (double where);
@@ -36,6 +38,7 @@ private:
     float xOf (double where) const      { return 2.5f + (float) (where * (getWidth() - 5.0)); }
 
     std::vector<juce::Range<float>> overview;
+    std::vector<juce::Range<double>> parts;
     look::GroupColour colours;
     juce::String id;
     double playhead = 0, length = 0;

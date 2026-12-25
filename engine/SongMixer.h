@@ -1,4 +1,5 @@
 #pragma once
+#include "Cuts.h"
 #include "PlaybackSource.h"
 #include <atomic>
 #include <functional>
@@ -27,6 +28,8 @@ public:
         int bus = 0;
         float leftFromRight = 0, rightFromLeft = 0;     // what each side gets of the other
         bool standby = false;           // not part of what plays, only kept ready so it can start at once
+        Parts parts {};                 // only these are heard; none = all of it
+        bool onlyGaps = false;          // the other way around: only what isn't in a part
     };
 
     /** What went through since the last time this was asked. */

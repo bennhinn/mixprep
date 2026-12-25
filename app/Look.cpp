@@ -260,28 +260,33 @@ void setGroupColours (const std::map<juce::String, juce::String>& codes)
         groupColours[group] = colourFrom (code);
 }
 
+/** With a shadow under it, and light and shade at its edges. */
+static void drawClay (Graphics& g, const Path& shape, float height, Colour colour, bool pressed, float lift)
+{
+    const auto up = pressed ? 0.3f : lift;
+    if (! quick)
+        juce::DropShadow (current->shadow, juce::jmax (2, juce::roundToInt (13 * up)), { 0, juce::roundToInt (6 * up) }).drawForPath (g, shape);
+    g.setColour (colour);
+    g.fillPath (shape);
+    if (quick)
+        return;
+    const auto depth = juce::jlimit (0.6f, 1.0f, height / 44.0f);
+    if (pressed)
+    {
+        innerShadow (g, shape, Colour (0x66000000 | shade), 8, { 0, 4 });
+        return;
+    }
+    innerShadow (g, shape, Colour (0x4d000000 | shade), juce::roundToInt (8 * depth), { 0, juce::roundToInt (-5 * depth) });
+    innerShadow (g, shape, juce::Colours::white.withAlpha (current->gloss), juce::roundToInt (6 * depth), { 0, juce::roundToInt (4 * depth) });
+}
+
 void clay (Graphics& g, Rectangle<int> area, float radius, Colour colour, bool pressed, float lift)
 {
     if (area.isEmpty())
         return;
     cached (g, "clay" + colour.toString() + juce::String (radius) + (pressed ? "p" : "") + juce::String (lift), area, 20, [&] (Graphics& ig, Rectangle<float> r)
     {
-        const auto shape = rounded (r, radius);
-        const auto up = pressed ? 0.3f : lift;
-        if (! quick)
-            juce::DropShadow (current->shadow, juce::jmax (2, juce::roundToInt (13 * up)), { 0, juce::roundToInt (6 * up) }).drawForPath (ig, shape);
-        ig.setColour (colour);
-        ig.fillPath (shape);
-        if (quick)
-            return;
-        const auto depth = juce::jlimit (0.6f, 1.0f, r.getHeight() / 44.0f);
-        if (pressed)
-        {
-            innerShadow (ig, shape, Colour (0x66000000 | shade), 8, { 0, 4 });
-            return;
-        }
-        innerShadow (ig, shape, Colour (0x4d000000 | shade), juce::roundToInt (8 * depth), { 0, juce::roundToInt (-5 * depth) });
-        innerShadow (ig, shape, juce::Colours::white.withAlpha (current->gloss), juce::roundToInt (6 * depth), { 0, juce::roundToInt (4 * depth) });
+        drawClay (ig, rounded (r, radius), r.getHeight(), colour, pressed, lift);
     });
 }
 
@@ -311,7 +316,7 @@ void embossedText (Graphics& g, const juce::String& string, Rectangle<int> area,
     g.drawFittedText (string, area, where, maxLines, minimumScale);
 }
 
-static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overview, Rectangle<float> area, Colour colour)
+static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overview, Rectangle<float> area, Colour colour, bool faint = false)
 {
     if (overview.empty() || area.getWidth() < 1.0f)
         return;
@@ -342,21 +347,52 @@ static void waveform (Graphics& g, const std::vector<juce::Range<float>>& overvi
         p.lineTo (x (i), juce::jmax (y (shown[(size_t) i].getStart()), y (0) + 0.4f));
     p.closeSubPath();
 
+    if (faint)
+    {
+        g.setColour (colour.withAlpha (0.3f));
+        g.fillPath (p);
+        return;
+    }
     g.setColour (colour.getPerceivedBrightness() > 0.6f ? Colour (0xb3050312) : juce::Colours::white.withAlpha (0.7f));
     g.fillPath (p, juce::AffineTransform::translation (0.6f, 1.4f));
     g.setColour (colour.withAlpha (0.85f));
     g.fillPath (p);
 }
 
-void clip (Graphics& g, Rectangle<int> area, float radius, GroupColour colours, const std::vector<juce::Range<float>>& overview, const juce::String& id)
+void clip (Graphics& g, Rectangle<int> area, float radius, GroupColour colours, const std::vector<juce::Range<float>>& overview, const juce::String& id,
+           const std::vector<juce::Range<double>>& parts)
 {
     if (area.isEmpty())
         return;
-    cached (g, "clip" + id + colours.clay.toString() + juce::String (radius), area, 20, [&] (Graphics& ig, Rectangle<float> r)
+    auto key = "clip" + id + colours.clay.toString() + juce::String (radius);
+    if (! parts.empty())
     {
-        clay (ig, r.toNearestInt(), radius, colours.clay, false, juce::jmin (1.0f, r.getHeight() / 85.0f));
-        ig.reduceClipRegion (rounded (r, radius));
-        waveform (ig, overview, r.reduced (0, r.getHeight() * 0.09f), colours.ink);
+        juce::uint64 hash = 14695981039346656037ull;
+        for (auto& p : parts)
+            for (auto x : { p.getStart(), p.getEnd() })
+                hash = (hash ^ (juce::uint64) juce::roundToInt (x * 1.0e9)) * 1099511628211ull;
+        key << "/" << juce::String::toHexString ((juce::int64) hash);
+    }
+    cached (g, key, area, 20, [&] (Graphics& ig, Rectangle<float> r)
+    {
+        const auto lift = juce::jmin (1.0f, r.getHeight() / 85.0f);
+        const auto wave = r.reduced (0, r.getHeight() * 0.09f);
+        Path shape;
+        if (parts.empty())
+            shape = rounded (r, radius);
+        else
+        {
+            ig.reduceClipRegion (rounded (r, radius));
+            waveform (ig, overview, wave, current->soft, true);
+            for (auto& p : parts)
+            {
+                const auto left = r.getX() + (float) p.getStart() * r.getWidth(), right = r.getX() + (float) p.getEnd() * r.getWidth();
+                shape.addPath (rounded (Rectangle<float>::leftTopRightBottom (left, r.getY(), juce::jmax (left + 2.5f, right), r.getBottom()), juce::jmin (radius, r.getHeight() * 0.24f, 14.0f)));
+            }
+        }
+        drawClay (ig, shape, r.getHeight(), colours.clay, false, lift);
+        ig.reduceClipRegion (shape);
+        waveform (ig, overview, wave, colours.ink);
     });
 }
 

@@ -1,4 +1,5 @@
 #include "SessionEditor.h"
+#include "Cuts.h"
 #include "Mix.h"
 #include "Levels.h"
 #include <algorithm>
@@ -225,6 +226,14 @@ String editsToJson (const Session& session, bool withMix)
                 o->setProperty ("audio", audioId (s));
             if (s.colour.isNotEmpty())
                 o->setProperty ("colour", s.colour);
+            if (s.cut.on)
+            {
+                auto* cut = new juce::DynamicObject();
+                cut->setProperty ("below", s.cut.below);
+                if (s.cut.own)
+                    cut->setProperty ("own", true);
+                o->setProperty ("cut", juce::var (cut));
+            }
             if (withMix && s.instrument.isNotEmpty())
                 o->setProperty ("instrument", s.instrument);
             if (withMix && s.link > 0)
@@ -236,6 +245,14 @@ String editsToJson (const Session& session, bool withMix)
     auto* root = new juce::DynamicObject();
     root->setProperty ("folder", session.folder.getFullPathName());
     root->setProperty ("stems", stems);
+    if (isAnyCut (session))
+    {
+        auto* cutting = new juce::DynamicObject();
+        cutting->setProperty ("pause", session.cutting.pause);
+        cutting->setProperty ("before", session.cutting.before);
+        cutting->setProperty ("after", session.cutting.after);
+        root->setProperty ("cutting", juce::var (cutting));
+    }
     if (withMix)
     {
         auto* buses = new juce::DynamicObject();
@@ -293,6 +310,13 @@ bool applyEdits (Session& session, const String& json)
         if (const auto id = entry["instrument"].toString(); id == instrumentationOf (id).id)
             it->instrument = id;
         it->link = juce::jmax (0, (int) entry["link"]);
+        it->cut = {};
+        if (const auto cut = entry["cut"]; cut.isObject())
+        {
+            // A level that MixPrep chose is chosen again when the audio is another one.
+            const bool own = (bool) cut["own"], same = entry["audio"].toString() == audioId (*it);
+            it->cut = { true, own || same ? numberFrom (cut["below"], lowestSilence, highestSilence) : suggestSilence (it->audio), own };
+        }
         known.push_back (*it);
         files.erase (it);
     }
@@ -315,6 +339,11 @@ bool applyEdits (Session& session, const String& json)
         for (auto& id : *fine)
             session.fine.addIfNotAlreadyThere (id.toString());
 
+    session.cutting = {};
+    if (const auto cutting = root["cutting"]; cutting.isObject())
+        session.cutting = { juce::jlimit (shortestPause, longestPause, (double) cutting["pause"]), juce::jlimit (0.0, mostBefore, (double) cutting["before"]),
+                            juce::jlimit (0.0, mostAfter, (double) cutting["after"]) };
+
     session.files = std::move (known);
     for (auto& s : fresh)
     {
@@ -325,6 +354,7 @@ bool applyEdits (Session& session, const String& json)
     std::stable_sort (session.files.begin(), session.files.end(), [&] (auto& a, auto& b)
                       { return groupRank (session, a) < groupRank (session, b); });
     renumber (session);
+    updateParts (session);
     return true;
 }
 

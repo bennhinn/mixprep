@@ -11,7 +11,7 @@ public:
     struct Options
     {
         juce::String daw;
-        bool printMix = false, roughMix = true, mixSheet = true, mono = false, silence = false;
+        bool printMix = false, roughMix = true, mixSheet = true, mono = false, cuts = true;
     };
     struct Song
     {
@@ -19,6 +19,7 @@ public:
         juce::String name;
         std::vector<Stem> stems;        // that can be exported
         int fakeStereo = 0;
+        int cutStems = 0, clips = 0;    // what is left when the silence is cut
         juce::File folder;              // to export to
         bool replaces = false;          // there is an export already
         bool operator== (const Song&) const;
@@ -108,7 +109,7 @@ private:
     juce::TextButton checkButton, backButton, cleanButton { "Clean stems" }, printButton { "Mix printed in" },
                      folderButton { "Change folder" }, lastButton { "Last export" }, exportButton, stopButton { "Stop" },
                      showButton { "Open folder" }, openButton;
-    Switch rough { "Rough mix" }, sheet { "Mix sheet" }, mono { "Fake stereo to mono" }, silence { "Silence noise between parts" };
+    Switch rough { "Rough mix" }, sheet { "Mix sheet" }, mono { "Fake stereo to mono" }, cuts { "Cut the silence" };
     juce::Label folderName;
     juce::ProgressBar progressBar;
     Piece main { *this, true };

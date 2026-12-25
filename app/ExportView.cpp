@@ -43,7 +43,7 @@ namespace
 
 bool ExportView::Song::operator== (const Song& o) const
 {
-    return name == o.name && fakeStereo == o.fakeStereo && folder == o.folder && replaces == o.replaces
+    return name == o.name && fakeStereo == o.fakeStereo && cutStems == o.cutStems && clips == o.clips && folder == o.folder && replaces == o.replaces
            && std::equal (stems.begin(), stems.end(), o.stems.begin(), o.stems.end(), [] (auto& a, auto& b) { return a.colour == b.colour && juce::exactlyEqual (a.seconds, b.seconds); });
 }
 
@@ -158,14 +158,12 @@ ExportView::ExportView (DawIcons& i, Options o, double& progress) : icons (i), o
     addSwitch (rough, options.roughMix);
     addSwitch (sheet, options.mixSheet);
     addSwitch (mono, options.mono);
-    addSwitch (silence, options.silence);
+    addSwitch (cuts, options.cuts);
     rough.detail = "One stereo file, to compare with";
     sheet.detail = "Faders, pan and notes for later";
-    silence.detail = "Hiss and hum in the gaps";
     rough.setTooltip ("Your mix as it is now, as \"Rough mix.wav\"");
     sheet.setTooltip ("Where every fader, pan and mute is, and what the final check noted for later, as \"Mix sheet.txt\"");
     mono.setTooltip ("Only for stereo files whose two sides are the same.\nSome DAWs play a mono file in the centre a little quieter.");
-    silence.setTooltip ("Silences hiss or hum in gaps of 1 second or more. Nothing moves, and it skips a file when it isn't sure.");
     cleanButton.setTooltip ("Trims, polarity and width are in the audio. Faders, pan and mutes aren't.");
     printButton.setTooltip ("Faders, pan, buses and Main are in the audio too. Muted stems go into a folder of their own, without the mix.");
 
@@ -404,11 +402,18 @@ void ExportView::update()
     }
     for (auto* b : { &cleanButton, &printButton })
         b->setVisible (! done && ! d.takesSong());
-    for (auto* s : { &rough, &sheet, &mono, &silence })
+    for (auto* s : { &rough, &sheet, &mono, &cuts })
         s->setVisible (! done);
     mono.detail = song.fakeStereo > 0 ? count (song.fakeStereo, "stem") + (song.fakeStereo == 1 ? " has" : " have") + " two equal sides" : String ("Not needed for these stems");
-    for (auto* c : std::initializer_list<juce::Component*> { &cleanButton, &printButton, &rough, &sheet, &mono, &silence, &backButton, &checkButton })
+    cuts.setToggleState (options.cuts && song.cutStems > 0, juce::dontSendNotification);
+    cuts.detail = song.cutStems == 0 ? String ("Choose the cuts on the Stems page")
+                                     : d.takesSong() ? count (song.clips, "clip") + " on " + count (song.cutStems, "stem") : "Silent in the files of " + count (song.cutStems, "stem");
+    cuts.setTooltip (song.cutStems == 0 ? "Press Cut silence there. You see and hear it before anything is exported."
+                                        : d.takesSong() ? "The audio files stay whole, so in " + d.inText() + " you can drag the end of a clip to get more of it back."
+                                                        : d.inText() + " gets files instead of clips, so what you cut is silent in them. Nothing moves, and every file keeps its length.");
+    for (auto* c : std::initializer_list<juce::Component*> { &cleanButton, &printButton, &rough, &sheet, &mono, &cuts, &backButton, &checkButton })
         c->setEnabled (! working);
+    cuts.setEnabled (! working && song.cutStems > 0);
 
     checkButton.setVisible (! done);
     folderName.setVisible (! done && ! working);
@@ -599,7 +604,7 @@ void ExportView::layOutChoices (Rectangle<int> left, Rectangle<int> right, float
     {
         auto line = right.removeFromTop (switchHeight);
         (r == 0 ? rough : mono).setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedRight (12));
-        (r == 0 ? sheet : silence).setBounds (line);
+        (r == 0 ? sheet : cuts).setBounds (line);
         right.removeFromTop (juce::jmin (12, space / 2));
     }
 }

@@ -1,5 +1,9 @@
 # What's new in MixPrep
 
+## 0.28.0
+- Cut silence: MixPrep finds where nothing plays, and your song file gets a clip for every part. You see and hear the cuts first, and the audio files stay whole.
+- This replaces "Silence noise between parts" in the export window. For DAWs that only get stems, what you cut is silent in the files.
+
 ## 0.27.0
 - Help, with F1: all shortcuts, how it works, and About.
 - Report a problem: a text about what went wrong, that you can read and change before anyone gets it.

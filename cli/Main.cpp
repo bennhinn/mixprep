@@ -1,4 +1,5 @@
 #include "AudioFile.h"
+#include "Cuts.h"
 #include "Exporter.h"
 #include "Report.h"
 #include "SongMixer.h"
@@ -32,6 +33,7 @@ static const char* const usage =
     "      --flat                  one folder for everything, instead of one per group\n"
     "      --no-buses              leave the group buses out of the song file\n"
     "      --mono                  turn stereo files with two identical sides into mono\n"
+    "      --cut-silence           cut the silence out: clips in a song file, or else silence in the files\n"
     "      --mute-gaps             silence steady background noise between parts\n"
     "  mixprep drive <folder>      check whether the drive is fast enough to play all stems\n"
     "                              together. Takes half a minute, and makes no sound\n"
@@ -91,6 +93,13 @@ static std::function<void (int, int, const String&)> progressPrinter (const char
     };
 }
 
+static String clipsText (const mixprep::Session& session)
+{
+    const auto cuts = mixprep::countCuts (session);
+    return cuts.stems == 0 ? String ("There was no silence to cut.\n")
+                           : "Silence cut from " + String (cuts.stems) + (cuts.stems == 1 ? " stem: " : " stems: ") + String (cuts.clips) + (cuts.clips == 1 ? " clip.\n" : " clips.\n");
+}
+
 static int process (Mode mode, const juce::StringArray& args)
 {
     const auto cwd = juce::File::getCurrentWorkingDirectory();
@@ -102,7 +111,7 @@ static int process (Mode mode, const juce::StringArray& args)
     for (int i = 0; i < args.size(); ++i)
     {
         const auto& a = args[i];
-        if (mode != Mode::exportNow && (a == "--to" || a == "--song" || a == "--reaper" || a == "--rough-mix" || a == "--mix-sheet" || a == "--flat" || a == "--no-buses" || a == "--mono" || a == "--mute-gaps"))
+        if (mode != Mode::exportNow && (a == "--to" || a == "--song" || a == "--reaper" || a == "--rough-mix" || a == "--mix-sheet" || a == "--flat" || a == "--no-buses" || a == "--mono" || a == "--mute-gaps" || a == "--cut-silence"))
             return fail (a + " only works with: mixprep export");
 
         if (a == "--no-subfolders")
@@ -121,6 +130,8 @@ static int process (Mode mode, const juce::StringArray& args)
             exportOptions.groupFolders = false;
         else if (a == "--mono")
             exportOptions.fakeStereoToMono = true;
+        else if (a == "--cut-silence")
+            exportOptions.cuts = true;
         else if (a == "--mute-gaps")
             exportOptions.muteGaps = true;
         else if (a == "--rules" || a == "--json" || a == "--to")
@@ -170,7 +181,7 @@ static int process (Mode mode, const juce::StringArray& args)
     }
     const auto clearProgress = [liveProgress] { if (liveProgress) print (stderr, "\r\x1b[K"); };
 
-    const auto session = mixprep::scanFolder (folder, rules, scanOptions);
+    auto session = mixprep::scanFolder (folder, rules, scanOptions);
     clearProgress();
     if (session.files.empty())
         return fail ("no audio files in " + folder.getFullPathName());
@@ -208,6 +219,8 @@ static int process (Mode mode, const juce::StringArray& args)
         print (stdout, "\n");
     }
 
+    if (exportOptions.cuts)
+        mixprep::cutSilence (session);
     const auto result = mixprep::exportSession (session, destination, exportOptions);
     clearProgress();
     if (result.error.isNotEmpty())
@@ -227,7 +240,8 @@ static int process (Mode mode, const juce::StringArray& args)
     }
     print (stdout, "Exported " + String ((int) result.files.size() - result.numFailed()) + " of " + String ((int) session.files.size())
                    + " files: " + String (copied) + " exact copies, " + String (mono) + " made mono, "
-                   + String (muted) + " with noise muted.\n"
+                   + String (muted) + " with gaps silenced.\n"
+                   + (exportOptions.cuts && result.songFile != juce::File() ? clipsText (session) : String())
                    + (result.songFile != juce::File() ? "Song file: " + result.songFile.getFileName() + "\n" : String())
                    + "Folder: " + result.folder.getFullPathName() + "\n"
                    + (result.replacedPrevious ? "The previous export there was replaced.\n" : "")

@@ -66,6 +66,7 @@ namespace
             << "  MASTER_NCH 2 2\n"
             << "  MASTER_VOLUME " << gainText (session.mainFader) << " 0 -1 -1 1\n";
 
+        int items = 0;
         std::vector<const ExportedFile*> files;
         for (auto& f : result.files)
             if (f.error.isEmpty())
@@ -88,28 +89,31 @@ namespace
             const auto channels = f.madeMono ? 1 : s.audio.channels;
             openTrack (out, s.name.cleanName, s.colour.isNotEmpty() ? s.colour : colour, gainText (s.mix.fader), s.mix.pan, s.mix.mute, channels,
                        channels == 1 ? juce::MathConstants<float>::sqrt2 : 1.0f, last ? "2 -1" : "0 0");
-            out << "    <ITEM\n"
-                << "      POSITION 0\n"
-                << "      SNAPOFFS 0\n"
-                << "      LENGTH " << String (s.audio.seconds(), 9) << "\n"
-                << "      LOOP 0\n"
-                << "      ALLTAKES 0\n"
-                << "      FADEIN 1 0 0 1 0 0 0\n"
-                << "      FADEOUT 1 0 0 1 0 0 0\n"
-                << "      MUTE 0 0\n"
-                << "      IGUID " << newId() << "\n"
-                << "      IID " << (int) i + 1 << "\n"
-                << "      NAME " << quoted (s.name.cleanName) << "\n"
-                << "      VOLPAN 1 0 1 -1\n"
-                << "      SOFFS 0\n"
-                << "      PLAYRATE 1 1 0 -1 0 0.0025\n"
-                << "      CHANMODE 0\n"
-                << "      GUID " << newId() << "\n"
-                << "      <SOURCE " << sourceKind (f.fileName) << "\n"
-                << "        FILE " << quoted (f.fileName.replaceCharacter ('/', juce::File::getSeparatorChar())) << "\n"
-                << "      >\n"
-                << "    >\n"
-                << "  >\n";
+            // A cut end gets a very short fade, so it can't click.
+            const auto fade = [] (bool isCut) { return isCut ? "0.005" : "0"; };
+            for (auto& part : f.clips())
+                out << "    <ITEM\n"
+                    << "      POSITION " << String (part.getStart(), 9) << "\n"
+                    << "      SNAPOFFS 0\n"
+                    << "      LENGTH " << String (part.getLength(), 9) << "\n"
+                    << "      LOOP 0\n"
+                    << "      ALLTAKES 0\n"
+                    << "      FADEIN 1 " << fade (part.getStart() > 0) << " 0 1 0 0 0\n"
+                    << "      FADEOUT 1 " << fade (part.getEnd() < s.audio.seconds()) << " 0 1 0 0 0\n"
+                    << "      MUTE 0 0\n"
+                    << "      IGUID " << newId() << "\n"
+                    << "      IID " << ++items << "\n"
+                    << "      NAME " << quoted (s.name.cleanName) << "\n"
+                    << "      VOLPAN 1 0 1 -1\n"
+                    << "      SOFFS " << String (part.getStart(), 9) << "\n"
+                    << "      PLAYRATE 1 1 0 -1 0 0.0025\n"
+                    << "      CHANMODE 0\n"
+                    << "      GUID " << newId() << "\n"
+                    << "      <SOURCE " << sourceKind (f.fileName) << "\n"
+                    << "        FILE " << quoted (f.fileName.replaceCharacter ('/', juce::File::getSeparatorChar())) << "\n"
+                    << "      >\n"
+                    << "    >\n";
+            out << "  >\n";
         }
         return out + ">\n";
     }

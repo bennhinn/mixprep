@@ -81,7 +81,7 @@ void pictures::steps (Graphics& g, Rectangle<int> area)
 {
     struct Step { const char* name; const char* text; };
     static const Step steps[] { { "Drop your stems", "MixPrep names them, sorts them into groups and marks what needs a look." },
-                                { "Set the mix", "Levels, panning, polarity and a final check. You hear every change, and nothing moves by itself." },
+                                { "Set the mix", "Cut the silence, set levels and panning, and check it all. You hear every change, and nothing moves by itself." },
                                 { "Drag it into your DAW", "Folders, colours, buses, faders and pan come along." } };
     const auto& t = look::theme();
     const auto height = (area.getHeight() - 2 * 16) / 3;

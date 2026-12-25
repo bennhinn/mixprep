@@ -10,6 +10,7 @@ struct ExportOptions
 {
     bool fakeStereoToMono = false;
     bool muteGaps = false;
+    bool cuts = false;                  // the silence that is cut from the stems: clips in a song file, or else silence in the audio
     bool groupFolders = true;           // "01 Drums/01_Kick In.wav"
     bool songFile = false;              // also write a .dawproject with folder tracks
     bool groupBuses = true;             // in the song file, route each folder through its own bus
@@ -28,6 +29,7 @@ struct ExportedFile
     juce::String fileName;              // relative to the export folder; may end in .wav where the source did not
     bool madeMono = false;
     std::vector<SampleRange> muted;
+    std::vector<juce::Range<double>> parts;     // its clips in the song file; none = one clip of the whole file
     float trim = 0;                     // dB, already in the exported audio, which is then 32-bit float
     float width = 1;                    // of a stereo file; also in the audio, and also 32-bit float
     bool flippedLeft = false, flippedRight = false;
@@ -36,6 +38,10 @@ struct ExportedFile
     juce::String note;                  // something the user asked for that couldn't be done
     juce::String error;                 // not empty = this file was not exported
 
+    std::vector<juce::Range<double>> clips() const
+    {
+        return parts.empty() ? std::vector<juce::Range<double>> { { 0.0, stem->audio.seconds() } } : parts;
+    }
     bool isExactCopy() const { return ! madeMono && muted.empty() && ! changesLevel(); }
     bool changesWidth() const { return ! juce::exactlyEqual (width, 1.0f); }
     bool becomesFloat() const { return printed.has_value() || ! juce::exactlyEqual (trim, 0.0f) || changesWidth(); }
@@ -76,7 +82,7 @@ juce::File exportFolderIn (const juce::File& parent, const Session&);
     folder is left alone. If an old file is in use, both exports are kept.
 
     Every stem keeps its start point and length. Trim, polarity and width go into the exported files;
-    faders, pan and mutes only into the song file, unless the mix is printed. Then the stems add up to
+    faders, pan, mutes and clips only into the song file, unless the mix is printed. Then the stems add up to
     the mix, and those that can't be heard in it are left as they are, in a folder "Muted". Files are
     copied byte for byte unless an option or the mix changes them, and every written file is read back
     and compared with its source. */

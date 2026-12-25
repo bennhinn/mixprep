@@ -75,6 +75,7 @@ struct AddingUp
     std::function<void (double)> onProgress;
     std::function<bool()> shouldStop;
     std::function<int()> numThreads;        // asked now and then, so it can hold back while something plays
+    bool cuts = false;                      // without the silence that is cut from the stems
 };
 bool addUp (const Session&, const std::vector<SideGains>&, const AddingUp&);
 
@@ -82,7 +83,7 @@ bool addUp (const Session&, const std::vector<SideGains>&, const AddingUp&);
 double rateOfMix (const Session&);
 
 /** Writes the mix as one stereo file, in 32-bit float so it can't clip, and reads it back. Returns an error, or nothing. */
-juce::String writeMix (const Session&, const std::vector<SideGains>&, const juce::File&, const std::function<void (double)>& onProgress = {}, const std::function<bool()>& shouldStop = {});
+juce::String writeMix (const Session&, const std::vector<SideGains>&, const juce::File&, const std::function<void (double)>& onProgress = {}, const std::function<bool()>& shouldStop = {}, bool cuts = false);
 
 struct MixMeasurement
 {

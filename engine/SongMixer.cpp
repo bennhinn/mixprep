@@ -43,6 +43,9 @@ struct SongMixer::Track
     using Gains = std::array<float, 4>;         // left, right, left from right, right from left
     Gains wanted { 1, 1, 0, 0 }, now {};        // now: where the last block ended
     int bus = 0, index = 0;
+    Parts parts;
+    bool onlyGaps = false;
+    CutGate gate;
     Level level;
     bool isSounding() const     { return std::any_of (now.begin(), now.end(), [] (float g) { return ! juce::exactlyEqual (g, 0.0f); }); }
     juce::int64 length = -1;                    // unknown until the file is open
@@ -174,6 +177,9 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
             numHeard += track->audible;
             track->wanted = { s.left, s.right, s.leftFromRight, s.rightFromLeft };
             track->bus = juce::jmax (0, s.bus);
+            track->onlyGaps = s.onlyGaps;
+            if (track->parts != s.parts)
+                track->parts = s.parts;
             track->index = s.standby ? -1 : numStems++;
             track->leaving = false;
         }
@@ -599,6 +605,16 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
             add (3, 1, 0);
             pos += n;
         }
+        if (fade <= 0 || ! wasSounding)
+            t->gate.jumpTo ((double) timeline.placeAt (position) / rate, rate, t->parts, t->onlyGaps);
+        if (! t->parts.empty() || t->onlyGaps || t->gate.gain < 1.0f)
+            for (int done = 0; done < num;)
+            {
+                const auto place = timeline.placeAt (position + done);
+                const auto n = timeline.loops() ? (int) juce::jmin ((juce::int64) (num - done), timeline.loopEnd - place) : num - done;
+                t->gate.apply (single, done, n, (double) place / rate, rate, t->parts, t->onlyGaps);
+                done += n;
+            }
         measure (t->level, single, num);
         auto& bus = buses[juce::jmin ((size_t) t->bus, buses.size() - 1)];
         for (int ch = 0; ch < 2; ++ch)

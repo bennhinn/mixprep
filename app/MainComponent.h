@@ -1,5 +1,6 @@
 #pragma once
 #include "ColourPicker.h"
+#include "CutView.h"
 #include "Exporter.h"
 #include "ExportView.h"
 #include "FinalCheckView.h"
@@ -47,7 +48,7 @@ private:
         void paint (juce::Graphics& g) override
         {
             g.setFont (getFont());
-            look::embossedText (g, getText(), getLocalBounds(), getJustificationType());
+            look::embossedText (g, getText(), getLocalBounds(), getJustificationType(), look::theme().text, 0.85f, 1, getMinimumHorizontalScale() > 0 ? getMinimumHorizontalScale() : 1.0f);
         }
     };
 
@@ -123,10 +124,16 @@ private:
     void toggleMute (const std::vector<int>& files);
     void chooseLevels (std::vector<int> stems = {});
     void choosePlaces();
+    void chooseCuts();
     void applyTrying();
     /** Keeps the levels or puts everything back. Does nothing when they aren't being set. */
     void stopTrying (bool keep);
     bool trying() const  { return beforeTrying != nullptr; }
+    bool cutting() const { return trying() && tool == Tool::cuts; }
+    bool placing() const { return tool == Tool::places; }
+    void applyCuts();
+    juce::String cutsText() const;
+    juce::String infoAbout (const mixprep::StemFile&) const;
     /** Changes what plays to the reference song, or back to the mix. Both keep their place and loop. */
     void listenToReference (bool);
     void addReference();
@@ -192,9 +199,11 @@ private:
     std::unique_ptr<mixprep::Session> beforeChange;     // while a knob or fader moves
     LevelsView levels;
     PanView places;
-    bool placing = false;       // what is being tried is the panning, not the levels
+    CutView cuts;
+    CutPanel cutPanel;
+    enum class Tool { levels, places, cuts } tool = Tool::levels;      // what is being tried
     mixprep::LevelTargets targets;
-    std::unique_ptr<mixprep::Session> beforeTrying;     // while levels are being set
+    std::unique_ptr<mixprep::Session> beforeTrying;     // while levels, places or cuts are being set
     std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
@@ -220,7 +229,7 @@ private:
     juce::TextButton stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
-                     levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
+                     cutButton { "Cut silence" }, levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };

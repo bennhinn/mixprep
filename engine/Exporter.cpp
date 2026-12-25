@@ -1,6 +1,7 @@
 #include "Exporter.h"
 #include "AudioFile.h"
 #include "Compare.h"
+#include "Cuts.h"
 #include "Report.h"
 #include "SongFile.h"
 #include <cmath>
@@ -422,7 +423,12 @@ namespace
         // With one side upside down, or louder than the other, the two aren't the same any more.
         const bool wantsMono = options.fakeStereoToMono && stem.audio.stereo == StereoKind::identical && flipLeft == flipRight
                                && (! inMix || std::abs (inMix->left + inMix->leftFromRight - inMix->right - inMix->rightFromLeft) < 1.0e-6f);
-        const bool wantsMute = options.muteGaps && ! stem.audio.isSilent();
+        // With a song file the audio stays whole, and only the clips are shorter.
+        const bool hasClips = options.songFile || options.reaperFile;
+        if (options.cuts && hasClips)
+            job.parts = stem.parts;
+        const auto gaps = options.cuts && ! hasClips ? gapsBetween (stem.parts, stem.audio) : std::vector<SampleRange>();
+        const bool wantsMute = ! gaps.empty() || (options.muteGaps && ! stem.audio.isSilent());
 
         if (wantsMono || wantsMute || wantsLevel)
         {
@@ -433,15 +439,17 @@ namespace
                 return job;
             }
 
-            if (wantsMute)
+            if (! gaps.empty())
+                job.muted = gaps;
+            else if (wantsMute)
             {
-                const auto gaps = findNoiseGaps (*reader);
-                if (! gaps)
+                const auto noise = findNoiseGaps (*reader);
+                if (! noise)
                 {
                     job.error = "Couldn't be read all the way through";
                     return job;
                 }
-                job.muted = *gaps;
+                job.muted = *noise;
             }
             job.madeMono = wantsMono;
             job.trim = trim;
@@ -613,7 +621,7 @@ ExportResult exportSession (const Session& session, const File& destination, con
         {
             if (options.onProgress)
                 options.onProgress (total + juce::jmin (mixSteps - 1, (int) (done * mixSteps)), steps, "rough mix");
-        }, options.shouldStop);
+        }, options.shouldStop, options.cuts);
         if (stopIfAsked())
             return result;
         if (result.roughMixError.isNotEmpty())

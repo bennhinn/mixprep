@@ -53,8 +53,10 @@ namespace look
     void well (juce::Graphics&, juce::Rectangle<int>, float radius, juce::Colour);
     void embossedText (juce::Graphics&, const juce::String&, juce::Rectangle<int>, juce::Justification,
                        juce::Colour = theme().text, float highlight = 0.85f, int maxLines = 1, float minimumScale = 1.0f);
-    /** A clay strip with the waveform pressed into it. The id says which waveform it is. */
-    void clip (juce::Graphics&, juce::Rectangle<int>, float radius, GroupColour, const std::vector<juce::Range<float>>&, const juce::String& id);
+    /** A clay strip with the waveform pressed into it. The id says which waveform it is.
+        With parts, from 0 to 1, only those are clay, and the rest is a shade in the dent it lies in, which is up to the caller. */
+    void clip (juce::Graphics&, juce::Rectangle<int>, float radius, GroupColour, const std::vector<juce::Range<float>>&, const juce::String& id,
+               const std::vector<juce::Range<double>>& parts = {});
 
     /** Where in a clip the song is, from 0 to 1. */
     void playhead (juce::Graphics&, juce::Rectangle<float> clip, float radius, double where);

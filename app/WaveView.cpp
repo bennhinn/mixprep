@@ -14,10 +14,12 @@ WaveView::WaveView()
     setTitle ("Waveform");
 }
 
-void WaveView::show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId)
+void WaveView::show (const std::vector<juce::Range<float>>& newOverview, look::GroupColour newColours, const juce::String& newId,
+                     const std::vector<juce::Range<double>>& newParts)
 {
-    if (id == newId && colours.clay == newColours.clay)
+    if (id == newId && colours.clay == newColours.clay && parts == newParts)
         return;
+    parts = newParts;
     overview = newOverview;
     colours = newColours;
     id = newId;
@@ -48,7 +50,9 @@ void WaveView::paint (juce::Graphics& g)
 {
     const auto radius = juce::jmin (22.0f, (float) getHeight() / 2);
     const auto area = getLocalBounds().toFloat();
-    look::clip (g, getLocalBounds(), radius, colours, overview, "big" + id);
+    if (! parts.empty())
+        look::well (g, getLocalBounds(), radius, look::theme().groove);
+    look::clip (g, getLocalBounds(), radius, colours, overview, "big" + id, parts);
 
     if (! loop.isEmpty())
     {

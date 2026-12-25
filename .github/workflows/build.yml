@@ -31,7 +31,7 @@ jobs:
         run: |
           $stems = Join-Path $env:RUNNER_TEMP "Test Song"
           New-Item -ItemType Directory $stems | Out-Null
-          $make = "import sys,wave`nfor n in ('Kick In','Bass DI','Lead Vox'):`n w=wave.open(sys.argv[1]+'/'+n+'.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(bytes(range(200))*960);w.close()"
+          $make = "import sys,wave`nd=bytes(range(200))*960`nfor n in ('Kick In','Bass DI','Lead Vox'):`n w=wave.open(sys.argv[1]+'/'+n+'.wav','wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(d+(bytes(288000)+d if n=='Lead Vox' else b''));w.close()"
           python -c $make $stems
           if ((Get-ChildItem $stems).Count -ne 3) { throw "Test stems were not made" }
           $exe = "build/MixPrepApp_artefacts/Release/MixPrep.exe"

@@ -40,6 +40,25 @@ struct BusSettings
     bool operator== (const BusSettings& o) const  { return juce::exactlyEqual (fader, o.fader) && mute == o.mute; }
 };
 
+/** Whether the silence is cut out of a stem. */
+struct StemCut
+{
+    bool on = false;
+    float below = -60;              // dB; what is quieter counts as silence
+    bool own = false;               // the user chose that level
+};
+
+/** For all stems. In seconds. */
+struct CutSettings
+{
+    double pause = 1.5;             // shorter ones stay in, so a slow beat stays in one piece
+    double before = 0.1, after = 0.3;       // left on both sides of a part
+    bool operator== (const CutSettings& o) const
+    {
+        return juce::exactlyEqual (pause, o.pause) && juce::exactlyEqual (before, o.before) && juce::exactlyEqual (after, o.after);
+    }
+};
+
 struct StemFile
 {
     juce::File file;
@@ -53,6 +72,8 @@ struct StemFile
     juce::String colour;            // "#rrggbb", or empty for its group's
     juce::String instrument;        // for setting levels: an id from Levels.h, or empty to go by the name
     int link = 0;                   // stems with the same number keep their balance when levels are set; 0 = none
+    StemCut cut;
+    std::vector<juce::Range<double>> parts;     // in seconds, what the cut leaves; none = all of it. Follows from the cut: see Cuts.h
 };
 
 struct Session
@@ -66,6 +87,7 @@ struct Session
     float mainFader = 0;
     std::map<juce::String, juce::String> groupColours;      // "#rrggbb" by group; only those the user chose
     juce::StringArray fine;         // what the final check found and the user is fine with, by CheckPoint::id
+    CutSettings cutting;
     int otherFiles = 0;             // non-audio files that were skipped
 };
 

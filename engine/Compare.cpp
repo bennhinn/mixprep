@@ -1,5 +1,6 @@
 #include "Compare.h"
 #include "AudioFile.h"
+#include "Cuts.h"
 #include "PlaybackSource.h"
 #include <atomic>
 #include <cmath>
@@ -324,6 +325,7 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
         std::unique_ptr<PlaybackSource> source;
         juce::AudioBuffer<float> block;
         juce::int64 length = 0;
+        CutGate gate;
     };
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
@@ -368,6 +370,12 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
                     }
                     const auto own = (int) juce::jmin ((juce::int64) n, r.length - pos);
                     r.source->getNextAudioBlock ({ &r.block, 0, own });
+                    if (const auto& parts = session.files[i].parts; to.cuts && ! parts.empty())
+                    {
+                        if (pos == 0)
+                            r.gate.jumpTo (0, to.rate, parts);
+                        r.gate.apply (r.block, 0, own, (double) pos / to.rate, to.rate, parts);
+                    }
                     if (to.onStem)
                         to.onStem (i, r.block, own);
                 }
@@ -403,13 +411,14 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
     return true;
 }
 
-juce::String writeMix (const Session& session, const std::vector<SideGains>& gains, const juce::File& file, const std::function<void (double)>& onProgress, const std::function<bool()>& shouldStop)
+juce::String writeMix (const Session& session, const std::vector<SideGains>& gains, const juce::File& file, const std::function<void (double)>& onProgress, const std::function<bool()>& shouldStop, bool cuts)
 {
     const juce::String cantWrite ("It couldn't be written; check that the drive isn't full");
     AddingUp mix;
     mix.rate = rateOfMix (session);
     mix.shouldStop = shouldStop;
     mix.onProgress = onProgress;
+    mix.cuts = cuts;
 
     // Two sums over every sample, one of them going up with its place, so nothing can change or move without being seen.
     struct Trace

@@ -4,6 +4,7 @@
 #include "Mix.h"
 #include "Panning.h"
 #include "Compare.h"
+#include "Cuts.h"
 #include "Daws.h"
 #include "DemoSong.h"
 #include "FinalCheck.h"
@@ -250,7 +251,7 @@ struct SlowReader final : juce::AudioFormatReader
 
 struct ScanTests : juce::UnitTest
 {
-    ScanTests() : UnitTest ("Scanning") {}
+    explicit ScanTests (const String& name = "Scanning") : UnitTest (name) {}
 
     using Signal = std::function<float (int channel, int sample)>;
     juce::TemporaryFile temp;
@@ -2855,6 +2856,463 @@ struct ScanTests : juce::UnitTest
     }
 };
 
+//==============================================================================
+/** Cutting the silence out: finding it, hearing it, keeping it and exporting it. */
+struct CutTests final : ScanTests
+{
+    CutTests() : ScanTests ("Cutting") {}
+
+    static constexpr int rate = 48000, seconds = 12;
+
+    static String text (const Parts& parts)
+    {
+        juce::StringArray all;
+        for (auto& p : parts)
+            all.add (String (p.getStart(), 2) + "-" + String (p.getEnd(), 2));
+        return all.joinIntoString (" ");
+    }
+    static juce::AudioBuffer<float> values (const File& f)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+        juce::AudioBuffer<float> b;
+        if (reader != nullptr)
+        {
+            b.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (b.getArrayOfWritePointers(), b.getNumChannels(), 0, b.getNumSamples());
+        }
+        return b;
+    }
+
+    void runTest() override
+    {
+        findTheParts();
+        anyRecording();
+        keepThem();
+        playThem();
+        exportThem();
+        dir.deleteRecursively();
+    }
+
+    void findTheParts()
+    {
+        const auto partsOf = [this] (const Signal& signal, CutSettings settings = {}, int channels = 1, double sampleRate = rate, std::optional<float> below = {})
+        {
+            fresh();
+            write ("Stem.wav", channels, (int) (seconds * sampleRate), signal, sampleRate);
+            auto s = scan();
+            s.cutting = settings;
+            cutSilence (s);
+            if (below)
+            {
+                s.files[0].cut = { true, *below, true };
+                updateParts (s);
+            }
+            return text (s.files[0].parts);
+        };
+
+        beginTest ("Finding the parts with sound");
+        expectEquals (partsOf (playedOverNoise (0.0005f)), String ("2.90-5.30 7.90-9.30"));
+        expectEquals (partsOf (playedOverNoise (0.0f)), String ("2.90-5.30 7.90-9.30"));
+        expectEquals (partsOf (playedOverNoise (0.0005f), { 2.5, 0.25, 0.0 }), String ("2.75-5.00 7.75-9.00"));
+        expectEquals (partsOf ([base = playedOverNoise (0.0005f)] (int c, int i) { return c == 0 ? 0.0f : base (c, i); }, {}, 2), String ("2.90-5.30 7.90-9.30"));
+        expectEquals (partsOf ([base = playedOverNoise (0.0005f)] (int c, int i) { return 0.3f + 0.5f * base (c, i); }), String ("2.90-5.30 7.90-9.30"), "an offset is no sound");
+        for (auto r : { 22050.0, 44100.0, 96000.0 })
+            expectEquals (partsOf ([base = playedOverNoise (0.0005f), r] (int c, int i) { return base (c, (int) std::floor (i * (rate / r))); }, {}, 1, r), String ("2.90-5.30 7.90-9.30"), String (r));
+
+        beginTest ("Pauses that are shorter stay in");
+        expectEquals (partsOf (playedOverNoise (0.0005f), { 4.0, 0.1, 0.3 }), String());
+        expectEquals (partsOf ([] (int, int i) { return i < rate * 5 || (i > rate * 6 && i < rate * 10) ? 0.4f * std::sin ((float) i * 0.03f) : 0.0f; }), String ("0.00-10.30"));
+        expectEquals (partsOf ([] (int, int i) { return i < rate * 5 || (i > rate * 6 && i < rate * 10) ? 0.4f * std::sin ((float) i * 0.03f) : 0.0f; }, { 0.5, 0.1, 0.3 }), String ("0.00-5.30 5.90-10.30"));
+        expectEquals (partsOf ([] (int, int i) { return i < rate * 5 || (i > rate * 6 && i < rate * 10) ? 0.4f * std::sin ((float) i * 0.03f) : 0.0f; }, { 0.5, 0.4, 0.7 }), String ("0.00-10.70"), "no room for a cut");
+
+        beginTest ("Quiet sound is kept");
+        expectEquals (partsOf ([base = playedOverNoise (0.0005f)] (int c, int i)
+        {
+            return base (c, i) + (i >= rate * 10.2 && i < rate * 10.4 ? 0.004f * std::sin ((float) i * 0.05f) : 0.0f);
+        }, { 1.0, 0.1, 0.3 }), String ("2.90-5.30 7.90-9.30 10.10-10.70"));
+        {
+            fresh();
+            write ("Tail.wav", 1, rate * seconds, playedOverNoise (0.0002f, 0.5f));
+            auto s = scan();
+            cutSilence (s);
+            expect (s.files[0].parts.size() == 2 && s.files[0].parts[0].getEnd() > 6.1 && s.files[0].parts[0].getEnd() < 6.8, text (s.files[0].parts));
+        }
+
+        beginTest ("Nothing to cut");
+        expectEquals (partsOf (sine (200, 0.3)), String());
+        expectEquals (partsOf (sine (200, 0.003)), String(), "quiet from start to end");
+        expectEquals (partsOf ([] (int, int i) { return (i < rate * 6 ? 0.008f : 0.8f) * std::sin ((float) i * 0.03f); }), String(), "a quiet verse");
+        expectEquals (partsOf (playedOverNoise (0.02f)), String(), "loud noise may be bleed");
+        expectEquals (partsOf (playedOverNoise (0.02f), {}, 1, rate, -30.0f), String ("2.90-5.30 7.90-9.30"), "but the user can say it isn't");
+        expectEquals (partsOf (sine (200, 0.003), {}, 1, rate, -20.0f), String(), "never cut away completely");
+        fresh();
+        write ("Silent.wav", 1, rate, [] (int, int) { return 0.0f; });
+        write ("Gtr.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        write ("Vox.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        dir.getChildFile ("Broken.wav").replaceWithText ("nope");
+        auto s = scan();
+        expect (! isAnyCut (s) && countCuts (s).stems == 0);
+        cutSilence (s);
+        expect (! find (s, "Silent.wav").cut.on && ! find (s, "Broken.wav").cut.on && find (s, "Gtr.wav").cut.on);
+        auto count = countCuts (s);
+        expect (isAnyCut (s) && count.stems == 2 && count.clips == 4);
+        expectWithinAbsoluteError (count.seconds, 2 * (seconds - 3.8), 0.001);
+        auto one = scan();
+        for (int i = 0; i < (int) one.files.size(); ++i)
+            if (one.files[(size_t) i].relativePath == "Vox.wav")
+                cutSilence (one, { i });
+        count = countCuts (one);
+        expect (count.stems == 1 && count.clips == 2 && ! find (one, "Gtr.wav").cut.on);
+        find (one, "Vox.wav").cut = { true, -33.0f, true };
+        cutSilence (one);
+        expect (juce::exactlyEqual (find (one, "Vox.wav").cut.below, -33.0f) && countCuts (one).stems == 2, "a level that the user chose stays");
+    }
+
+    /** Whatever the recording is like, no sound is lost, and every long pause goes. */
+    void anyRecording()
+    {
+        beginTest ("No sound is ever cut away");
+        juce::Random r (11);
+        for (int round = 0; round < 400; ++round)
+        {
+            AudioFacts audio;
+            audio.readable = true;
+            audio.sampleRate = 44100;
+            const auto count = 1 + r.nextInt (3000);
+            audio.lengthInSamples = count * 441 - r.nextInt (441);
+            auto levels = std::make_shared<std::vector<juce::uint8>> ((size_t) count);
+            const auto quiet = (juce::uint8) r.nextInt (100), loud = (juce::uint8) (150 + r.nextInt (100));
+            for (int i = 0; i < count;)
+            {
+                const bool on = r.nextBool();
+                for (auto n = 1 + r.nextInt (r.nextBool() ? 20 : 500); n > 0 && i < count; --n, ++i)
+                    (*levels)[(size_t) i] = on ? loud : quiet;
+            }
+            audio.activity = levels;
+            const auto below = AudioFacts::levelOf (120);
+            const CutSettings settings { 0.2 + r.nextDouble() * 3, r.nextDouble(), r.nextDouble() * 3 };
+            const auto parts = findParts (audio, below, settings);
+
+            const auto length = audio.seconds();
+            double last = -1;
+            bool inOrder = true;
+            for (auto& p : parts)
+            {
+                inOrder &= p.getStart() >= 0 && p.getStart() > last && p.getLength() > 0 && p.getEnd() <= length;
+                last = p.getEnd();
+            }
+            expect (inOrder);
+            const auto isKept = [&] (double from, double to)
+            {
+                return parts.empty() || std::any_of (parts.begin(), parts.end(), [&] (auto& p) { return p.getStart() <= juce::jmax (0.0, from) + 0.0006 && p.getEnd() >= juce::jmin (length, to) - 0.0006; });
+            };
+            bool allKept = true, allCut = true;
+            int longPauses = 0;
+            for (int i = 0; i < count;)
+            {
+                auto end = i;
+                while (end < count && (*levels)[(size_t) end] == (*levels)[(size_t) i])
+                    ++end;
+                const auto from = i * 0.01, to = end * 0.01;
+                if ((*levels)[(size_t) i] == loud)
+                    allKept &= isKept (from - settings.before, to + settings.after);
+                else if (to - from > settings.pause + 0.011 && to - from > settings.before + settings.after + 0.07)
+                {
+                    ++longPauses;
+                    allCut &= ! isKept (from, to);
+                }
+                i = end;
+            }
+            expect (allKept, "sound was cut");
+            expect (parts.empty() ? longPauses == 0 || std::count (levels->begin(), levels->end(), loud) == 0 : allCut, "a pause was left");
+        }
+    }
+
+    void keepThem()
+    {
+        beginTest ("Cuts are kept with the song");
+        fresh();
+        write ("Gtr.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        write ("Vox.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        write ("Bass.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        auto s = scan();
+        const auto whole = editsToJson (s);
+        expect (! whole.contains ("cut"));
+        s.cutting = { 2.0, 0.2, 0.5 };
+        cutSilence (s);
+        find (s, "Vox.wav").cut.below = -30;
+        find (s, "Vox.wav").cut.own = true;
+        find (s, "Bass.wav").cut.on = false;
+        updateParts (s);
+        const auto automatic = find (s, "Gtr.wav").cut.below;
+        const auto edits = editsToJson (s);
+        expect (edits != whole && editsToJson (s, false) == edits);
+
+        auto again = scan();
+        expect (applyEdits (again, edits));
+        expect (again.cutting == s.cutting && editsToJson (again) == edits);
+        expectEquals (text (find (again, "Gtr.wav").parts), String ("2.80-5.50 7.80-9.50"));
+        expect (find (again, "Bass.wav").parts.empty() && juce::exactlyEqual (find (again, "Vox.wav").cut.below, -30.0f));
+        expect (applyEdits (again, whole) && ! isAnyCut (again) && find (again, "Gtr.wav").parts.empty() && again.cutting == CutSettings());
+
+        // A stem that was exported again has its own noise, but what the user chose stays.
+        write ("Gtr.wav", 1, rate * seconds, playedOverNoise (0.0025f));
+        write ("Vox.wav", 1, rate * seconds, [base = playedOverNoise (0.0025f)] (int c, int i) { return base (c, i + rate); });
+        again = scan();
+        expect (applyEdits (again, edits));
+        expect (find (again, "Gtr.wav").cut.below > automatic + 5, String (find (again, "Gtr.wav").cut.below));
+        expectEquals (text (find (again, "Gtr.wav").parts), String ("2.80-5.50 7.80-9.50"));
+        expect (juce::exactlyEqual (find (again, "Vox.wav").cut.below, -30.0f));
+        expectEquals (text (find (again, "Vox.wav").parts), String ("1.80-4.50 6.80-8.50"));
+
+        for (auto* odd : { "{\"stems\":[{\"file\":\"Gtr.wav\",\"cut\":{\"below\":\"x\",\"own\":true}}],\"cutting\":{\"pause\":-5,\"before\":99,\"after\":\"y\"}}",
+                           "{\"stems\":[{\"file\":\"Gtr.wav\",\"cut\":[1]}],\"cutting\":3}" })
+        {
+            again = scan();
+            applyEdits (again, odd);
+            const auto& c = again.cutting;
+            const auto below = find (again, "Gtr.wav").cut.below;
+            expect (c.pause >= shortestPause && c.pause <= longestPause && c.before >= 0 && c.before <= mostBefore && c.after >= 0 && c.after <= mostAfter
+                    && below >= lowestSilence && below <= highestSilence, odd);
+        }
+    }
+
+    void playThem()
+    {
+        beginTest ("The cuts are heard");
+        fresh();
+        const auto value = [] (int stem, juce::int64 i) { return 0.05f + (float) ((i * (7919 + 104 * stem) + 31 * stem) % 20011) / 20011.0f * 0.2f; };
+        constexpr int length = rate * 6;
+        for (int k = 0; k < 2; ++k)
+            write ("Stem " + String (k) + ".wav", 1, length, [&] (int, int i) { return value (k, i); }, rate, 32);
+        const Parts parts { { 0.5, 1.25 }, { 2.0, 3.0 } };
+        SongMixer mixer;
+        mixer.prepareToPlay (512, rate);
+        const auto set = [&] (const Parts& p, bool gaps)
+        {
+            mixer.setStems ({ { dir.getChildFile ("Stem 0.wav"), 6.0, true, 1, 1, 0, 0, 0, false, p, gaps }, { dir.getChildFile ("Stem 1.wav"), 6.0, true } });
+        };
+        juce::AudioBuffer<float> block (2, 512);
+        /** How much of the first stem is heard, from 0 to 1. The second one is always there. */
+        const auto play = [&] (int blocks, const std::function<void (juce::int64 place, float gain)>& check)
+        {
+            for (int done = 0, tries = 0; done < blocks && tries < 20000; ++tries)
+            {
+                const auto place = (juce::int64) std::llround (mixer.getPosition() * rate);
+                nextBlock (mixer, block);
+                if ((juce::int64) std::llround (mixer.getPosition() * rate) == place)
+                {
+                    juce::Thread::sleep (1);
+                    continue;
+                }
+                ++done;
+                for (int i = 0; i < 512 && place + i < length; ++i)
+                    check (place + i, (block.getSample (0, i) - value (1, place + i)) / value (0, place + i));
+            }
+        };
+        const auto inPart = [&] (juce::int64 place, int room)
+        {
+            return std::any_of (parts.begin(), parts.end(), [&] (auto& p) { return place >= (juce::int64) (p.getStart() * rate) - room && place < (juce::int64) (p.getEnd() * rate) + room; });
+        };
+        constexpr int fade = 256 + 64;
+        for (bool gaps : { false, true })
+        {
+            set (parts, gaps);
+            mixer.setPosition (0);
+            mixer.start();
+            int wrong = 0, whole = 0, silent = 0;
+            float last = -1, steepest = 0;
+            play (rate * 4 / 512, [&] (juce::int64 place, float gain)
+            {
+                if (place < 512)
+                    return;             // everything fades in there
+                if (last >= 0)
+                    steepest = juce::jmax (steepest, std::abs (gain - last));
+                last = gain;
+                const bool cut = ! inPart (place, fade), kept = inPart (place, 0);
+                whole += gain > 0.999f;
+                silent += gain < 0.001f;
+                if (kept || cut)
+                    wrong += std::abs (gain - (kept != gaps ? 1.0f : 0.0f)) > 0.0002f;
+                else
+                    wrong += gain < -0.0002f || gain > 1.0002f;     // a fade, so every part is complete
+            });
+            expectEquals (wrong, 0);
+            expect (whole > rate && silent > rate);
+            expect (steepest < 0.006f, "a click: " + String (steepest));
+            mixer.stop();
+        }
+
+        // Around the loop, which starts inside a part and ends in a gap, and back to the whole stem.
+        set (parts, false);
+        mixer.setLoop (1.0, 1.8, true);
+        mixer.setPosition (1.0);
+        mixer.start();
+        int wrong = 0, rounds = 0;
+        juce::int64 last = 0;
+        play (rate * 4 / 512, [&] (juce::int64 place, float gain)
+        {
+            const auto loopEnd = (juce::int64) (1.8 * rate);
+            if (place >= loopEnd)
+                return;             // this block goes over the end
+            rounds += place < last;
+            last = place;
+            const auto start = (juce::int64) rate;
+            if (place > start + 1024 && place < loopEnd - 512)
+                wrong += inPart (place, 0) ? std::abs (gain - 1.0f) > 0.0002f : ! inPart (place, fade) && std::abs (gain) > 0.0002f;
+        });
+        expect (rounds >= 3);
+        expectEquals (wrong, 0);
+        mixer.setLoop (0, 0, false);
+        set ({}, false);
+        mixer.setPosition (3.5);
+        wrong = 0;
+        int samples = 0;
+        play (60, [&] (juce::int64 place, float gain)
+        {
+            if (++samples > 2048 && place < length - 512)
+                wrong += std::abs (gain - 1.0f) > 0.0002f;
+        });
+        expect (samples > 20000);
+        expectEquals (wrong, 0);
+        mixer.stop();
+    }
+
+    void exportThem()
+    {
+        beginTest ("Cut stems in a song file");
+        fresh();
+        juce::TemporaryFile outTemp;
+        const auto out = outTemp.getFile();
+        write ("Kick.wav", 1, rate * seconds, playedOverNoise (0.0005f));
+        write ("Gtr.wav", 2, rate * seconds, playedOverNoise (0.0005f));
+        write ("Bass.wav", 1, rate * seconds, sine (70, 0.2));
+        write ("Vox.wav", 1, rate * seconds, playedOverNoise (0.0f));
+        auto s = scan();
+        cutSilence (s);
+        const auto clipsIn = [] (const File& songFile)
+        {
+            std::map<String, String> clips;
+            juce::ZipFile zip (songFile);
+            std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("project.xml")));
+            const auto xml = juce::parseXML (in->readEntireStreamAsString());
+            std::map<String, String> tracks;
+            for (auto* folder : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+                for (auto* t : folder->getChildWithTagNameIterator ("Track"))
+                    tracks[t->getStringAttribute ("id")] = t->getStringAttribute ("name");
+            const std::function<void (const juce::XmlElement&)> look = [&] (const juce::XmlElement& e)
+            {
+                if (e.hasTagName ("Lanes") && tracks.count (e.getStringAttribute ("track")) > 0)
+                {
+                    auto& t = clips[tracks[e.getStringAttribute ("track")]];
+                    for (auto* c : e.getChildByName ("Clips")->getChildWithTagNameIterator ("Clip"))
+                    {
+                        const auto* audio = c->getFirstChildElement();
+                        const auto time = c->getDoubleAttribute ("time");
+                        t << (t.isEmpty() ? "" : " ") << String (time, 2) << "-" << String (time + c->getDoubleAttribute ("duration"), 2);
+                        if (! juce::approximatelyEqual (time, c->getDoubleAttribute ("playStart")) || c->getStringAttribute ("contentTimeUnit") != "seconds"
+                            || ! audio->hasTagName ("Audio") || ! juce::approximatelyEqual (audio->getDoubleAttribute ("duration"), (double) seconds))
+                            t << " wrong";
+                    }
+                }
+                for (auto* child : e.getChildIterator())
+                    look (*child);
+            };
+            look (*xml->getChildByName ("Arrangement"));
+            return clips;
+        };
+        const String cut ("2.90-5.30 7.90-9.30"), uncut ("0.00-12.00");
+        ExportOptions options;
+        options.songFile = options.cuts = options.roughMix = true;
+        auto r = exportSession (s, out, options);
+        expect (r.succeeded(), r.error + r.songFileError + r.roughMixError);
+        auto clips = clipsIn (r.songFile);
+        expect (clips.size() == 4 && clips["Kick"] == cut && clips["Guitar"] == cut && clips["Vocal"] == cut && clips["Bass"] == uncut,
+                clips["Kick"] + ", " + clips["Guitar"] + ", " + clips["Vocal"] + ", " + clips["Bass"]);
+        for (auto& f : r.files)
+            expect (f.isExactCopy() && f.stem->file.hasIdenticalContentTo (out.getChildFile (f.fileName)), f.fileName);
+        const auto report = out.getChildFile ("MixPrep report.txt").loadFileAsString();
+        expect (report.contains ("In the song file: 2 clips, at 0:02.9-0:05.3, 0:07.9-0:09.3. This file is still whole"), report);
+
+        // The rough mix sounds like the song, without the noise between the parts.
+        const auto rough = values (r.roughMix);
+        expectEquals (rough.getNumSamples(), rate * seconds);
+        const auto isOnlyBass = [&] (double from, double to)
+        {
+            // Bass alone is a clean tone, so every sample follows from the two before it.
+            const auto k = 2.0 * std::cos (juce::MathConstants<double>::twoPi * 70 / rate);
+            double most = 0;
+            for (int i = (int) (from * rate); i < (int) (to * rate); ++i)
+                most = juce::jmax (most, std::abs (rough.getSample (0, i) - k * rough.getSample (0, i - 1) + rough.getSample (0, i - 2)));
+            return most < 2.0e-5;
+        };
+        expect (isOnlyBass (0.1, 2.8) && isOnlyBass (5.4, 7.8) && isOnlyBass (9.4, 11.9));
+        expect (! isOnlyBass (3.5, 4.0) && rough.getMagnitude (0, rate * 3, rate) > 0.4f);
+
+        // Without the wish for it, or without cuts, nothing changes.
+        options.cuts = false;
+        r = exportSession (s, out, options);
+        clips = clipsIn (r.songFile);
+        expect (r.succeeded() && clips["Kick"] == uncut && clips["Guitar"] == uncut);
+
+        beginTest ("Cut stems in a Reaper song");
+        ExportOptions reaper;
+        reaper.reaperFile = reaper.cuts = true;
+        r = exportSession (s, out, reaper);
+        expect (r.succeeded(), r.songFileError);
+        {
+            juce::StringArray items;
+            String now;
+            for (auto& l : juce::StringArray::fromLines (r.songFile.loadFileAsString()))
+            {
+                const auto word = l.trim().upToFirstOccurrenceOf (" ", false, false);
+                const auto number = String (l.trim().fromFirstOccurrenceOf (" ", false, false).getDoubleValue(), 2);
+                if (word == "POSITION")     now = number;
+                if (word == "LENGTH")       now << "+" << number;
+                if (word == "SOFFS")        now << "@" << number;
+                if (word == "FILE")         items.add (now);
+            }
+            const String two ("2.90+2.40@2.90 7.90+1.40@7.90");
+            expectEquals (items.joinIntoString (" "), two + " 0.00+12.00@0.00 " + two + " " + two);
+        }
+
+        beginTest ("Cut stems without a song file are silent between the parts");
+        for (bool printed : { false, true })
+        {
+            find (s, "Kick.wav").mix.fader = printed ? -6.0f : 0.0f;
+            ExportOptions stems;
+            stems.cuts = true;
+            stems.printMix = printed;
+            r = exportSession (s, out, stems);
+            expect (r.succeeded(), r.error);
+            for (auto& f : r.files)
+            {
+                const auto before = values (f.stem->file), after = values (out.getChildFile (f.fileName));
+                expectEquals (after.getNumSamples(), before.getNumSamples());
+                const auto name = f.stem->relativePath;
+                const auto gain = printed && name == "Kick.wav" ? juce::Decibels::decibelsToGain (-6.0f) : 1.0f;
+                if (name == "Bass.wav" || name == "Vox.wav")
+                    expect (f.muted.empty() && (printed || f.isExactCopy()), name);
+                else
+                {
+                    expect (f.muted.size() == 3 && f.parts.empty(), name);
+                    int wrong = 0;
+                    for (auto& p : f.stem->parts)
+                        for (int i = (int) std::ceil (p.getStart() * rate); i < (int) (p.getEnd() * rate); ++i)
+                            wrong += std::abs (after.getSample (0, i) - before.getSample (0, i) * gain) > 1.0e-6f;
+                    expectEquals (wrong, 0);
+                    for (auto& gap : Parts { { 0.0, 2.8 }, { 5.4, 7.8 }, { 9.4, 12.0 } })
+                        expectEquals (after.getMagnitude ((int) (gap.getStart() * rate), (int) (gap.getLength() * rate)), 0.0f);
+                }
+            }
+        }
+        expect (out.getChildFile ("MixPrep report.txt").loadFileAsString().contains ("between the parts"));
+        out.deleteRecursively();
+    }
+};
+
 struct SongTests : juce::UnitTest
 {
     SongTests() : UnitTest ("Songs") {}
@@ -3280,6 +3738,7 @@ struct OutputTests : juce::UnitTest
 static AboutTests aboutTests;
 static NameTests nameTests;
 static ScanTests scanTests;
+static CutTests cutTests;
 static SongTests songTests;
 static OutputTests outputTests;
 
@@ -3364,7 +3823,10 @@ int main (int argc, char* argv[])
     }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &aboutTests, &nameTests, &scanTests, &songTests, &outputTests });
+    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &cutTests, &songTests, &outputTests };
+    if (argc > 1)           // only these, such as "Cutting"
+        tests.removeIf ([&] (auto* t) { return ! juce::StringArray (argv + 1, argc - 1).contains (t->getName()); });
+    runner.runTests (tests);
 
     int passes = 0, failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

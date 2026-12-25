@@ -87,6 +87,14 @@ look::GroupColour StemList::colourOf (const StemFile& s)
     return s.audio.readable && s.colour.isNotEmpty() ? look::clayWithInk (look::colourFrom (s.colour)) : look::groupColour (s.name.group, s.audio.readable);
 }
 
+std::vector<juce::Range<double>> StemList::partsOf (const StemFile& s)
+{
+    auto parts = s.parts;
+    for (auto& p : parts)
+        p = { p.getStart() / s.audio.seconds(), p.getEnd() / s.audio.seconds() };
+    return parts;
+}
+
 static look::GroupColour blockColour (const StemFile& s)  { return look::groupColour (s.name.group, s.audio.readable); }
 
 String StemList::headingOf (const StemFile& s)
@@ -469,12 +477,12 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
     look::embossedText (g, s->audio.readable ? s->name.cleanName : s->file.getFileName(), c.name, left);
 
     const auto clip = clipFor (*s, c.clip);
-    if (clip.getWidth() < c.clip.getWidth() - 2)
+    if (clip.getWidth() < c.clip.getWidth() - 2 || ! s->parts.empty())
         look::well (g, c.clip, 15.0f, look::theme().groove);
     const bool silenced = wholeSong && s->audio.readable && ! isHeard (*s);
     if (silenced)
         g.beginTransparencyLayer (0.3f);
-    look::clip (g, clip, 15.0f, colours, s->audio.overview, String::toHexString ((juce::int64) s->audio.audioHash));
+    look::clip (g, clip, 15.0f, colours, s->audio.overview, String::toHexString ((juce::int64) s->audio.audioHash), partsOf (*s));
     if (silenced)
         g.endTransparencyLayer();
 

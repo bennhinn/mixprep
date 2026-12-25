@@ -38,6 +38,15 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
 - Drag stems to reorder them or move them to another group, or right-click to pick a group.
   Ctrl-click and Shift-click select several.
 - **To check** shows only the stems with a note, and those where the group is a guess.
+- **Cut silence** finds where nothing plays, for every stem or the ones you select, and shows what stays. You hear it
+  right away, and nothing counts until you press **Use these cuts**. In your song file each part is then a clip of its
+  own, at its own place. The audio files stay whole, so in your DAW you can drag the end of a clip to get more of it back.
+  - **Silence below** is the level that counts as silence, for each stem: just above its own noise. Drag it up when
+    headphone bleed stays, or down when something quiet goes. Double-click for the suggestion.
+  - **Shortest pause**: pauses that are shorter stay in, so a phrase or a beat stays in one piece. **Room before** and
+    **Room after** keep breaths and the ends of notes.
+  - **Hear what's cut** plays only what goes, to check that nothing you need is in there.
+  - Untick a stem to leave it whole. Press **Cut silence** again to change the cuts later.
 - The sun and moon at the top right switch between a light and a dark look.
 - The round dot next to a stem's name chooses a colour for that stem or its whole group. You can also
   right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
@@ -181,6 +190,8 @@ the sound until you move it or press **Set levels**.
   is best for plug-ins. **Mix printed in** also has faders, pan, buses and Main, so everything sounds right with all
   faders at 0, but the level into your plug-ins changes. Stems that are muted then go into a folder `Muted`,
   without the mix.
+- **Cut the silence** uses the cuts that you chose with **Cut silence**. Programs that only get the stems have no clips,
+  so there the same places are silent in the files, and every file keeps its length.
 - **Rough mix** is your balance in one stereo file, to compare with later. **Mix sheet** is a text file that says
   where every fader, pan and mute is, and what the final check noted for later.
 - When it's done, drag the song or the stems from MixPrep right into your DAW, or let MixPrep open it there.
@@ -214,6 +225,7 @@ libxrender-dev libfreetype-dev libfontconfig1-dev`.
     mixprep scan "path/to/stems"                report only
     mixprep export "path/to/stems"              export without asking
     mixprep export "path/to/stems" --to "D:/Mix" --mono --mute-gaps
+    mixprep export "path/to/stems" --song --cut-silence
     mixprep drive "path/to/stems"               is this drive fast enough to play them all together?
     mixprep rules > my-rules.json               then use --rules my-rules.json
 
@@ -222,7 +234,7 @@ On Windows you can also drop a folder of stems onto `mixprep.exe`.
 Each group gets its own folder, such as `01 Drums` (`--flat` puts everything in one). `--reaper` also writes a
 Reaper project, `--rough-mix` the mix as one file and `--mix-sheet` the faders as text. `--song` also
 writes a `.dawproject` file, which Studio One 6.5+ (Pro), Fender Studio Pro, Cubase 14 and Bitwig can
-open as a song: groups are folder tracks, faders are where the mixer has them and every clip starts at zero.
+open as a song: groups are folder tracks, faders are where the mixer has them and every stem starts at zero.
 Each folder plays through its own bus, such as Drum Bus (`--no-buses` leaves those out).
 It holds its own copy of the audio, up to 4 GB. Its tempo is 120, since stems don't carry one.
 
@@ -233,6 +245,8 @@ Files are copied byte for byte unless you trim them, flip their polarity or chan
 
 - `--mono`: stereo files whose two sides are the same become mono. Some DAWs play a centred
   mono file quieter than the same stereo file, depending on their pan law.
+- `--cut-silence`: cuts out where nothing plays, with the levels and pauses that the app suggests. In a song file every
+  part becomes a clip, and the files stay whole. Without a song file, those places are silent in the files.
 - `--mute-gaps`: silences steady hiss or hum in gaps of 1 second or more. It keeps 0.2 s before
   and at least 0.5 s after each part, and skips a file when it isn't sure. It doesn't remove headphone bleed.
 

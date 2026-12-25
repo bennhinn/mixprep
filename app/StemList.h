@@ -45,6 +45,8 @@ public:
 
     static bool needsCheck (const mixprep::StemFile&);
     static look::GroupColour colourOf (const mixprep::StemFile&);
+    /** What a cut leaves of it, from 0 to 1. */
+    static std::vector<juce::Range<double>> partsOf (const mixprep::StemFile&);
     /** The name on the group's block. */
     static juce::String headingOf (const mixprep::StemFile&);
 

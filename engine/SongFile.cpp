@@ -141,22 +141,26 @@ namespace
             lane->setAttribute ("id", ids.next());
             auto* clips = lane->createNewChildElement ("Clips");
             clips->setAttribute ("id", ids.next());
-            auto* clip = clips->createNewChildElement ("Clip");
-            clip->setAttribute ("time", "0");
-            clip->setAttribute ("duration", audio.seconds());
-            clip->setAttribute ("contentTimeUnit", "seconds");
-            clip->setAttribute ("playStart", "0");
-            clip->setAttribute ("name", f.stem->name.cleanName);
+            for (auto& part : f.clips())
+            {
+                // Every clip has the whole file behind it, and starts as far into it as into the song.
+                auto* clip = clips->createNewChildElement ("Clip");
+                clip->setAttribute ("time", part.getStart());
+                clip->setAttribute ("duration", part.getLength());
+                clip->setAttribute ("contentTimeUnit", "seconds");
+                clip->setAttribute ("playStart", part.getStart());
+                clip->setAttribute ("name", f.stem->name.cleanName);
 
-            auto* content = clip->createNewChildElement ("Audio");
-            content->setAttribute ("timeUnit", "seconds");
-            content->setAttribute ("channels", channels);
-            content->setAttribute ("duration", audio.seconds());
-            content->setAttribute ("sampleRate", juce::roundToInt (audio.sampleRate));
-            content->setAttribute ("id", ids.next());
-            auto* file = content->createNewChildElement ("File");
-            file->setAttribute ("path", audioPath (f));
-            file->setAttribute ("external", "false");
+                auto* content = clip->createNewChildElement ("Audio");
+                content->setAttribute ("timeUnit", "seconds");
+                content->setAttribute ("channels", channels);
+                content->setAttribute ("duration", audio.seconds());
+                content->setAttribute ("sampleRate", juce::roundToInt (audio.sampleRate));
+                content->setAttribute ("id", ids.next());
+                auto* file = content->createNewChildElement ("File");
+                file->setAttribute ("path", audioPath (f));
+                file->setAttribute ("external", "false");
+            }
         }
 
         auto* master = addTrack (*structure, ids, "Master", "audio", {});

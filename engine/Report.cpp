@@ -230,6 +230,13 @@ String makeExportReport (const Session& session, const ExportResult& result)
             line ("Changed: stereo width " + String (juce::roundToInt (f.width * 100.0f)) + "%" + (juce::exactlyEqual (f.trim, 0.0f) ? ", and saved as 32-bit float so nothing is lost" : ""));
         if (f.flippedLeft || f.flippedRight)
             line (String ("Changed: polarity flipped") + (f.stem->audio.channels != 2 || f.flippedLeft == f.flippedRight ? "" : f.flippedLeft ? " on the left side" : " on the right side"));
+        if (! f.parts.empty())
+        {
+            juce::StringArray places;
+            for (auto& p : f.parts)
+                places.add (formatTime (p.getStart(), true) + "-" + formatTime (p.getEnd(), true));
+            line ("In the song file: " + String ((int) f.parts.size()) + (f.parts.size() == 1 ? " clip" : " clips") + ", at " + places.joinIntoString (", ") + ". This file is still whole");
+        }
         if (! f.muted.empty())
         {
             const auto rate = f.stem->audio.sampleRate;
@@ -240,7 +247,7 @@ String makeExportReport (const Session& session, const ExportResult& result)
                 seconds += (double) g.getLength() / rate;
                 places.add (formatTime ((double) g.getStart() / rate, true) + "-" + formatTime ((double) g.getEnd() / rate, true));
             }
-            line ("Changed: muted " + String (seconds, 1) + " s of background noise at " + places.joinIntoString (", "));
+            line ("Changed: silenced " + String (seconds, 1) + " s between the parts, at " + places.joinIntoString (", "));
         }
         if (f.note.isNotEmpty())
             line ("Note: " + f.note);

@@ -1,10 +1,10 @@
-# Uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
+# Cuts the silence out of a stem, and uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
 # drags the song and the stems out, and opens the song. Then it goes Home, changes a few settings, reads the help, renames the
 # song's folder, opens it again, and starts once more to go on with that song.
 # Pictures of it go into the folder $Pictures.
 param([string] $Program, [string] $Stems, [string] $Pictures)
 $ErrorActionPreference = "Stop"
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, System.IO.Compression.FileSystem
 Add-Type -Namespace Win -Name Mouse -ReferencedAssemblies System.Drawing -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetCursorPos (int x, int y);
@@ -145,6 +145,14 @@ $app = Start-Process $Program -ArgumentList "`"$Stems`"" -PassThru
 $null = $app.Handle
 try {
     foreach ($i in 1..40) { $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
+    Press "Cut silence"
+    $null = Find "Use these cuts"
+    Press "Cancel"
+    Press "Cut silence"
+    $null = Find "Use these cuts"
+    Start-Sleep 1
+    Picture "0 cut silence"
+    Press "Use these cuts"
     Press "Export"
     Start-Sleep 2
     Picture "1 options"
@@ -156,6 +164,12 @@ try {
     Picture "2 finished"
     $song = Get-ChildItem $export -Filter *.dawproject
     Check ($song -and (Test-Path "$export\Rough mix.wav") -and (Test-Path "$export\Mix sheet.txt")) "it exports the song file, the rough mix and the mix sheet"
+    $zip = [IO.Compression.ZipFile]::OpenRead($song.FullName)
+    $reader = New-Object IO.StreamReader ($zip.GetEntry("project.xml").Open())
+    $clips = [regex]::Matches($reader.ReadToEnd(), "<Clip ").Count
+    $reader.Dispose(); $zip.Dispose()
+    Check ($clips -eq 4) "the stem with a pause has two clips, the other two are whole: $clips clips"
+    Check ((Get-FileHash "$Stems\Lead Vox.wav").Hash -eq (Get-FileHash (Get-ChildItem $export -Recurse -Filter "*Vocal*.wav")[0].FullName).Hash) "and its file is still whole"
 
     $got = @(Drag $song.Name)
     Check ($got.Count -eq 1 -and $got[0] -eq $song.FullName) "the song can be dragged into another program: $got"
