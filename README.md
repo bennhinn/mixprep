@@ -83,7 +83,7 @@ a song opens or exports.
 - **About**: the version, what's new in it, and the licences of what MixPrep is made with.
 - **Report a problem**: writes down the version, the window, the sound output, the size of the song and the last
   warnings. You add what went wrong, read the rest and delete what you want, then copy it. It has no audio in it, and
-  no names of songs or stems, except when a warning is about a file. MixPrep sends nothing by itself. **Copy it and
+  no names of songs or stems, except where one of those warnings is about them. MixPrep sends nothing by itself. **Copy it and
   open GitHub** opens a page where you can paste it, which everyone can read.
 
 ### Mixer

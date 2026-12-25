@@ -349,7 +349,7 @@ struct HelpView::ReportPage final : Page
         placeClay (done, top.removeFromRight (wide).withSizeKeepingCentre (wide, 40));
         title ("Report a problem", top);
         gap (6);
-        gap (paragraph ("Say what went wrong. Read the rest too: a message can have the name of a file in it, and you can delete anything.", row (0), 15.0f, look::Tone::text));
+        gap (paragraph ("Say what went wrong. Read the rest too: a message can name a song or a file, and you can delete anything.", row (0), 15.0f, look::Tone::text));
         gap (14);
         const auto box = row (juce::jmax (190, roomAbove (16 + 46 + 12 + 42)));
         well (box);

@@ -1945,9 +1945,9 @@ void MainComponent::setStatus (const String& text, look::Tone tone)
     statusTone = tone;
     if (tone == look::Tone::warning || tone == look::Tone::error)
     {
-        const auto line = juce::Time::getCurrentTime().formatted ("%H:%M  ") + text;
-        if (lastProblems.isEmpty() || lastProblems[lastProblems.size() - 1] != line)
-            lastProblems.add (line);
+        // It can be the one from before, back after something else was shown for a moment.
+        if (lastProblems.isEmpty() || ! lastProblems[lastProblems.size() - 1].endsWith ("  " + text))
+            lastProblems.add (juce::Time::getCurrentTime().formatted ("%H:%M  ") + text);
         if (lastProblems.size() > 20)
             lastProblems.remove (0);
     }
