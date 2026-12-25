@@ -65,7 +65,7 @@ function Drag($name) {
         if ($i -eq 12) { Picture "dragging $name" }
     }
     Start-Sleep -Milliseconds 300
-    Write-Host "Dropping on $([Win.Mouse]::At([System.Windows.Forms.Cursor]::Position.X, [System.Windows.Forms.Cursor]::Position.Y)), button down: $([Win.Mouse]::GetAsyncKeyState(1) -lt 0), dragged over it: $(Test-Path "$dropped.over")"
+    Write-Host "Dropping on $([Win.Mouse]::At([System.Windows.Forms.Cursor]::Position.X, [System.Windows.Forms.Cursor]::Position.Y)), button down: $([Win.Mouse]::GetAsyncKeyState(1) -lt 0), $(Get-Content "$dropped.over" -ErrorAction SilentlyContinue)"
     [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     foreach ($i in 1..20) { if (Test-Path $dropped) { break }; Start-Sleep -Milliseconds 250 }
     Start-Sleep -Milliseconds 300
@@ -73,23 +73,43 @@ function Drag($name) {
     if (Test-Path $dropped) { Get-Content $dropped -Encoding UTF8 }
 }
 
-# The window to drop things on.
+# The window to drop things on. It asks for the files as native programs do. .NET's own way asks for several kinds
+# of data at once, and JUCE says no to that.
 $catcher = Join-Path $work "catcher.exe"
 Add-Type -OutputAssembly $catcher -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Windows.Forms;
 class Catcher : Form {
+    [DllImport ("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile (IntPtr drop, uint index, System.Text.StringBuilder name, uint size);
+    FORMATETC files = new FORMATETC { cfFormat = 15, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = -1, tymed = TYMED.TYMED_HGLOBAL };
     Catcher (string file) {
         Text = "Drop here"; TopMost = true; AllowDrop = true;
         StartPosition = FormStartPosition.Manual; SetBounds (0, 0, 200, 150);
         DragEnter += delegate (object s, DragEventArgs e) {
-            File.WriteAllLines (file + ".over", e.Data.GetFormats());
-            if (e.Data.GetDataPresent (DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+            var answer = ((System.Runtime.InteropServices.ComTypes.IDataObject) e.Data).QueryGetData (ref files);
+            File.WriteAllText (file + ".over", "files: " + (answer == 0) + ", .NET's way: " + e.Data.GetDataPresent (DataFormats.FileDrop) + ", may copy: " + e.AllowedEffect);
+            if (answer == 0) e.Effect = DragDropEffects.Copy;
         };
-        DragDrop += delegate (object s, DragEventArgs e) { File.WriteAllLines (file, (string[]) e.Data.GetData (DataFormats.FileDrop)); Close(); };
+        DragDrop += delegate (object s, DragEventArgs e) {
+            try {
+                STGMEDIUM medium;
+                ((System.Runtime.InteropServices.ComTypes.IDataObject) e.Data).GetData (ref files, out medium);
+                var names = new string[DragQueryFile (medium.unionmember, 0xffffffff, null, 0)];
+                for (uint i = 0; i < names.Length; ++i) {
+                    var name = new System.Text.StringBuilder (1000);
+                    DragQueryFile (medium.unionmember, i, name, 1000);
+                    names[i] = name.ToString();
+                }
+                File.WriteAllLines (file, names);
+            }
+            catch (Exception problem) { File.WriteAllText (file, problem.ToString()); }
+        };
         Shown += delegate { File.WriteAllText (file + ".ready", ""); };
     }
-    [System.STAThread] static void Main (string[] args) { Application.Run (new Catcher (args[0])); }
+    [STAThread] static void Main (string[] args) { Application.Run (new Catcher (args[0])); }
 }
 "@
 
