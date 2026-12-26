@@ -8,6 +8,7 @@
 #include "Daws.h"
 #include "DemoSong.h"
 #include "FinalCheck.h"
+#include "Loading.h"
 #include "SongFile.h"
 #include "PlaybackSource.h"
 #include "Report.h"
@@ -3739,6 +3740,173 @@ static AboutTests aboutTests;
 static NameTests nameTests;
 static ScanTests scanTests;
 static CutTests cutTests;
+
+//==============================================================================
+/** How far a DAW is with a song, from what can be seen from outside. */
+struct LoadingTests final : juce::UnitTest
+{
+    LoadingTests() : UnitTest ("Loading") {}
+
+    using Phase = LoadProgress::Phase;
+    static constexpr juce::int64 mega = 1024 * 1024;
+
+    /** Goes on from the last sample, with a look every 0.3 seconds. Per second it reads and writes so many MB. */
+    struct Daw
+    {
+        LoadProgress progress;
+        LoadSample s;
+        double time = 100;
+        bool sawBack = false;
+
+        explicit Daw (juce::int64 size) : progress (size) {}
+        void go (double duration, double read = 0, double write = 0)
+        {
+            for (const auto end = time + duration - 0.001; time < end;)
+            {
+                time += 0.3;
+                s.read += (juce::int64) (read * 0.3 * (double) mega);
+                s.written += (juce::int64) (write * 0.3 * (double) mega);
+                const auto before = progress.getBytes();
+                progress.add (time, s);
+                sawBack = sawBack || progress.getBytes() < before;
+            }
+        }
+        void open (bool freezes)        { s.open = s.running = true; s.frozen = freezes; }
+    };
+
+    void runTest() override
+    {
+        beginTest ("A DAW that copies the audio out of the song");
+        {
+            Daw d (1000 * mega);
+            d.go (10);
+            expect (d.progress.getPhase() == Phase::waiting && ! d.progress.isWorking() && d.progress.getText().isEmpty());
+            d.open (true);
+            d.go (4.5, 100, 95);
+            expect (d.progress.getPhase() == Phase::reading && d.progress.isWorking() && ! d.progress.isUnclear());
+            expectWithinAbsoluteError (d.progress.getShare(), 0.4275, 0.01);
+            expect (d.progress.getSecondsLeft().has_value());
+            if (const auto left = d.progress.getSecondsLeft())
+                expectWithinAbsoluteError (*left, 6.0, 0.5);
+            expectEquals (d.progress.getText(), juce::String ("0.4 of 1.0 GB, about 5 seconds left"));
+            d.go (6.3, 100, 95);
+            expect (d.progress.getPhase() == Phase::finishing && d.progress.isWorking());
+            expectEquals (d.progress.getBytes(), 1000 * mega);
+            d.go (5);
+            expect (d.progress.getPhase() == Phase::finishing, "it still doesn't answer");
+            expect (d.progress.getText().contains ("builds"));
+            d.s.frozen = d.s.open = false;
+            d.go (1.2);
+            expect (d.progress.getPhase() == Phase::finishing, "it may have been just a moment");
+            d.go (0.9);
+            expect (d.progress.getPhase() == Phase::done && ! d.progress.isWorking());
+            expectEquals (d.progress.getText(), juce::String ("It took 0:16."));
+            d.go (20, 5);
+            expect (d.progress.getPhase() == Phase::done, "the song plays now");
+            expect (! d.sawBack);
+        }
+        beginTest ("One that only reads, and answers all the time");
+        {
+            Daw d (3000 * mega);
+            d.open (false);
+            d.go (9, 100);
+            expect (d.progress.getPhase() == Phase::reading && d.progress.isWorking());
+            expectEquals (d.progress.getText(), juce::String ("0.9 of 2.9 GB, about 20 seconds left"));
+            d.go (21.6, 100);
+            expect (d.progress.getPhase() == Phase::finishing);
+            d.go (4.5);
+            expect (d.progress.getPhase() == Phase::done, "also when it keeps the file open");
+        }
+        beginTest ("One that asks something first");
+        {
+            Daw d (1000 * mega);
+            d.open (false);
+            d.go (0.6, 1);
+            d.go (6);
+            expect (d.progress.getPhase() == Phase::done && ! d.progress.isWorking());
+            d.go (3, 100);
+            expect (d.progress.getPhase() == Phase::reading && d.progress.isWorking(), "it got its answer");
+            d.s.frozen = true;
+            d.go (12, 100);
+            d.s.frozen = d.s.open = false;
+            d.go (2.1);
+            expect (d.progress.getPhase() == Phase::done);
+        }
+        beginTest ("One that can't be measured, and one that is closed");
+        {
+            Daw d (1000 * mega);
+            d.open (true);
+            d.go (2.7);
+            expect (! d.progress.isUnclear());
+            d.go (9.3);
+            expect (d.progress.isUnclear() && d.progress.isWorking() && ! d.progress.getSecondsLeft());
+            expectEquals (d.progress.getText(), juce::String ("Busy for 0:12."));
+            d.s = {};
+            d.go (0.3);
+            expect (d.progress.getPhase() == Phase::gone && ! d.progress.isWorking());
+        }
+        beginTest ("How long it still takes, in words");
+        {
+            const auto after = [] (double size, double speed)
+            {
+                Daw d ((juce::int64) size * mega);
+                d.open (true);
+                d.go (6, speed);
+                return d.progress.getText().fromFirstOccurrenceOf (", ", false, false);
+            };
+            expectEquals (after (700, 100), juce::String ("a few seconds left"));
+            expectEquals (after (2200, 100), juce::String ("about 15 seconds left"));
+            expectEquals (after (4000, 100), juce::String ("about 30 seconds left"));
+            expectEquals (after (4000, 50), juce::String ("about a minute left"));
+            expectEquals (after (4000, 30), juce::String ("about 2 minutes left"));
+            expectEquals (after (4000, 1), juce::String(), "too early to say");
+            Daw empty (0);
+            empty.open (true);
+            empty.go (3);
+            expect (empty.progress.getShare() <= 1.0);
+        }
+        beginTest ("Looking takes no time");
+        {
+            const juce::TemporaryFile temporary (".dawproject");
+            expect (temporary.getFile().replaceWithText ("song"));
+            LoadSampler sampler (temporary.getFile());
+            const auto began = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < 10; ++i)
+                expect (! sampler.look().open);
+            const auto each = (juce::Time::getMillisecondCounterHiRes() - began) / 10;
+            logMessage ("One look takes " + juce::String (each, 1) + " ms");
+            expect (each < 200);
+        }
+       #if JUCE_LINUX
+        beginTest ("Another program is seen with the file");
+        {
+            const juce::TemporaryFile temporary (".dawproject");
+            const auto file = temporary.getFile();
+            expect (file.replaceWithText (juce::String::repeatedString ("0123456789", 200000)));
+            LoadSampler sampler (file);
+            expect (! sampler.look().open);
+            {
+                juce::FileInputStream own (file);
+                expect (! sampler.look().open, "MixPrep itself doesn't count");
+            }
+            juce::ChildProcess other;
+            expect (other.start (juce::StringArray { "sh", "-c", "exec 3<'" + file.getFullPathName() + "'; sleep 0.6; cat <&3 >/dev/null; exec 3<&-; read x" }));
+            LoadSample s;
+            for (int i = 0; i < 50 && ! s.open; ++i)
+            {
+                juce::Thread::sleep (10);
+                s = sampler.look();
+            }
+            expect (s.open && s.running && s.read < 100000);
+            juce::Thread::sleep (900);
+            other.kill();
+            juce::Thread::sleep (100);
+            expect (! sampler.look().open);
+        }
+       #endif
+    }
+};
+static LoadingTests loadingTests;
 static SongTests songTests;
 static OutputTests outputTests;
 
@@ -3823,7 +3991,7 @@ int main (int argc, char* argv[])
     }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &cutTests, &songTests, &outputTests };
+    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &cutTests, &loadingTests, &songTests, &outputTests };
     if (argc > 1)           // only these, such as "Cutting"
         tests.removeIf ([&] (auto* t) { return ! juce::StringArray (argv + 1, argc - 1).contains (t->getName()); });
     runner.runTests (tests);

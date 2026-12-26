@@ -335,6 +335,12 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     exportView.onChangeFolder = targetButton.onClick;
     exportView.onOpenFolder = showButton.onClick;
     exportView.onOpenInDaw = [this] { openInDaw(); };
+    exportView.onDragSong = [this] { watchLoading (LoadingCard::When::soon); };
+    loadingCard.onReady = [this] (const String& program)
+    {
+        if (exportView.isVisible() && exportView.getResult() != nullptr)
+            exportView.tell (program + " is ready.", look::Tone::good);
+    };
     exportView.onFinalCheck = [this]
     {
         closeExport();
@@ -1940,6 +1946,14 @@ void MainComponent::showExportResult (const ExportResult& r)
     busy = false;       // the view shows the result from here on
     exportView.setWorking (false);
     exportView.show (shown);
+    watchLoading (LoadingCard::When::later);        // it can also be opened from its folder
+}
+
+/** A song file has all its audio inside. The other kinds load as fast as a DAW opens anything. */
+void MainComponent::watchLoading (LoadingCard::When when)
+{
+    if (const auto* r = exportView.getResult(); r != nullptr && findDaw (r->daw).gets == Daw::Gets::dawproject && r->songFile != File())
+        loadingCard.watch (r->songFile, r->songFile.getFileNameWithoutExtension(), findDaw (r->daw), when);
 }
 
 void MainComponent::openInDaw()
@@ -1956,6 +1970,8 @@ void MainComponent::openInDaw()
     const auto program = dawIcons.getShortcut (r->daw);
     const bool started = program != File() ? juce::Process::openDocument (program.getFullPathName(), r->songFile.getFullPathName().quoted())
                                            : r->songFile.startAsProcess();
+    if (started)
+        watchLoading (LoadingCard::When::now);
     exportView.tell (started ? "Opening it in " + name + "..." : "It didn't open. Drag it into " + name + " instead.", started ? look::Tone::text : look::Tone::warning);
 }
 

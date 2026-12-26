@@ -1,5 +1,6 @@
 # Cuts the silence out of a stem, and uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
-# drags the song and the stems out, and opens the song. Then it goes Home, changes a few settings, reads the help, renames the
+# drags the song and the stems out, and opens the song. The stand-in freezes while it loads, as a DAW does, and MixPrep has to show
+# how far it is. Then it goes Home, changes a few settings, reads the help, renames the
 # song's folder, opens it again, and starts once more to go on with that song.
 # Pictures of it go into the folder $Pictures.
 param([string] $Program, [string] $Stems, [string] $Pictures)
@@ -13,6 +14,12 @@ Add-Type -Namespace Win -Name Mouse -ReferencedAssemblies System.Drawing -Member
 [DllImport("user32.dll")] static extern System.IntPtr GetAncestor (System.IntPtr window, uint which);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText (System.IntPtr window, System.Text.StringBuilder text, int size);
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState (int key);
+[DllImport("user32.dll")] static extern System.IntPtr GetForegroundWindow();
+public static string Front() {
+    var text = new System.Text.StringBuilder (200);
+    GetWindowText (GetForegroundWindow(), text, 200);
+    return text.ToString();
+}
 [DllImport("user32.dll")] public static extern bool PostMessage (System.IntPtr window, uint message, System.IntPtr wide, System.IntPtr rest);
 public static string At (int x, int y) {
     var text = new System.Text.StringBuilder (200);
@@ -34,6 +41,14 @@ function Picture($name) {
     $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
     $image.Save((Join-Path $Pictures "$name.png"))
+}
+# A small part of the screen, as text in the log, because the look of a window can't be checked in numbers.
+function Show($x, $y, $width, $height) {
+    $image = New-Object System.Drawing.Bitmap $width, $height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($x, $y, 0, 0, $image.Size)
+    $stream = New-Object IO.MemoryStream
+    $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "jpeg:$([Convert]::ToBase64String($stream.ToArray()))"
 }
 # How much of something is the blue of our own drawing of Studio Pro's logo. MixPrep's icon has no such blue.
 function Blue($thing) {
@@ -130,10 +145,38 @@ class Catcher : Form {
 }
 "@
 
-# The stand-in writes down what it is asked to open. Its shortcut has MixPrep's icon, so that is what the tile has to show.
+# The stand-in writes down what it is asked to open. Then it copies the song and doesn't answer for 8 seconds, builds for another
+# 2, and closes itself after a while. Its shortcut has MixPrep's icon, so that is what the tile has to show.
 $daw = Join-Path $work "daw.exe"
-Add-Type -OutputAssembly $daw -OutputType WindowsApplication -TypeDefinition @"
-class Daw { static void Main (string[] args) { System.IO.File.WriteAllLines (@"$opened", args); } }
+Add-Type -OutputAssembly $daw -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
+[assembly: System.Reflection.AssemblyTitle ("Fender Studio Pro 8")]
+class Daw : Form {
+    Daw (string song) {
+        Text = "Stand-in"; WindowState = FormWindowState.Maximized; BackColor = System.Drawing.Color.FromArgb (52, 58, 66);
+        Shown += delegate {
+            Refresh();
+            var copy = Path.GetTempFileName();
+            using (var from = File.OpenRead (song))
+            using (var to = File.Create (copy)) {
+                var piece = new byte[from.Length / 80 + 1];
+                for (int n; (n = from.Read (piece, 0, piece.Length)) > 0; Thread.Sleep (100)) { to.Write (piece, 0, n); to.Flush(); }
+            }
+            File.Delete (copy);
+            Thread.Sleep (2000);
+            var end = new System.Windows.Forms.Timer { Interval = 5000 };
+            end.Tick += delegate { Close(); };
+            end.Start();
+        };
+    }
+    [STAThread] static void Main (string[] args) {
+        File.WriteAllLines (@"$opened", args);
+        Application.Run (new Daw (args[0]));
+    }
+}
 "@
 $start = Join-Path ([Environment]::GetFolderPath("Programs")) "Studio Pro 8.lnk"
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($start)
@@ -181,7 +224,27 @@ try {
     foreach ($i in 1..40) { if (Test-Path $opened) { break }; Start-Sleep -Milliseconds 250 }
     Start-Sleep -Milliseconds 300
     Check ((Get-Content $opened) -eq $song.FullName) "the DAW opens with the song: $(Get-Content $opened)"
-    Picture "3 opened"
+
+    # What is on top of the DAW, while it doesn't answer.
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $middle = [int] ($screen.X + $screen.Width / 2); $top = $screen.Y + [int] [Math]::Min(90, [Math]::Floor($screen.Height / 10))
+    $seen = New-Object System.Collections.Generic.List[string]
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt 25 -and -not ($seen -match "is ready")) {
+        $text = [Win.Mouse]::At($middle, $top + 70) -replace "' at .*" -replace "^'"
+        if (-not $seen.Contains($text)) {
+            $seen.Add($text)
+            Write-Host ("{0,5:0.0} s: {1}, in front: {2}" -f $watch.Elapsed.TotalSeconds, $text, [Win.Mouse]::Front())
+            if ($text -match "left" -and -not $shown) { $shown = $true; Picture "3 opened"; Show ($middle - 270) ($top - 20) 540 200 }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    $parts = @($seen | ForEach-Object { if ($_ -match "is loading .*\. ([\d.]+) of ([\d.]+) [MG]B") { [double] $Matches[1] / [double] $Matches[2] } })
+    Check ($parts.Count -ge 4 -and $parts[0] -lt 0.4 -and $parts[-1] -gt 0.7 -and -not (Compare-Object $parts ($parts | Sort-Object) -SyncWindow 0)) "MixPrep shows how far the DAW is, on top of it: $parts"
+    Check ($seen -match "^Studio Pro is loading .* seconds left$") "it knows which DAW it is, and how long it still takes"
+    Check ($seen -match "builds the song now" -and $seen[-1] -match "^Studio Pro is ready\. It took 0:(09|1[0-3])\.$") "and it sees when the DAW is done: $($seen[-1])"
+    Start-Sleep 5
+    Check ([Win.Mouse]::At($middle, $top + 70) -notmatch "is ready") "then it goes away"
 
     Press "Back to the options"
     Press "Back to the song"

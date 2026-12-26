@@ -347,6 +347,8 @@ void ExportView::drag (const juce::StringArray& paths, juce::Component& from)
         if (safe != nullptr)
             safe->draggingOut = false;
     });
+    if (draggingOut && onDragSong && result && there.contains (result->songFile.getFullPathName()))
+        onDragSong();
 }
 
 bool ExportView::keyPressed (const juce::KeyPress& key)

@@ -196,6 +196,9 @@ the sound until you move it or press **Set levels**.
   where every fader, pan and mute is, and what the final check noted for later.
 - When it's done, drag the song or the stems from MixPrep right into your DAW, or let MixPrep open it there.
   Windows blocks dragging into a program that runs as administrator.
+- A song file has all its audio inside, so your DAW copies a lot when it opens one, and doesn't answer until it's done.
+  Keep MixPrep open: a small window on top then shows how much is in and how long it still takes, also when you open the
+  song from its folder. It only watches how much your DAW reads and writes. It never touches the DAW.
 - MixPrep shows the icon that a program has on your computer. For the others it has a drawing.
 - A Reaper project that you saved in Reaper yourself is never replaced: the next export gets another name.
 

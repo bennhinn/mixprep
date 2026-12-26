@@ -56,7 +56,8 @@ public:
     const Options& getOptions() const   { return options; }
     bool isDraggingOut() const          { return draggingOut; }
 
-    std::function<void()> onClose, onExport, onStop, onChangeFolder, onOpenFolder, onOpenInDaw, onFinalCheck, onOptions;
+    std::function<void()> onClose, onExport, onStop, onChangeFolder, onOpenFolder, onOpenInDaw, onFinalCheck, onOptions,
+                          onDragSong;       // it may land in a DAW now
 
     void paint (juce::Graphics&) override;
     void resized() override;

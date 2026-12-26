@@ -3,6 +3,7 @@
 #include "CutView.h"
 #include "Exporter.h"
 #include "ExportView.h"
+#include "LoadingCard.h"
 #include "FinalCheckView.h"
 #include "HelpView.h"
 #include "HomeView.h"
@@ -102,6 +103,7 @@ private:
     ExportView::Song songToExport() const;
     void startExport();
     void openInDaw();
+    void watchLoading (LoadingCard::When);
     void togglePlayback();
     void play();
     void updatePlayback();
@@ -242,6 +244,7 @@ private:
     DawIcons dawIcons;
     HomeView home;
     ExportView exportView;
+    LoadingCard loadingCard;
     SettingsView settingsView;
     HelpView helpView;
     juce::StringArray lastProblems;     // for a report, with the time

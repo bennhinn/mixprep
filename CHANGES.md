@@ -1,5 +1,8 @@
 # What's new in MixPrep
 
+## 0.29.0
+- A small window shows how far your DAW is while it loads a song: how much is in, and how long it still takes. DAWs don't answer while they do that, which looks as if they hang.
+
 ## 0.28.0
 - Cut silence: MixPrep finds where nothing plays, and your song file gets a clip for every part. You see and hear the cuts first, and the audio files stay whole.
 - This replaces "Silence noise between parts" in the export window. For DAWs that only get stems, what you cut is silent in the files.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixPrep VERSION 0.28.0 LANGUAGES C CXX)
+project(MixPrep VERSION 0.29.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,6 +71,7 @@ set(ENGINE_SOURCES
     engine/DemoSong.cpp
     engine/GapFinder.cpp
     engine/Cuts.cpp
+    engine/Loading.cpp
     engine/Levels.cpp
     engine/Panning.cpp
     engine/Compare.cpp
@@ -106,7 +107,7 @@ juce_add_gui_app(MixPrepApp
     COMPANY_NAME "MixPrep"
     BUNDLE_ID com.mixprep.app
     NEEDS_CURL FALSE)
-target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/MixerView.cpp app/LevelsView.cpp app/PanView.cpp app/CutView.cpp app/MixFollower.cpp app/References.cpp app/ReferenceView.cpp app/FinalCheckView.cpp app/RowParts.cpp app/ColourPicker.cpp app/Controls.cpp app/DawIcons.cpp app/ExportView.cpp app/StemList.cpp app/Look.cpp app/SoftShapes.cpp app/HelpView.cpp app/HomeView.cpp app/PageView.cpp app/Pictures.cpp app/Player.cpp app/SettingsView.cpp app/SoundOutput.cpp app/Splash.cpp app/TitleBar.cpp app/WaveView.cpp)
+target_sources(MixPrepApp PRIVATE ${ENGINE_SOURCES} app/Main.cpp app/MainComponent.cpp app/MixerView.cpp app/LevelsView.cpp app/PanView.cpp app/CutView.cpp app/LoadingCard.cpp app/MixFollower.cpp app/References.cpp app/ReferenceView.cpp app/FinalCheckView.cpp app/RowParts.cpp app/ColourPicker.cpp app/Controls.cpp app/DawIcons.cpp app/ExportView.cpp app/StemList.cpp app/Look.cpp app/SoftShapes.cpp app/HelpView.cpp app/HomeView.cpp app/PageView.cpp app/Pictures.cpp app/Player.cpp app/SettingsView.cpp app/SoundOutput.cpp app/Splash.cpp app/TitleBar.cpp app/WaveView.cpp)
 target_include_directories(MixPrepApp PRIVATE engine app)
 target_compile_definitions(MixPrepApp PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 MIXPREP_VERSION="${PROJECT_VERSION}")
