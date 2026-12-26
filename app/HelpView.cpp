@@ -36,7 +36,7 @@ namespace
                          { "up down", "Move the fader by 1 dB" },
                          { "Shift+Drag", "Move it in small steps" },
                          { "Double-click", "Back to zero, or change a name" },
-                         { "Drag", "A name to another bus, or an edge for its width" },
+                         { "Drag", "A name to a bus, or an edge for its width" },
                          { "Ctrl+Wheel", "All strips wider or narrower" },
                          { "Ctrl+A", "Select every strip" } } },
             { "Stems", { { "F2", "Change the name" },
@@ -139,7 +139,7 @@ struct HelpView::ShortcutsPage final : Page
         for (size_t i = 0; i < groups.size(); i += (size_t) columns)
             inAll += mostRows (i, columns);
         const auto lines = (int) groups.size() / columns;
-        const auto pitch = juce::jlimit (38, 46, (roomAbove (0) - (lines - 1) * between - lines * around) / (int) inAll);
+        const auto pitch = juce::jlimit (35, 46, (roomAbove (0) - (lines - 1) * between - lines * around) / (int) inAll);
         for (size_t i = 0; i < groups.size(); i += (size_t) columns)
         {
             if (i > 0)

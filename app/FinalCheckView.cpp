@@ -217,6 +217,7 @@ void FinalCheckView::resized()
     // There is nothing to listen to when it is about a level.
     listenButton.setBounds (line.removeFromRight (80).expanded (6, 2));
     levelsButton.setBounds (listenButton.getBounds().withLeft (listenButton.getX() - (line.getWidth() >= 14 ? 14 : 0)));
+    levelsButton.setButtonText (levelsButton.getWidth() < 104 ? "Levels" : "Set levels");
 }
 
 void FinalCheckView::paint (Graphics& g)
