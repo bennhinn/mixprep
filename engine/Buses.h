@@ -32,6 +32,10 @@ juce::StringArray shownGroups (const Session&);
 /** Where stems can go: all groups, and unsorted. */
 juce::StringArray groupsToChoose (const Session&);
 
+/** The place of its bus in the player. It stays the same when buses are added or moved, so nothing jumps while the song plays. */
+int playerBus (const Session&, const juce::String& id);
+int numPlayerBuses (const Session&);
+
 /** The group that says what kind of sound it is, also when the stem is in one that the user made. */
 const juce::String& soundOf (const StemFile&);
 

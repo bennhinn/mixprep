@@ -1072,6 +1072,8 @@ void MainComponent::addBus (const juce::StringArray& paths, const String& after,
     const auto change = [&] (Session& s)
     {
         group = mixprep::addBus (s, {}, after);
+        if (group.isEmpty())
+            return false;
         if (! paths.isEmpty())
             mixprep::moveStems (s, indicesOf (paths), group, -1);
         renameBus (s, group, name);         // now a group that has become empty doesn't hold its name any more
@@ -1371,7 +1373,7 @@ Player::Stems MainComponent::playerStems() const
         const auto gains = original ? SideGains() : gainsOf (*s);
         const bool gaps = cutting() && cutPanel.hearsGaps();
         const bool heard = ! wholeSong() || (stems.isAnySoloed() ? stems.isSoloed (*s) : original || ! s->mix.mute);
-        wanted.push_back ({ s->file, s->audio.seconds(), heard, gains.left, gains.right, busOf (*session, *s), gains.leftFromRight, gains.rightFromLeft,
+        wanted.push_back ({ s->file, s->audio.seconds(), heard, gains.left, gains.right, playerBus (*session, s->name.group), gains.leftFromRight, gains.rightFromLeft,
                             false, original ? Parts() : s->parts, gaps });
     }
     if (! wanted.empty())       // the others stay ready, so nothing has to load when they are chosen
@@ -1387,15 +1389,14 @@ void MainComponent::updateMix()
     if (! hasSession())
         return;
     const bool original = originalButton.getToggleState();
-    std::vector<SongMixer::BusGain> buses ((size_t) session->groups.size() + 1);
+    std::vector<SongMixer::BusGain> buses ((size_t) numPlayerBuses (*session));
     for (auto& [group, bus] : session->buses)
         if (! original)
         {
-            const auto g = session->groups.indexOf (group);
             auto heard = bus;
             heard.mute = bus.mute && wholeSong() && ! stems.isAnySoloed();
             const auto gains = gainsOf (heard);
-            buses[(size_t) (g < 0 ? session->groups.size() : g)] = { gains.left, gains.right };
+            buses[(size_t) playerBus (*session, group)] = { gains.left, gains.right };
         }
     player.setBuses (buses, original ? 1.0f : faderGain (session->mainFader));
     player.update (playerStems());

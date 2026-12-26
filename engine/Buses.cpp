@@ -10,11 +10,14 @@ using juce::String;
 
 static constexpr const char* ownPrefix = "own:";
 
-static int numberOf (const String& id)      { return id.substring (4).getIntValue(); }
+static constexpr int mostOwnGroups = 999;
+
+static int numberOf (const String& id)      { return id.substring (4).getIntValue(); }        // from 1
 
 bool isOwnGroup (const String& id)
 {
-    return id.startsWith (ownPrefix) && id.length() > 4 && id.length() < 10 && id.substring (4).containsOnly ("0123456789");
+    const auto n = numberOf (id);
+    return n > 0 && n <= mostOwnGroups && id == ownPrefix + String (n);
 }
 
 static String givenName (const Session& session, const String& id)
@@ -99,6 +102,21 @@ juce::StringArray groupsToChoose (const Session& session)
     return all;
 }
 
+int playerBus (const Session& session, const String& id)
+{
+    const auto& usual = session.usualGroups.isEmpty() ? session.groups : session.usualGroups;
+    const auto found = usual.indexOf (id);
+    return found >= 0 ? found : usual.size() + (isOwnGroup (id) && session.groups.contains (id) ? numberOf (id) : 0);
+}
+
+int numPlayerBuses (const Session& session)
+{
+    int most = playerBus (session, {});
+    for (auto& g : session.groups)
+        most = juce::jmax (most, playerBus (session, g));
+    return most + 1;
+}
+
 const String& soundOf (const StemFile& s)   { return isOwnGroup (s.name.group) ? s.name.kind : s.name.group; }
 
 //==============================================================================
@@ -147,6 +165,8 @@ String addBus (Session& session, const String& name, const String& after)
     int n = 1;
     while (session.groups.contains (ownPrefix + String (n)))
         ++n;
+    if (n > mostOwnGroups)
+        return {};
     const auto id = ownPrefix + String (n);
     const auto place = session.groups.indexOf (after);
     session.groups.insert (place < 0 ? -1 : place + 1, id);

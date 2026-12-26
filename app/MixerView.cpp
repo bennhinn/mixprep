@@ -938,7 +938,10 @@ void MixerView::setLevels (const SongMixer::Levels& levels)
     for (size_t i = 0; i < strips->stems.size(); ++i)
         show (*strips->stems[i], i < levels.stems.size() ? levels.stems[i] : SongMixer::Level());
     for (auto& b : strips->buses)
-        show (*b, (size_t) b->index < levels.buses.size() ? levels.buses[(size_t) b->index] : SongMixer::Level());
+    {
+        const auto place = session != nullptr ? (size_t) playerBus (*session, b->group()) : levels.buses.size();
+        show (*b, place < levels.buses.size() ? levels.buses[place] : SongMixer::Level());
+    }
     show (*mainStrip, levels.main);
     repaint (mainStrip->getBounds().removeFromTop (76).expanded (10, 0));
 }

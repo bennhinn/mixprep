@@ -3246,23 +3246,38 @@ struct BusTests final : ScanTests
 
             SongMixer mixer;
             mixer.prepareToPlay (512, 48000);
-            std::vector<SongMixer::Stem> playing;
-            std::vector<SongMixer::BusGain> buses ((size_t) s.groups.size() + 1);
-            for (auto& [group, bus] : s.buses)
-                buses[(size_t) s.groups.indexOf (group)] = { gainsOf (bus).left, gainsOf (bus).right };
-            for (auto& f : s.files)
-                if (f.audio.readable)
-                {
-                    const auto g = gainsOf (f);
-                    playing.push_back ({ f.file, f.audio.seconds(), true, g.left, g.right, busOf (s, f), g.leftFromRight, g.rightFromLeft });
-                }
-            mixer.setBuses (buses, 0.125f);         // or it would turn itself down
-            mixer.setStems (playing);
+            const auto send = [&]
+            {
+                std::vector<SongMixer::Stem> playing;
+                std::vector<SongMixer::BusGain> buses ((size_t) numPlayerBuses (s));
+                for (auto& [group, bus] : s.buses)
+                    buses[(size_t) playerBus (s, group)] = { gainsOf (bus).left, gainsOf (bus).right };
+                for (auto& f : s.files)
+                    if (f.audio.readable)
+                    {
+                        const auto g = gainsOf (f);
+                        playing.push_back ({ f.file, f.audio.seconds(), true, g.left, g.right, playerBus (s, f.name.group), g.leftFromRight, g.rightFromLeft });
+                    }
+                mixer.setBuses (buses, 0.125f);         // or it would turn itself down
+                mixer.setStems (playing);
+            };
+            send();
             mixer.start();
             juce::AudioBuffer<float> block (2, 480);
             float worst = 0, most = 0;
             for (int pos = 0; pos + 480 <= 24000; pos += 480)
             {
+                if (pos == 9600)                    // while it plays: nothing may jump
+                {
+                    expect (addBus (s, "New", s.groups[0]).isNotEmpty());
+                    send();
+                }
+                if (pos == 14400)
+                {
+                    const auto last = shownGroups (s);
+                    expect (moveBus (s, last[last.size() - 2], last[0]));
+                    send();
+                }
                 nextBlock (mixer, block);
                 for (int ch = 0; ch < 2 && pos >= 4800; ++ch)       // it fades in
                     for (int i = 0; i < 480; ++i)
