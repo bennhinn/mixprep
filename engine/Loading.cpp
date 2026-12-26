@@ -80,7 +80,7 @@ juce::String LoadProgress::getText() const
     if (phase != Phase::reading)
         return {};
 
-    constexpr auto mega = 1024.0 * 1024.0;
+    static constexpr auto mega = 1024.0 * 1024.0;
     const auto number = [this] (juce::int64 n) { return size >= 1000 * mega ? juce::String ((double) n / mega / 1024.0, 1) : juce::String (juce::roundToInt ((double) n / mega)); };
     auto text = number (bytes) + " of " + number (size) + (size >= 1000 * mega ? " GB" : " MB");
     if (const auto left = getSecondsLeft())
