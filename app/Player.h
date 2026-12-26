@@ -24,7 +24,7 @@ public:
     juce::String play (const Stems&, bool wholeSong);
     /** Changes gains, mutes and buses of the mix. The same stems go on without a break. */
     void update (const Stems&);
-    void setBuses (const std::vector<float>& gains, float main)     { mix.mixer.setBuses (gains, main); }
+    void setBuses (const std::vector<mixprep::SongMixer::BusGain>& gains, float main)     { mix.mixer.setBuses (gains, main); }
     void setMono (bool m)               { mix.mixer.setMono (m); reference.mixer.setMono (m); }
     /** How much the reference is turned up or down to be as loud as the mix. */
     void setReferenceGain (float gain)  { reference.mixer.setBuses ({ 1.0f }, gain); }

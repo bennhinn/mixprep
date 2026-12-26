@@ -1,4 +1,5 @@
 #include "Panning.h"
+#include "Buses.h"
 #include "Mix.h"
 #include <cmath>
 
@@ -142,7 +143,7 @@ std::vector<PanAdvice> advisePanning (const Session& session, PanStyle style, Ge
     for (size_t i = 0; i < all.size(); ++i)
     {
         auto& a = all[i];
-        if (a.silent || a.stereo || stemOf (a).name.group == "Reference")
+        if (a.silent || a.stereo || soundOf (stemOf (a)) == "Reference")
             continue;
         auto kind = a.instrument.id;
         if (kind == "lead_vocal" && has (words[i], "double dbl dub doubler doubled"))

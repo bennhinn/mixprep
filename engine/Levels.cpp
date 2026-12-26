@@ -1,4 +1,5 @@
 #include "Levels.h"
+#include "Buses.h"
 #include "Mix.h"
 #include <cmath>
 #include <limits>
@@ -242,7 +243,7 @@ InstrumentGuess instrumentOf (const StemFile& s, Genre genre)
                 return true;
         return false;
     };
-    const auto& group = s.name.group;
+    const auto& group = soundOf (s);
     if (group == "Drums")
     {
         if (has ("kick"))                                           return { "kick", true };
@@ -405,7 +406,7 @@ int otherSideOf (const Session& session, int index)
     const auto side = split (s.name.cleanName, rest);
     if (side != 0)
         for (int i = 0; i < (int) session.files.size(); ++i)
-            if (auto& o = session.files[(size_t) i]; i != index && o.audio.readable && o.name.group == s.name.group
+            if (auto& o = session.files[(size_t) i]; i != index && o.audio.readable && soundOf (o) == soundOf (s)
                                                      && split (o.name.cleanName, other) == -side && other == rest)
                 return i;
     return -1;

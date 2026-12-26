@@ -1,4 +1,5 @@
 #include "Report.h"
+#include "Buses.h"
 
 namespace mixprep
 {
@@ -63,7 +64,7 @@ String makeTextReport (const Session& session, bool useColour)
     for (auto& s : session.files)
     {
         const auto section = ! s.audio.readable ? String ("CAN'T BE USED")
-                             : s.name.group.isEmpty() ? String ("UNSORTED") : s.name.group.toUpperCase();
+                             : groupName (session, s.name.group).toUpperCase();
         if (section != heading)
         {
             heading = section;
@@ -127,6 +128,8 @@ String makeMixSheet (const Session& session, const ExportResult& result, const j
     int width = 24;
     for (auto& f : result.files)
         width = juce::jmax (width, f.fileName.fromLastOccurrenceOf ("/", false, false).length() + 2);
+    for (auto& g : shownGroups (session))
+        width = juce::jmax (width, busName (session, g).length());
 
     String out;
     out << "Mix sheet: " << session.folder.getFileName() << "\n"
@@ -157,7 +160,7 @@ String makeMixSheet (const Session& session, const ExportResult& result, const j
             const auto found = session.buses.find (group);
             const auto bus = found != session.buses.end() ? found->second : BusSettings();
             out << "\n";
-            row (busName (group), faderText (bus.fader), {}, bus.mute ? "muted" : "");
+            row (busName (session, group), faderText (bus.fader), juce::exactlyEqual (bus.pan, 0.0f) ? String() : panText (bus.pan), bus.mute ? "muted" : "");
         }
         row ("  " + f.fileName.fromLastOccurrenceOf ("/", false, false), faderText (s.mix.fader), panText (s.mix.pan), f.off ? "muted, in the folder \"Muted\"" : s.mix.mute ? "muted" : "");
     }
@@ -204,7 +207,7 @@ String makeExportReport (const Session& session, const ExportResult& result)
     String heading;
     for (auto& f : result.files)
     {
-        const auto section = f.stem->name.group.isEmpty() ? String ("UNSORTED") : f.stem->name.group.toUpperCase();
+        const auto section = groupName (session, f.stem->name.group).toUpperCase();
         if (section != heading)
         {
             heading = section;
@@ -299,7 +302,7 @@ String makeJsonReport (const Session& session)
         {
             o->setProperty ("number", s.number);
             o->setProperty ("proposedName", s.proposedFileName);
-            o->setProperty ("group", s.name.group.isEmpty() ? juce::var() : juce::var (s.name.group));
+            o->setProperty ("group", s.name.group.isEmpty() ? juce::var() : juce::var (groupName (session, s.name.group)));
             o->setProperty ("confidence", s.name.confidence == Confidence::sure ? "sure"
                                           : s.name.confidence == Confidence::guess ? "guess" : "unsorted");
             o->setProperty ("sampleRate", s.audio.sampleRate);

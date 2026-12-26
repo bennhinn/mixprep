@@ -1,4 +1,5 @@
 #include "Mix.h"
+#include "Buses.h"
 #include "AudioFile.h"
 #include <cmath>
 
@@ -28,6 +29,12 @@ SideGains gainsOf (const StemFile& s)
         return { left * signLeft, right * signRight };
     const WidthShares w (m.width);
     return { left * signLeft * w.own, right * signRight * w.own, left * signRight * w.other, right * signLeft * w.other };
+}
+
+SideGains gainsOf (const BusSettings& b)
+{
+    const auto level = b.mute ? 0.0f : faderGain (b.fader);
+    return { juce::jlimit (0.0f, 1.0f, 1.0f - b.pan) * level, juce::jlimit (0.0f, 1.0f, 1.0f + b.pan) * level };
 }
 
 bool isNeutral (const MixSettings& m)
@@ -129,7 +136,8 @@ std::vector<PolarityProblem> findPolarityProblems (const Session& session, const
         std::vector<std::vector<float>> audio;
         for (auto& s : session.files)
         {
-            if (busOf (session, s) != bus)
+            const auto sound = session.groups.indexOf (soundOf (s));       // also when they are in different buses now
+            if ((sound < 0 ? session.groups.size() : sound) != bus)
                 continue;
             if (stopped())
                 return {};

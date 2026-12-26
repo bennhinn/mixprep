@@ -47,12 +47,14 @@ public:
     static look::GroupColour colourOf (const mixprep::StemFile&);
     /** What a cut leaves of it, from 0 to 1. */
     static std::vector<juce::Range<double>> partsOf (const mixprep::StemFile&);
-    /** The name on the group's block. */
-    static juce::String headingOf (const mixprep::StemFile&);
 
     std::function<void()> onSelectionChange;
     std::function<void (int file, const juce::String& name)> onRename;
     std::function<void (const std::vector<int>& files, const juce::String& group, int before)> onMove;
+    /** For the group itself: its name, colour and place. */
+    std::function<void (const juce::String& group, juce::Rectangle<int> at)> onGroupMenu;
+    /** A new group with these stems. */
+    std::function<void (const std::vector<int>& files, juce::Rectangle<int> at)> onNewGroup;
     /** To choose a colour for these files or for a whole group, with a bubble at this place on the screen. */
     std::function<void (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> at)> onColour;
 
@@ -90,6 +92,8 @@ private:
     void itemDropped (const SourceDetails&) override;
 
     const mixprep::StemFile* stemAt (int row) const;
+    /** The name on the group's block. */
+    juce::String headingOf (const mixprep::StemFile&) const;
     void setDrop (Drop);
     void mute (const std::vector<int>& files);
     Columns columnsFor (juce::Rectangle<int>) const;

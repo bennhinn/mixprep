@@ -1,4 +1,5 @@
 #include "Mix.h"
+#include "Buses.h"
 #include "SongFile.h"
 #include "StoredZip.h"
 
@@ -71,6 +72,40 @@ namespace
         return "audio/" + f.fileName.fromLastOccurrenceOf ("/", false, false);
     }
 
+    void addStem (XmlElement& folder, XmlElement& lanes, Ids& ids, const ExportedFile& f, const String& colour, const String& output)
+    {
+        const auto& audio = f.stem->audio;
+        auto* track = addTrack (folder, ids, f.stem->name.cleanName, "audio", f.stem->colour.isNotEmpty() ? f.stem->colour : colour);
+        const auto channels = f.madeMono ? 1 : audio.channels;
+        addChannel (*track, ids, channels, "regular", ids.next(), output, f.stem->mix.fader, f.stem->mix.pan, f.stem->mix.mute);
+
+        auto* lane = lanes.createNewChildElement ("Lanes");
+        lane->setAttribute ("track", track->getStringAttribute ("id"));
+        lane->setAttribute ("id", ids.next());
+        auto* clips = lane->createNewChildElement ("Clips");
+        clips->setAttribute ("id", ids.next());
+        for (auto& part : f.clips())
+        {
+            // Every clip has the whole file behind it, and starts as far into it as into the song.
+            auto* clip = clips->createNewChildElement ("Clip");
+            clip->setAttribute ("time", part.getStart());
+            clip->setAttribute ("duration", part.getLength());
+            clip->setAttribute ("contentTimeUnit", "seconds");
+            clip->setAttribute ("playStart", part.getStart());
+            clip->setAttribute ("name", f.stem->name.cleanName);
+
+            auto* content = clip->createNewChildElement ("Audio");
+            content->setAttribute ("timeUnit", "seconds");
+            content->setAttribute ("channels", channels);
+            content->setAttribute ("duration", audio.seconds());
+            content->setAttribute ("sampleRate", juce::roundToInt (audio.sampleRate));
+            content->setAttribute ("id", ids.next());
+            auto* file = content->createNewChildElement ("File");
+            file->setAttribute ("path", audioPath (f));
+            file->setAttribute ("external", "false");
+        }
+    }
+
     std::unique_ptr<XmlElement> makeProject (const Session& session, const ExportResult& result, bool withBuses)
     {
         auto project = std::make_unique<XmlElement> ("Project");
@@ -101,66 +136,31 @@ namespace
         lanes->setAttribute ("id", ids.next());
 
         const auto masterId = ids.next();
-        XmlElement* folder = nullptr;
-        String folderGroup, output;
-
-        for (auto& f : result.files)
+        for (auto& group : shownGroups (session))
         {
-            if (f.error.isNotEmpty())
-                continue;
-            const auto& audio = f.stem->audio;
-            const auto& group = f.stem->name.group;
-            const auto chosen = session.groupColours.find (group);
-            const auto colour = chosen != session.groupColours.end() ? chosen->second : groupColour (session.groups.indexOf (group));
+            std::vector<const ExportedFile*> stems;
+            for (auto& f : result.files)
+                if (f.error.isEmpty() && busOf (session, *f.stem) == (group.isEmpty() ? session.groups.size() : session.groups.indexOf (group)))
+                    stems.push_back (&f);
+            if (stems.empty() && ! isOwnGroup (group))
+                continue;               // an empty one that the user made is there for a reason
 
-            if (folder == nullptr || group != folderGroup)
+            const auto colour = colourOfGroup (session, group);
+            auto* folder = addTrack (*structure, ids, groupName (session, group), "tracks", colour);
+            auto output = masterId;
+            if (withBuses)
             {
-                folderGroup = group;
-                const auto name = group.isEmpty() ? String ("Unsorted") : group;
-                folder = addTrack (*structure, ids, name, "tracks", colour);
-                output = masterId;
-                if (withBuses)
-                {
-                    // The bus has to be the folder's own channel. Studio One doesn't pick up
-                    // buses written as separate top-level channels, though the format allows it.
-                    output = ids.next();
-                    const auto found = session.buses.find (group);
-                    const auto busMix = found != session.buses.end() ? found->second : BusSettings();
-                    auto* bus = addChannel (*folder, ids, 2, "submix", output, masterId, busMix.fader, 0, busMix.mute);
-                    bus->setAttribute ("name", busName (name));
-                    bus->setAttribute ("color", colour);
-                }
+                // The bus has to be the folder's own channel. Studio One doesn't pick up
+                // buses written as separate top-level channels, though the format allows it.
+                output = ids.next();
+                const auto found = session.buses.find (group);
+                const auto busMix = found != session.buses.end() ? found->second : BusSettings();
+                auto* bus = addChannel (*folder, ids, 2, "submix", output, masterId, busMix.fader, busMix.pan, busMix.mute);
+                bus->setAttribute ("name", busName (session, group));
+                bus->setAttribute ("color", colour);
             }
-
-            auto* track = addTrack (*folder, ids, f.stem->name.cleanName, "audio", f.stem->colour.isNotEmpty() ? f.stem->colour : colour);
-            const auto channels = f.madeMono ? 1 : audio.channels;
-            addChannel (*track, ids, channels, "regular", ids.next(), output, f.stem->mix.fader, f.stem->mix.pan, f.stem->mix.mute);
-
-            auto* lane = lanes->createNewChildElement ("Lanes");
-            lane->setAttribute ("track", track->getStringAttribute ("id"));
-            lane->setAttribute ("id", ids.next());
-            auto* clips = lane->createNewChildElement ("Clips");
-            clips->setAttribute ("id", ids.next());
-            for (auto& part : f.clips())
-            {
-                // Every clip has the whole file behind it, and starts as far into it as into the song.
-                auto* clip = clips->createNewChildElement ("Clip");
-                clip->setAttribute ("time", part.getStart());
-                clip->setAttribute ("duration", part.getLength());
-                clip->setAttribute ("contentTimeUnit", "seconds");
-                clip->setAttribute ("playStart", part.getStart());
-                clip->setAttribute ("name", f.stem->name.cleanName);
-
-                auto* content = clip->createNewChildElement ("Audio");
-                content->setAttribute ("timeUnit", "seconds");
-                content->setAttribute ("channels", channels);
-                content->setAttribute ("duration", audio.seconds());
-                content->setAttribute ("sampleRate", juce::roundToInt (audio.sampleRate));
-                content->setAttribute ("id", ids.next());
-                auto* file = content->createNewChildElement ("File");
-                file->setAttribute ("path", audioPath (f));
-                file->setAttribute ("external", "false");
-            }
+            for (auto* f : stems)
+                addStem (*folder, *lanes, ids, *f, colour, output);
         }
 
         auto* master = addTrack (*structure, ids, "Master", "audio", {});

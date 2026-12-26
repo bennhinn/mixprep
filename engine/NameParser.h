@@ -11,6 +11,7 @@ struct ParsedName
     juce::String original;      // file name without its extension
     juce::String cleanName;     // unique within the session
     juce::String group;         // empty when unsorted
+    juce::String kind;          // in a group that the user made: the one it was in before, which says what it sounds like
     int order = 0;
     Confidence confidence = Confidence::unsorted;
 };

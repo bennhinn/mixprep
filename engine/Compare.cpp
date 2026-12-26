@@ -1,4 +1,5 @@
 #include "Compare.h"
+#include "Buses.h"
 #include "AudioFile.h"
 #include "Cuts.h"
 #include "PlaybackSource.h"
@@ -308,9 +309,11 @@ std::vector<SideGains> gainsInMix (const Session& session, bool original)
         }
         const auto found = session.buses.find (s.name.group);
         const auto bus = found != session.buses.end() ? found->second : BusSettings();
-        const auto level = s.mix.mute || bus.mute ? 0.0f : faderGain (bus.fader) * faderGain (session.mainFader);
-        auto g = gainsOf (s);
-        all.push_back ({ g.left * level, g.right * level, g.leftFromRight * level, g.rightFromLeft * level });
+        const auto after = gainsOf (bus);
+        const auto level = s.mix.mute ? 0.0f : faderGain (session.mainFader);
+        const auto left = after.left * level, right = after.right * level;
+        const auto g = gainsOf (s);
+        all.push_back ({ g.left * left, g.right * right, g.leftFromRight * left, g.rightFromLeft * right });
     }
     return all;
 }

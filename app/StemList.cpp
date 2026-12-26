@@ -1,4 +1,6 @@
 #include "StemList.h"
+#include "Buses.h"
+#include "RowParts.h"
 #include "Report.h"
 
 using namespace mixprep;
@@ -48,7 +50,7 @@ void StemList::setSession (const Session* newSession, const std::vector<int>& se
         if (onlyToCheck && ! needsCheck (s))
             continue;
         const auto row = (int) rows.size();
-        const bool sameGroup = row > 0 && headingOf (*stemAt (row - 1)) == headingOf (s);
+        const bool sameGroup = row > 0 && stemAt (row - 1)->name.group == s.name.group && stemAt (row - 1)->audio.readable == s.audio.readable;
         rows.push_back ({ i, sameGroup ? rows.back().first : row, 0 });
         for (auto j = (size_t) rows.back().first; j < rows.size(); ++j)
             rows[j].count = row + 1 - rows[j].first;
@@ -97,9 +99,9 @@ std::vector<juce::Range<double>> StemList::partsOf (const StemFile& s)
 
 static look::GroupColour blockColour (const StemFile& s)  { return look::groupColour (s.name.group, s.audio.readable); }
 
-String StemList::headingOf (const StemFile& s)
+String StemList::headingOf (const StemFile& s) const
 {
-    return ! s.audio.readable ? String ("Can't use") : s.name.group.isEmpty() ? String ("Unsorted") : s.name.group;
+    return ! s.audio.readable ? String ("Can't use") : groupName (*session, s.name.group);
 }
 
 void StemList::setEditable (bool shouldBe)
@@ -224,25 +226,11 @@ void StemList::showGroupMenu()
             if (safe != nullptr && safe->editable && safe->onColour)
                 safe->onColour (files, group, false, at);
         });
-    menu.addSectionHeader (files.size() == 1 ? String ("Move to group") : "Move " + String ((int) files.size()) + " stems to group");
-
-    auto groups = session->groups;
-    groups.add ({});
-    for (auto& group : groups)
-    {
-        int usable = 0, here = 0;
-        for (auto f : files)
-        {
-            usable += session->files[(size_t) f].audio.readable;
-            here += session->files[(size_t) f].audio.readable && session->files[(size_t) f].name.group == group;
-        }
-        menu.addItem (group.isEmpty() ? String ("Unsorted") : group, usable > 0, usable > 0 && here == usable,
-                      [safe = SafePointer<StemList> (this), files, group]
-                      {
-                          if (safe != nullptr && safe->editable && safe->onMove)
-                              safe->onMove (files, group, -1);
-                      });
-    }
+    const SafePointer<StemList> safe (this);
+    rowparts::addGroups (menu, *session, files, false,
+                         [safe, files] (const String& group) { if (safe != nullptr && safe->editable && safe->onMove) safe->onMove (files, group, -1); },
+                         [safe, files, at = juce::Rectangle<int> (juce::Desktop::getMousePosition(), juce::Desktop::getMousePosition()).expanded (4)]
+                         { if (safe != nullptr && safe->editable && safe->onNewGroup) safe->onNewGroup (files, at); });
     menu.showMenuAsync (look::menuOptions (*this).withMousePosition());
 }
 
@@ -259,8 +247,8 @@ void StemList::listBoxItemClicked (int row, const juce::MouseEvent& e)
     const auto c = columnsFor ({ list.getVisibleRowWidth(), rowHeight });
     if (e.mods.isPopupMenu() && c.group.contains (e.getPosition()))
     {
-        if (const auto* s = stemAt (row); s->audio.readable && editable && onColour)
-            onColour (getSelectedFiles(), s->name.group, true, juce::Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
+        if (const auto* s = stemAt (row); s->audio.readable && editable && onGroupMenu)
+            onGroupMenu (s->name.group, juce::Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
     }
     else if (e.mods.isPopupMenu())
         showGroupMenu();
@@ -409,7 +397,7 @@ void StemList::paint (juce::Graphics& g)
 }
 
 /** The few words that fit on a clip. The whole message is beside the list. */
-static String shortNote (const StemFile& s)
+static String shortNote (const Session& session, const StemFile& s)
 {
     static const std::map<String, String> notes {
         { "silent", "Silent" }, { "clipping", "Clipped" }, { "over_zero", "Over 0 dB" }, { "dc_offset", "DC offset" },
@@ -426,7 +414,7 @@ static String shortNote (const StemFile& s)
             note << "  +" << (int) s.issues.size() - 1;
     }
     else if (s.audio.readable && s.name.confidence == Confidence::guess)
-        note = s.name.group + "?";
+        note = groupName (session, s.name.group) + "?";
     else if (s.audio.readable && s.name.confidence == Confidence::unsorted)
         note = "Which group?";
     return note;
@@ -505,7 +493,7 @@ void StemList::paintListBoxItem (int index, juce::Graphics& g, int width, int he
             look::playhead (g, clip.toFloat(), 15.0f, playhead / juce::jmax (0.001, s->audio.seconds()));
     }
 
-    if (const auto note = shortNote (*s); note.isNotEmpty())
+    if (const auto note = shortNote (*session, *s); note.isNotEmpty())
     {
         const auto font = look::font (13.0f);
         g.setFont (font);
@@ -536,7 +524,7 @@ String StemList::getTooltipForRow (int index)
                                          : "Solo (S). Only for listening.";
 
     if (mouse < columnsFor ({ list.getVisibleRowWidth(), rowHeight }).group.getRight() && stemAt (index) != nullptr && stemAt (index)->audio.readable)
-        return "Right-click to choose a colour for " + headingOf (*stemAt (index));
+        return "Right-click for the name, colour and place of " + headingOf (*stemAt (index));
 
     juce::StringArray lines;
     if (auto* s = stemAt (index))

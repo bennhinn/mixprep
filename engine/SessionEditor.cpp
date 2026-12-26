@@ -1,4 +1,5 @@
 #include "SessionEditor.h"
+#include "Buses.h"
 #include "Cuts.h"
 #include "Mix.h"
 #include "Levels.h"
@@ -9,17 +10,17 @@ namespace mixprep
 {
 using juce::String;
 
+String legalName (const String& text)
+{
+    String out;
+    for (auto c : text.replaceCharacters ("/\\", "--"))
+        if (c >= 32 && c != 127 && ! String ("<>:\"|?*").containsChar (c))
+            out << String::charToString (c);
+    return out.trim().substring (0, 100).trim();
+}
+
 namespace
 {
-    String legalName (const String& text)
-    {
-        String out;
-        for (auto c : text.replaceCharacters ("/\\", "--"))
-            if (c >= 32 && c != 127 && ! String ("<>:\"|?*").containsChar (c))
-                out << String::charToString (c);
-        return out.trim().substring (0, 100).trim();
-    }
-
     String uniqueName (const Session& session, const StemFile* self, const String& wanted)
     {
         auto name = wanted;
@@ -43,6 +44,7 @@ namespace
 
     void setGroup (StemFile& s, const String& group)
     {
+        s.name.kind = isOwnGroup (group) ? soundOf (s) : String();
         s.name.group = group;
         s.name.confidence = group.isEmpty() ? Confidence::unsorted : Confidence::sure;
     }
@@ -100,17 +102,19 @@ String groupColoursToJson (const Session& session)
     auto* o = new juce::DynamicObject();
     const juce::var held (o);
     for (auto& [group, colour] : session.groupColours)
-        o->setProperty (keyFor (group), colour);
+        if (! isOwnGroup (group))           // these belong to their song
+            o->setProperty (keyFor (group), colour);
     return juce::JSON::toString (held, true);
 }
 
 void applyGroupColours (Session& session, const String& json)
 {
-    session.groupColours.clear();
+    for (auto c = session.groupColours.begin(); c != session.groupColours.end();)
+        c = isOwnGroup (c->first) ? std::next (c) : session.groupColours.erase (c);
     const auto saved = juce::JSON::parse (json);
     if (auto* o = saved.getDynamicObject())
         for (auto& p : o->getProperties())
-            if (const auto colour = colourFrom (p.value.toString()); colour.isNotEmpty())
+            if (const auto colour = colourFrom (p.value.toString()); colour.isNotEmpty() && ! isOwnGroup (p.name.toString()))
                 session.groupColours[p.name == keyFor ({}) ? String() : p.name.toString()] = colour;
 }
 
@@ -208,6 +212,7 @@ int moveStems (Session& session, std::vector<int> indices, const String& group, 
     rest.insert (rest.begin() + (std::ptrdiff_t) place, moved.begin(), moved.end());
     files = std::move (rest);
     renumber (session);
+    keepNamesApart (session);
     return (int) place;
 }
 
@@ -221,6 +226,8 @@ String editsToJson (const Session& session, bool withMix)
             o->setProperty ("file", s.relativePath);
             o->setProperty ("name", s.name.cleanName);
             o->setProperty ("group", s.name.group);
+            if (s.name.kind.isNotEmpty())
+                o->setProperty ("kind", s.name.kind);
             o->setProperty ("sure", s.name.confidence == Confidence::sure);
             if (s.audio.audioHash != 0)
                 o->setProperty ("audio", audioId (s));
@@ -245,6 +252,8 @@ String editsToJson (const Session& session, bool withMix)
     auto* root = new juce::DynamicObject();
     root->setProperty ("folder", session.folder.getFullPathName());
     root->setProperty ("stems", stems);
+    if (const auto groups = groupsToVar (session); ! groups.isVoid())
+        root->setProperty ("groups", groups);
     if (isAnyCut (session))
     {
         auto* cutting = new juce::DynamicObject();
@@ -263,6 +272,8 @@ String editsToJson (const Session& session, bool withMix)
                 auto* o = new juce::DynamicObject();
                 o->setProperty ("fader", bus.fader);
                 o->setProperty ("mute", bus.mute);
+                if (! juce::exactlyEqual (bus.pan, 0.0f))
+                    o->setProperty ("pan", bus.pan);
                 buses->setProperty (keyFor (group), juce::var (o));
             }
         if (buses->getProperties().size() > 0)
@@ -282,6 +293,10 @@ bool applyEdits (Session& session, const String& json)
     if (saved == nullptr)
         return false;
 
+    const auto groupsBefore = session.groups;
+    const auto namesBefore = session.groupNames;
+    const auto coloursBefore = session.groupColours;
+    groupsFromVar (session, root["groups"]);
     auto files = session.files;
     std::vector<StemFile> known, fresh, unusable;
     juce::StringArray paths;
@@ -300,6 +315,8 @@ bool applyEdits (Session& session, const String& json)
         const auto group = entry["group"].toString();
         if (group != it->name.group && (group.isEmpty() || session.groups.contains (group)))
             setGroup (*it, group);
+        if (const auto kind = entry["kind"].toString(); isOwnGroup (it->name.group))
+            it->name.kind = session.usualGroups.contains (kind) ? kind : String();
         if ((bool) entry["sure"] && group.isNotEmpty() && group == it->name.group)
             it->name.confidence = Confidence::sure;
         if (const auto name = legalName (entry["name"].toString()); name.isNotEmpty())
@@ -321,7 +338,12 @@ bool applyEdits (Session& session, const String& json)
         files.erase (it);
     }
     if (known.empty())
+    {
+        session.groups = groupsBefore;
+        session.groupNames = namesBefore;
+        session.groupColours = coloursBefore;
         return false;
+    }
     for (auto& s : files)
         (s.audio.readable ? fresh : unusable).push_back (s);
 
@@ -331,7 +353,7 @@ bool applyEdits (Session& session, const String& json)
         {
             const auto group = b.name == keyFor ({}) ? String() : b.name.toString();
             if (group.isEmpty() || session.groups.contains (group))
-                session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"] };
+                session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"], numberFrom (b.value["pan"], -1.0f, 1.0f) };
         }
     session.mainFader = numberFrom (root["mainFader"], faderOff, faderTop);
     session.fine.clear();
@@ -354,6 +376,7 @@ bool applyEdits (Session& session, const String& json)
     std::stable_sort (session.files.begin(), session.files.end(), [&] (auto& a, auto& b)
                       { return groupRank (session, a) < groupRank (session, b); });
     renumber (session);
+    keepNamesApart (session);
     updateParts (session);
     return true;
 }

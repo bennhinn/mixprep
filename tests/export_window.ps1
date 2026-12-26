@@ -1,6 +1,6 @@
 # Cuts the silence out of a stem, and uses the export window the way a user would, with a stand-in for a DAW: finds it in the Start menu, exports,
 # drags the song and the stems out, and opens the song. The stand-in freezes while it loads, as a DAW does, and MixPrep has to show
-# how far it is. Then it goes Home, changes a few settings, reads the help, renames the
+# how far it is. Then it makes a bus of its own with a stem in it, exports again, goes Home, changes a few settings, reads the help, renames the
 # song's folder, opens it again, and starts once more to go on with that song.
 # Pictures of it go into the folder $Pictures.
 param([string] $Program, [string] $Stems, [string] $Pictures)
@@ -79,6 +79,33 @@ function Press($name, $seconds = 20) {
     $button = Find $name $seconds
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 700
+}
+# With the mouse, near the bottom of it, where a strip in the mixer has its name. With another name it drags it there.
+function Mouse($name, $to = $null, $clicks = 1) {
+    $place = { param($n) $r = (Find $n).Current.BoundingRectangle; @([int] ($r.X + $r.Width / 2), [int] ($r.Y + $r.Height - [Math]::Min(22, $r.Height / 2))) }
+    $x, $y = & $place $name
+    $null = [Win.Mouse]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+    if ($to) {
+        $tx, $ty = & $place $to
+        [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200
+        foreach ($i in 1..10) { $null = [Win.Mouse]::SetCursorPos([int] ($x + ($tx - $x) * $i / 10), [int] ($y + ($ty - 60 - $y) * $i / 10)); Start-Sleep -Milliseconds 40 }
+        Start-Sleep -Milliseconds 300
+        Picture "dragging $name to $to"
+        [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    }
+    else {
+        foreach ($i in 1..$clicks) { [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 80 }
+    }
+    Start-Sleep -Milliseconds 900
+}
+function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 900 }
+# The folders in the song file, each with its bus and what is in it.
+function Folders {
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem $export -Filter *.dawproject).FullName)
+    $reader = New-Object IO.StreamReader ($zip.GetEntry("project.xml").Open())
+    $xml = [xml] $reader.ReadToEnd()
+    $reader.Dispose(); $zip.Dispose()
+    @($xml.Project.Structure.Track | Where-Object { $_.contentType -eq "tracks" } | ForEach-Object { "$($_.name) ($($_.Channel.name)): $(@($_.Track | ForEach-Object { $_.name }) -join ', ')" }) -join "; "
 }
 # Drags something to a small window that writes down what it gets.
 function Drag($name) {
@@ -249,6 +276,27 @@ try {
     Press "Back to the options"
     Press "Back to the song"
     Press "Mixer"
+
+    # A bus of one's own, with the mouse and the keyboard.
+    foreach ($i in 1..40) { if (-not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($daw)) -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }
+    $before = Folders
+    Mouse "Add bus"
+    Keys "Singers{ENTER}"
+    $null = Find "Singers"
+    Mouse "Lead Vocal" "Singers"
+    Mouse "Singers" $null 2
+    Picture "3b naming a bus"
+    Keys "Choir{ENTER}"
+    $null = Find "Choir"
+    Picture "3c buses"
+    Press "Export"
+    Press "Export for Studio Pro"
+    $null = Find "Open in Studio Pro" 40
+    $after = Folders
+    Check ($before -match "Vocals \(Vocal Bus\): Lead Vocal" -and $after -match "Choir \(Choir\): Lead Vocal" -and $after -notmatch "Vocal Bus") "a new bus with a stem in it goes into the song: $before -> $after"
+    Press "Back to the options"
+    Press "Back to the song"
+
     # In a small window its name is shorter.
     try { Press "Set levels" 4 } catch { Press "Levels" }
     Press "Use these levels"

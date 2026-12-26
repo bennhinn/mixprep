@@ -143,7 +143,7 @@ Session scanFolder (const File& folder, const NamingRules& rules, const ScanOpti
 {
     Session session;
     session.folder = folder;
-    session.groups = rules.getGroups();
+    session.groups = session.usualGroups = rules.getGroups();
 
     // Someone can pick a whole drive by accident, so this can be stopped too.
     for (auto& entry : juce::RangedDirectoryIterator (folder, options.includeSubfolders, "*", File::findFiles, File::FollowSymlinks::noCycles))

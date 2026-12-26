@@ -1,4 +1,5 @@
 #include "SongMemory.h"
+#include "Buses.h"
 #include "Exporter.h"
 #include "SessionEditor.h"
 #include <algorithm>
@@ -52,7 +53,7 @@ namespace
             if (! s.audio.readable)
                 continue;
             if (groups.empty() || groups.back().second.group != s.name.group)
-                groups.push_back ({ 0, { s.name.group, 1, 0 } });
+                groups.push_back ({ 0, { s.name.group, 1, 0, isOwnGroup (s.name.group) ? colourOfGroup (session, s.name.group) : String() } });
             auto& [count, part] = groups.back();
             ++count;
 
@@ -144,7 +145,9 @@ String exportId (const Session& session)
         }
     for (auto& [group, bus] : session.buses)
         if (! (bus == BusSettings()))
-            all << group << "\n" << bus.fader << " " << (int) bus.mute << "\n";
+            all << group << "\n" << bus.fader << " " << (int) bus.mute << (juce::exactlyEqual (bus.pan, 0.0f) ? String() : " " + String (bus.pan)) << "\n";
+    if (const auto groups = groupsToVar (session); ! groups.isVoid())
+        all << juce::JSON::toString (groups, true);
     all << session.mainFader;
     return String::toHexString (all.hashCode64());
 }
@@ -195,7 +198,7 @@ std::vector<KnownSong> SongMemory::getSongs() const
         if (const auto* parts = v["parts"].getArray())
             for (auto& p : *parts)
                 if (s.parts.size() < mostParts)
-                    s.parts.push_back ({ p["group"].toString(), juce::jlimit (0.0f, 1.0f, (float) p["start"]), juce::jlimit (0.0f, 1.0f, (float) p["end"]) });
+                    s.parts.push_back ({ p["group"].toString(), juce::jlimit (0.0f, 1.0f, (float) p["start"]), juce::jlimit (0.0f, 1.0f, (float) p["end"]), colourFrom (p["colour"].toString()) });
         if (find (songs, s.folder) == nullptr)
             songs.push_back (std::move (s));
     }
@@ -235,7 +238,7 @@ std::vector<KnownSong> SongMemory::fromEdits() const
             const auto group = stem["group"].toString();
             const auto it = std::find_if (groups.begin(), groups.end(), [&] (auto& g) { return g.second.group == group; });
             if (it == groups.end())
-                groups.push_back ({ 1, { group, 0, 1 } });
+                groups.push_back ({ 1, { group, 0, 1, usualColourOf (group) } });
             else
                 ++it->first;
         }
@@ -260,6 +263,8 @@ void SongMemory::write (const std::vector<KnownSong>& songs) const
             part->setProperty ("group", p.group);
             part->setProperty ("start", p.start);
             part->setProperty ("end", p.end);
+            if (p.colour.isNotEmpty())
+                part->setProperty ("colour", p.colour);
             parts.add (juce::var (part));
         }
         auto* o = new juce::DynamicObject();

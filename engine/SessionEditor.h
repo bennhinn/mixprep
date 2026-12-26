@@ -8,6 +8,9 @@ namespace mixprep
 // the stems of a group together and the numbers in track order; stems that can't be
 // exported stay where they are, at the end.
 
+/** Without what can't be in a file name. */
+juce::String legalName (const juce::String&);
+
 /** Gives every usable stem its track number and file name, from its place in the list. */
 void renumber (Session&);
 

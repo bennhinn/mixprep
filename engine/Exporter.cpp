@@ -1,4 +1,5 @@
 #include "Exporter.h"
+#include "Buses.h"
 #include "AudioFile.h"
 #include "Compare.h"
 #include "Cuts.h"
@@ -607,8 +608,8 @@ ExportResult exportSession (const Session& session, const File& destination, con
             else if (options.groupFolders && (folderNumber == 0 || s.name.group != group))
             {
                 group = s.name.group;
-                const auto name = File::createLegalFileName (group.isEmpty() ? String ("Unsorted") : group);
-                subfolder = String (++folderNumber).paddedLeft ('0', 2) + " " + name + "/";
+                const auto name = File::createLegalFileName (groupName (session, group)).trimCharactersAtEnd (". ");
+                subfolder = (String (++folderNumber).paddedLeft ('0', 2) + " " + name).trimEnd() + "/";
                 finished.getChildFile (subfolder.dropLastCharacters (1)).createDirectory();
             }
             result.files.push_back (exportFile (s, finished, subfolder, own, options, formats));

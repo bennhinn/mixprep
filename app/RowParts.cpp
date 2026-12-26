@@ -1,4 +1,6 @@
 #include "RowParts.h"
+#include "Buses.h"
+#include "Mix.h"
 #include "Levels.h"
 #include "StemList.h"
 
@@ -68,6 +70,51 @@ void showInstrumentMenu (juce::Component& owner, Rectangle<int> onScreen, const 
     menu.addSeparator();
     menu.addSubMenu (linkTitle, others, others.getNumItems() > 0);
     menu.showMenuAsync (look::menuOptions (owner).withTargetScreenArea (onScreen));
+}
+
+void addGroups (juce::PopupMenu& menu, const Session& session, const std::vector<int>& files, bool asBuses,
+                std::function<void (const String&)> choose, std::function<void()> makeNew)
+{
+    std::vector<const StemFile*> usable;
+    for (auto f : files)
+        if (const auto& s = session.files[(size_t) f]; s.audio.readable)
+            usable.push_back (&s);
+    menu.addSectionHeader ((usable.size() < 2 ? String (asBuses ? "Send" : "Move") : String (asBuses ? "Send " : "Move ") + String ((int) usable.size()) + " stems") + (asBuses ? " to" : " to group"));
+    for (auto& group : groupsToChoose (session))
+    {
+        const bool here = std::all_of (usable.begin(), usable.end(), [&] (auto* s) { return s->name.group == group; });
+        menu.addItem (asBuses ? busName (session, group) : groupName (session, group), ! usable.empty(), here && ! usable.empty(), [choose, group] { choose (group); });
+    }
+    menu.addSeparator();
+    menu.addItem (asBuses ? "New bus..." : "New group...", ! usable.empty(), false, std::move (makeNew));
+}
+
+void showGroupMenu (juce::Component& owner, const Session& session, const String& group, bool inMixer, GroupActions actions)
+{
+    juce::PopupMenu menu;
+    menu.addItem ("Rename...", actions.rename);
+    menu.addItem ("Colour...", actions.colour);
+    if (session.groupNames.count (group) > 0 && ! isOwnGroup (group))
+    {
+        auto usual = session;
+        usual.groupNames.clear();
+        menu.addItem ("Call it \"" + (inMixer ? busName (usual, group) : groupName (usual, group)) + "\" again", actions.usualName);
+    }
+    menu.addSeparator();
+
+    // Unsorted stems stay last.
+    auto shown = shownGroups (session);
+    if (shown[shown.size() - 1].isEmpty())
+        shown.remove (shown.size() - 1);
+    const auto at = shown.indexOf (group);
+    menu.addItem (inMixer ? "Move left" : "Move up", at > 0, false, [move = actions.move, before = shown[at - 1]] { move (before); });
+    menu.addItem (inMixer ? "Move right" : "Move down", at >= 0 && at < shown.size() - 1, false, [move = actions.move, before = shown[at + 2]] { move (before); });
+    menu.addSeparator();
+    if (actions.add)
+        menu.addItem ("Add bus", actions.add);
+    if (isOwnGroup (group))
+        menu.addItem (inMixer ? "Remove bus" : "Remove group", actions.remove);
+    menu.showMenuAsync (look::menuOptions (owner).withMousePosition());
 }
 
 String partnersOf (const Session& session, const StemFile& stem)

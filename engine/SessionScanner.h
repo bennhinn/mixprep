@@ -37,7 +37,8 @@ struct BusSettings
 {
     float fader = 0;
     bool mute = false;
-    bool operator== (const BusSettings& o) const  { return juce::exactlyEqual (fader, o.fader) && mute == o.mute; }
+    float pan = 0;
+    bool operator== (const BusSettings& o) const  { return juce::exactlyEqual (fader, o.fader) && juce::exactlyEqual (pan, o.pan) && mute == o.mute; }
 };
 
 /** Whether the silence is cut out of a stem. */
@@ -79,7 +80,9 @@ struct StemFile
 struct Session
 {
     juce::File folder;
-    juce::StringArray groups;       // in track order
+    juce::StringArray groups;       // in track order, with those that the user made: see Buses.h
+    juce::StringArray usualGroups;  // as they come from the rules
+    std::map<juce::String, juce::String> groupNames;        // only those that the user gave
     std::vector<StemFile> files;    // in track order; unreadable files last
     std::vector<Issue> issues;      // about the session as a whole
     double usualSampleRate = 0;   // 0 = no clear majority

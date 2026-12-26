@@ -44,6 +44,9 @@ struct WidthShares
     a mono stem gets up to 3 dB louder at the side it is panned to, so it stays as loud as it was. */
 SideGains gainsOf (const StemFile&);
 
+/** The same for a bus, which is always stereo. A mute counts. */
+SideGains gainsOf (const BusSettings&);
+
 /** Mutes don't count here. */
 bool isNeutral (const MixSettings&);
 bool isNeutral (const Session&);

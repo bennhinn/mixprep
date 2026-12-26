@@ -1,4 +1,5 @@
 #include "FinalCheck.h"
+#include "Buses.h"
 #include "Panning.h"
 #include "Report.h"
 #include <cmath>
@@ -440,7 +441,7 @@ namespace
 
     //==============================================================================
     /** Whether two of them are layers of one sound, such as backing vocals or the microphones on a drum. */
-    bool sameKind (const Heard& a, const Heard& b)      { return a.kind == b.kind && a.file->name.group == b.file->name.group; }
+    bool sameKind (const Heard& a, const Heard& b)      { return a.kind == b.kind && soundOf (*a.file) == soundOf (*b.file); }
 
     Check buried (const Mix& mix)
     {
@@ -786,7 +787,7 @@ namespace
         for (auto& [group, bus] : session.buses)
             if (bus.mute || bus.fader <= faderOff)
                 if (const auto [paths, names] = collect ([g = group] (auto& s) { return s.name.group == g; }); ! paths.isEmpty())
-                    add ("bus", paths, "The bus of " + (group.isEmpty() ? String ("the unsorted stems") : group) + (bus.mute ? " is muted" : " is all the way down")
+                    add ("bus", paths, "The bus of " + (group.isEmpty() && groupName (session, group) == "Unsorted" ? String ("the unsorted stems") : groupName (session, group)) + (bus.mute ? " is muted" : " is all the way down")
                                            + ", so nothing of it is heard. It goes into the song file like that.");
         if (const auto [paths, names] = collect ([] (auto& s) { return s.mix.mute; }); ! paths.isEmpty())
             add ("muted", paths, listed (names) + isAre (names) + "muted. " + (names.size() == 1 ? "It goes" : "They go") + " into the song file muted.");

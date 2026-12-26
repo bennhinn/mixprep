@@ -54,8 +54,14 @@ public:
 
     /** Files that were there already keep playing without a break. The ones on standby come last. */
     void setStems (const std::vector<Stem>&);
+    struct BusGain
+    {
+        BusGain (float both = 1.0f) : left (both), right (both) {}
+        BusGain (float l, float r) : left (l), right (r) {}
+        float left, right;
+    };
     /** Every bus has a gain, and so has everything together. */
-    void setBuses (const std::vector<float>& gains, float main);
+    void setBuses (const std::vector<BusGain>& gains, float main);
     /** Both sides together in the middle, only for listening. */
     void setMono (bool m)               { mono = m; }
     Levels takeLevels();
@@ -155,7 +161,7 @@ private:
     double rate = 0, length = 0;
     struct Bus
     {
-        float target = 1, gain = 1;
+        BusGain target, gain;
         juce::AudioBuffer<float> sum;
         Level level;
     };

@@ -189,7 +189,7 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
     notify();
 }
 
-void SongMixer::setBuses (const std::vector<float>& gains, float main)
+void SongMixer::setBuses (const std::vector<BusGain>& gains, float main)
 {
     const juce::ScopedLock sl (lock);
     const auto known = buses.size();
@@ -622,8 +622,9 @@ void SongMixer::mix (juce::AudioBuffer<float>& out, int start, int num, bool sou
     }
     for (auto& b : buses)
     {
-        const auto before = moves (std::exchange (b.gain, b.target), b.target);
-        b.sum.applyGainRamp (0, num, before, b.target);
+        const auto before = std::exchange (b.gain, b.target);
+        b.sum.applyGainRamp (0, 0, num, moves (before.left, b.target.left), b.target.left);
+        b.sum.applyGainRamp (1, 0, num, moves (before.right, b.target.right), b.target.right);
         measure (b.level, b.sum, num);
         for (int ch = 0; ch < 2; ++ch)
             scratch.addFrom (ch, 0, b.sum, ch, 0, num);

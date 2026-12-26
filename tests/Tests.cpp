@@ -1,5 +1,6 @@
 #include "About.h"
 #include "AudioFile.h"
+#include "Buses.h"
 #include "Levels.h"
 #include "Mix.h"
 #include "Panning.h"
@@ -2858,6 +2859,445 @@ struct ScanTests : juce::UnitTest
 };
 
 //==============================================================================
+/** Buses that the user makes, names, moves and removes. */
+struct BusTests final : ScanTests
+{
+    BusTests() : ScanTests ("Buses") {}
+
+    juce::TemporaryFile tempOut;
+    File out = tempOut.getFile();
+
+    /** "Drums: Kick Snare | own:1: Bass" */
+    static String layout (const Session& s)
+    {
+        juce::StringArray all;
+        for (auto& g : shownGroups (s))
+        {
+            juce::StringArray names { (g.isEmpty() ? String ("-") : g) + ":" };
+            for (auto& f : s.files)
+                if (f.audio.readable && f.name.group == g)
+                    names.add (f.name.cleanName);
+            all.add (names.joinIntoString (" "));
+        }
+        return all.joinIntoString (" | ");
+    }
+    static int indexOf (const Session& s, const String& name)
+    {
+        for (int i = 0; i < (int) s.files.size(); ++i)
+            if (s.files[(size_t) i].name.cleanName == name)
+                return i;
+        return -1;
+    }
+    /** The strips of a mixer come from the order of the files, so these have to agree. */
+    void check (const Session& s)
+    {
+        int last = -1, number = 0;
+        for (auto& f : s.files)
+        {
+            const auto group = s.groups.indexOf (f.name.group);
+            const auto rank = ! f.audio.readable ? 1000 : group < 0 ? 999 : group;
+            expect (rank >= last, "sorted by group");
+            expect (! f.audio.readable || f.number == ++number, "numbered");
+            expect (isOwnGroup (f.name.group) || f.name.kind.isEmpty(), "a kind only in an own bus");
+            expect (f.name.group.isEmpty() || group >= 0, "a group that is there");
+            last = rank;
+        }
+        juce::StringArray names;
+        for (auto& g : shownGroups (s))
+            names.add (groupName (s, g).toLowerCase());
+        auto once = names;
+        once.removeDuplicates (true);
+        expectEquals (once.size(), names.size(), names.joinIntoString (", "));
+        juce::StringArray groups (s.groups);
+        groups.removeDuplicates (false);
+        expect (groups.size() == s.groups.size());
+        for (auto& g : s.usualGroups)
+            expect (s.groups.contains (g));
+    }
+
+    void stems()
+    {
+        fresh();
+        constexpr int n = 24000;
+        write ("Kick.wav", 1, n, sine (50, 0.4));
+        write ("Snare.wav", 1, n, noise());
+        write ("Bass.wav", 1, n, sine (70, 0.4));
+        write ("Gtr.wav", 2, n, noise());
+        write ("Vox.wav", 1, n, sine (90, 0.4));
+        write ("Zzz.wav", 1, n, sine (95, 0.4));
+        dir.getChildFile ("Broken.wav").replaceWithText ("nope");
+    }
+
+    void runTest() override
+    {
+        beginTest ("Adding, naming, moving and removing");
+        stems();
+        {
+            auto s = scan();
+            const auto asScanned = editsToJson (s);
+            expectEquals (layout (s), String ("Drums: Kick Snare | Bass: Bass | Guitars: Guitar | Vocals: Vocal | -: Zzz"));
+            expect (! asScanned.contains ("groups"), "nothing new in the file as long as nothing is changed");
+
+            const auto rhythm = addBus (s, "Rhythm", "Bass");
+            expect (isOwnGroup (rhythm) && ! isOwnGroup ("Drums") && ! isOwnGroup ("") && ! isOwnGroup ("own:") && ! isOwnGroup ("own:x"));
+            expectEquals (layout (s), String ("Drums: Kick Snare | Bass: Bass | own:1: | Guitars: Guitar | Vocals: Vocal | -: Zzz"));
+            expect (groupName (s, rhythm) == "Rhythm" && busName (s, rhythm) == "Rhythm" && busName (s, "Drums") == "Drum Bus" && groupName (s, "Drums") == "Drums" && groupName (s, {}) == "Unsorted");
+            check (s);
+
+            expect (moveStems (s, { indexOf (s, "Bass"), indexOf (s, "Kick") }, rhythm, -1) >= 0);
+            expectEquals (layout (s), String ("Drums: Snare | own:1: Kick Bass | Guitars: Guitar | Vocals: Vocal | -: Zzz"));
+            expectEquals (soundOf (s.files[(size_t) indexOf (s, "Bass")]), String ("Bass"));
+            expectEquals (soundOf (s.files[(size_t) indexOf (s, "Kick")]), String ("Drums"));
+            check (s);
+
+            // From one own bus to another it stays what it is, and in one of MixPrep's it becomes that.
+            const auto low = addBus (s);
+            expectEquals (groupName (s, low), String ("Bus 2"));
+            moveStems (s, { indexOf (s, "Bass") }, low, -1);
+            expectEquals (soundOf (s.files[(size_t) indexOf (s, "Bass")]), String ("Bass"));
+            moveStems (s, { indexOf (s, "Zzz") }, low, 0);
+            expectEquals (soundOf (s.files[(size_t) indexOf (s, "Zzz")]), String());
+            check (s);
+            moveStems (s, { indexOf (s, "Zzz") }, "Keys", -1);
+            expect (soundOf (s.files[(size_t) indexOf (s, "Zzz")]) == "Keys" && s.files[(size_t) indexOf (s, "Zzz")].name.kind.isEmpty());
+            moveStems (s, { indexOf (s, "Zzz") }, {}, -1);
+
+            // Names
+            expectEquals (renameBus (s, "Drums", "Kit"), String ("Kit"));
+            expect (groupName (s, "Drums") == "Kit" && busName (s, "Drums") == "Kit" && layout (s).startsWith ("Drums: Snare"));
+            expectEquals (renameBus (s, low, "kit"), String ("kit 2"));
+            expectEquals (renameBus (s, low, " Gtr/Bus:? "), String ("Gtr-Bus"));
+            expectEquals (renameBus (s, low, "Guitar Bus"), String ("Guitar Bus 2"), "two buses with one name would be confusing");
+            expectEquals (renameBus (s, low, "Guitar Bus 2"), String());
+            expectEquals (renameBus (s, "Drums", "Drum Bus"), String ("Drum Bus"));
+            expect (s.groupNames.count ("Drums") == 0 && groupName (s, "Drums") == "Drums", "back to the usual one");
+            expectEquals (renameBus (s, {}, "Rest"), String ("Rest"));
+            expect (groupName (s, {}) == "Rest" && busName (s, {}) == "Rest");
+            expectEquals (renameBus (s, {}, {}), String ("Unsorted Bus"));
+            expect (renameBus (s, "Nonsense", "x").isEmpty() && renameBus (s, "Drums", "???").isEmpty());
+            expectEquals (renameBus (s, low, String::repeatedString ("a", 90)), String::repeatedString ("a", 40));
+            expectEquals (renameBus (s, low, {}), String ("Bus 2"));
+            expectEquals (renameBus (s, rhythm, "Bus 2"), String ("Bus 2 2"));
+            expectEquals (renameBus (s, rhythm, "Rhythm"), String ("Rhythm"));
+            renameBus (s, rhythm, "Low");
+            renameBus (s, low, "Bus 1");
+            expectEquals (renameBus (s, rhythm, {}), String ("Bus 1 2"), "its usual name is taken");
+            renameBus (s, low, {});
+            renameBus (s, rhythm, "Rhythm");
+            check (s);
+
+            // Places. Unsorted stays last.
+            expect (moveBus (s, "Vocals", "Drums"));
+            expectEquals (layout (s), String ("Vocals: Vocal | Drums: Snare | own:1: Kick | Guitars: Guitar | own:2: Bass | -: Zzz"));
+            expect (moveBus (s, "Vocals", {}));
+            expectEquals (layout (s), String ("Drums: Snare | own:1: Kick | Guitars: Guitar | own:2: Bass | Vocals: Vocal | -: Zzz"));
+            const auto before = editsToJson (s);
+            expect (! moveBus (s, "Vocals", {}) && ! moveBus (s, "Drums", rhythm) && ! moveBus (s, "Drums", "Drums") && ! moveBus (s, {}, "Drums") && ! moveBus (s, "Nonsense", "Drums"));
+            expectEquals (editsToJson (s), before);
+            check (s);
+
+            // Removing: the stems go back.
+            s.buses[rhythm] = { -3.0f, true, 0.5f };
+            s.groupColours[rhythm] = "#123456";
+            expect (! removeBus (s, "Drums") && ! removeBus (s, {}) && ! removeBus (s, "own:9"));
+            expect (removeBus (s, rhythm) && removeBus (s, low));
+            expectEquals (layout (s), String ("Drums: Snare Kick | Bass: Bass | Guitars: Guitar | Vocals: Vocal | -: Zzz"));
+            expect (s.buses.count (rhythm) == 0 && s.groupColours.empty() && s.groupNames.empty());
+            check (s);
+            moveStems (s, { indexOf (s, "Kick") }, "Drums", 0);
+            s.groups = s.usualGroups;           // Vocals is behind groups that have no stems now, which nobody can see
+            expectEquals (editsToJson (s), asScanned, "as if nothing had happened");
+            expectEquals (addBus (s), rhythm, "numbers are used again");
+        }
+
+        beginTest ("Where stems can go");
+        {
+            auto s = scan();
+            expect (groupsToChoose (s).size() == s.groups.size() + 1 && groupsToChoose (s)[s.groups.size()].isEmpty());
+            const auto keys = addBus (s, "keys");
+            expectEquals (groupName (s, keys), String ("keys"), "MixPrep's own Keys has no stems, so the name is free");
+            expect (groupsToChoose (s).contains (keys) && ! groupsToChoose (s).contains ("Keys"), "not twice in the list");
+            const auto other = addBus (s);
+            moveStems (s, { indexOf (s, "Vocal") }, other, -1);
+            expectEquals (renameBus (s, keys, "Vocals"), String ("Vocals"));
+            expect (removeBus (s, other));
+            expect (groupName (s, "Vocals") == "Vocals 2" && groupName (s, keys) == "Vocals", "its stem comes back, and the name is taken");
+        }
+
+        beginTest ("Colours");
+        {
+            auto s = scan();
+            const auto a = addBus (s), b = addBus (s);
+            expect (colourOfGroup (s, a) != colourOfGroup (s, b) && colourFrom (colourOfGroup (s, a)).isNotEmpty() && usualColourOf ("Drums").isEmpty());
+            const auto bass = colourOfGroup (s, "Bass");
+            moveBus (s, "Bass", "Drums");
+            expectEquals (colourOfGroup (s, "Bass"), bass, "its place doesn't change it");
+            s.groupColours[a] = "#112233";
+            s.groupColours["Drums"] = "#445566";
+            expect (coloursOfGroups (s) == std::map<String, String> { { a, "#112233" }, { b, usualColourOf (b) }, { "Drums", "#445566" } });
+            const auto shared = groupColoursToJson (s);
+            expect (shared.contains ("Drums") && ! shared.contains ("own:"), "what belongs to this song doesn't go to the others");
+            Session other;
+            applyGroupColours (other, shared);
+            expect (other.groupColours.size() == 1);
+            applyGroupColours (s, "{}");
+            expect (s.groupColours.size() == 1 && s.groupColours[a] == "#112233");
+            setSharedColours (s, other);
+            expect (s.groupColours.size() == 2 && s.groupColours[a] == "#112233" && s.groupColours["Drums"] == "#445566");
+            Session none;
+            setSharedColours (s, none);
+            expect (s.groupColours.size() == 1 && s.groupColours.count (a) == 1);
+        }
+
+        beginTest ("They are kept with the song");
+        {
+            auto s = scan();
+            const auto untouched = editsToJson (s);
+            const auto a = addBus (s, "Rhythm", "Drums"), empty = addBus (s, "Later");
+            moveStems (s, { indexOf (s, "Kick"), indexOf (s, "Zzz") }, a, -1);
+            renameBus (s, "Vocals", "Singers");
+            renameBus (s, {}, "Rest");
+            moveBus (s, "Vocals", "Drums");
+            s.groupColours[a] = "#112233";
+            s.buses[a] = { -2.5f, true, -0.25f };
+            s.buses["Bass"].pan = 0.5f;
+            const auto saved = editsToJson (s);
+            auto again = scan();
+            expect (applyEdits (again, saved));
+            expectEquals (editsToJson (again), saved);
+            expectEquals (layout (again), layout (s));
+            expect (again.groups == s.groups && again.groupNames == s.groupNames && again.buses == s.buses && again.groupColours == s.groupColours);
+            expect (soundOf (again.files[(size_t) indexOf (again, "Kick")]) == "Drums" && groupName (again, empty) == "Later");
+            expect (exportId (again) == exportId (s) && exportId (s) != exportId (scan()));
+            check (again);
+
+            // Another song in between, and files that somebody has changed by hand.
+            expect (applyEdits (again, untouched));
+            expect (again.groups == again.usualGroups && again.groupNames.empty() && again.groupColours.empty(), "nothing is left of it");
+            check (again);
+            expect (! applyEdits (s, "{\"groups\":[{\"id\":\"own:5\"}],\"stems\":[{\"file\":\"Not there.wav\"}]}"));
+            expectEquals (editsToJson (s), saved, "edits of another song change nothing");
+            for (auto* strange : { "[]", "[5]", "\"x\"", "{}", "[{\"id\":\"Nonsense\"},{\"id\":\"own:1\"},{\"id\":\"own:1\"},{\"name\":\"a:b\"}]", "[{\"id\":\"own:12345678901\"},{\"id\":\"Drums\",\"name\":7,\"colour\":\"red\"}]",
+                                   "[{\"id\":\"own:2\",\"colour\":\"red\",\"name\":\"/\"},{\"id\":\"own:3\",\"name\":\"\"}]" })
+            {
+                auto t = scan();
+                expect (applyEdits (t, "{\"groups\":" + String (strange) + ",\"stems\":[{\"file\":\"Kick.wav\",\"group\":\"own:1\",\"kind\":\"Nonsense\"}]}"), strange);
+                expect (t.files.size() == s.files.size());
+                expect (soundOf (t.files[(size_t) indexOf (t, "Kick")]) != "Nonsense", strange);
+                check (t);
+            }
+        }
+
+        beginTest ("Anything in any order");
+        for (int round = 0; round < 40; ++round)
+        {
+            static Session start = scan();
+            auto s = round == 0 ? (start = scan()) : start;
+            for (int step = 0; step < 60; ++step)
+            {
+                const auto shown = shownGroups (s);
+                const auto any = [&] { return shown[random.nextInt (shown.size())]; };
+                static const juce::StringArray names { "Kit", "kit", "Drums", "Drum Bus", "Low", "", "///", "Unsorted", "Bus 1", "Vocals" };
+                switch (random.nextInt (6))
+                {
+                    case 0:  addBus (s, names[random.nextInt (names.size())], any()); break;
+                    case 1:  renameBus (s, any(), names[random.nextInt (names.size())]); break;
+                    case 2:  moveBus (s, any(), any()); break;
+                    case 3:  removeBus (s, any()); break;
+                    case 4:  moveStems (s, { random.nextInt (7), random.nextInt (7) }, any(), random.nextBool() ? -1 : random.nextInt (7)); break;
+                    default: moveStems (s, { random.nextInt (7) }, s.usualGroups[random.nextInt (s.usualGroups.size())], -1); break;
+                }
+                int stems = 0;
+                for (auto& f : s.files)
+                    stems += f.audio.readable;
+                expect (stems == 6 && s.files.size() == 7, "no stem gets lost");
+            }
+            juce::StringArray groups (s.groups);
+            groups.removeDuplicates (false);
+            expect (groups.size() == s.groups.size());
+            const auto saved = editsToJson (s);
+            auto again = start;
+            expect (applyEdits (again, saved));
+            expectEquals (editsToJson (again), saved);
+            expectEquals (layout (again), layout (s));
+            for (auto& g : shownGroups (s))
+                if (removeBus (again, g))
+                    check (again);
+            expect (std::none_of (again.files.begin(), again.files.end(), [] (auto& f) { return isOwnGroup (f.name.group); }));
+        }
+
+        beginTest ("The song files, the folders and the mix sheet");
+        {
+            auto s = scan();
+            const auto a = addBus (s, "Rhythm & <Low>", "Drums"), empty = addBus (s, "Later...", a);
+            moveStems (s, { indexOf (s, "Kick"), indexOf (s, "Bass") }, a, -1);
+            renameBus (s, "Vocals", "Singers");
+            moveBus (s, "Vocals", "Drums");
+            s.buses[a] = { -6.0f, false, -0.5f };
+            s.buses[empty] = { 1.0f, true };
+            s.groupColours[a] = "#112233";
+            expectEquals (groupName (s, a), String ("Rhythm & Low"));
+            ExportOptions options;
+            options.songFile = options.mixSheet = true;
+            auto r = exportSession (s, out, options);
+            expect (r.succeeded() && r.songFile.existsAsFile(), r.error + r.songFileError);
+            juce::ZipFile zip (r.songFile);
+            std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("project.xml")));
+            const auto xml = juce::parseXML (in->readEntireStreamAsString());
+            juce::StringArray all, ids;
+            String master;
+            for (auto* t : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+                if (t->getStringAttribute ("contentType") != "tracks")
+                    master = t->getChildByName ("Channel")->getStringAttribute ("id");
+            for (auto* t : xml->getChildByName ("Structure")->getChildWithTagNameIterator ("Track"))
+                if (t->getStringAttribute ("contentType") == "tracks")
+                {
+                    const auto* bus = t->getChildByName ("Channel");
+                    const auto value = [] (const juce::XmlElement* c, const char* what) { return c->getChildByName (what)->getStringAttribute ("value"); };
+                    juce::StringArray line { t->getStringAttribute ("name"), bus->getStringAttribute ("name"), t->getStringAttribute ("color"), String (value (bus, "Volume").getDoubleValue(), 2), String (value (bus, "Pan").getDoubleValue(), 2), value (bus, "Mute") };
+                    expect (bus->getStringAttribute ("destination") == master);
+                    for (auto* stem : t->getChildWithTagNameIterator ("Track"))
+                    {
+                        line.add (stem->getStringAttribute ("name"));
+                        expect (stem->getChildByName ("Channel")->getStringAttribute ("destination") == bus->getStringAttribute ("id"));
+                    }
+                    all.add (line.joinIntoString (" "));
+                }
+            const auto usual = [&] (const char* g) { return colourOfGroup (s, g); };
+            expectEquals (all.joinIntoString ("\n"), "Singers Singers " + usual ("Vocals") + " 1.00 0.50 false Vocal\n"
+                                                     "Drums Drum Bus " + usual ("Drums") + " 1.00 0.50 false Snare\n"
+                                                     "Rhythm & Low Rhythm & Low #112233 0.50 0.25 false Kick Bass\n"
+                                                     "Later... Later... " + usualColourOf (empty) + " 1.12 0.50 true\n"
+                                                     "Guitars Guitar Bus " + usual ("Guitars") + " 1.00 0.50 false Guitar\n"
+                                                     "Unsorted Unsorted Bus " + usual ("") + " 1.00 0.50 false Zzz");
+            juce::StringArray folders;
+            for (auto& f : out.findChildFiles (File::findDirectories, false))
+                folders.add (f.getFileName());
+            folders.sort (false);
+            expectEquals (folders.joinIntoString (", "), String ("01 Singers, 02 Drums, 03 Rhythm & Low, 04 Guitars, 05 Unsorted"), "a folder on the drive needs stems");
+            const auto sheet = out.findChildFiles (File::findFiles, false, "*ix sheet*.txt");
+            expect (sheet.size() == 1);
+            if (! sheet.isEmpty())
+            {
+                const auto lines = juce::StringArray::fromLines (sheet[0].loadFileAsString());
+                const auto line = [&] (const String& start) { for (auto& l : lines) if (l.trim().startsWith (start)) return l; return String(); };
+                expect (line ("Rhythm & Low").contains (panText (-0.5f)) && line ("Rhythm & Low").contains ("6.0"), line ("Rhythm & Low"));
+                expect (line ("Singers").isNotEmpty() && line ("Vocal Bus").isEmpty());
+            }
+
+            // Reaper
+            options.songFile = false;
+            options.reaperFile = true;
+            r = exportSession (s, out, options);
+            expect (r.succeeded() && r.songFile.existsAsFile(), r.songFileError);
+            juce::StringArray tracks;
+            int open = 0;
+            for (auto& l : juce::StringArray::fromLines (r.songFile.loadFileAsString()))
+            {
+                const auto words = juce::StringArray::fromTokens (l.trim(), " ", "\"");
+                if (l.startsWith ("    NAME "))
+                    tracks.add (l.fromFirstOccurrenceOf ("NAME ", false, false).unquoted());
+                else if (l.startsWith ("    VOLPAN "))
+                    tracks.getReference (tracks.size() - 1) << " " << String (words[1].getDoubleValue(), 2) << " " << String (words[2].getDoubleValue(), 2);
+                else if (l.startsWith ("    MUTESOLO 1"))
+                    tracks.getReference (tracks.size() - 1) << " muted";
+                else if (l.startsWith ("    ISBUS "))
+                {
+                    open += words[2].getIntValue();
+                    tracks.getReference (tracks.size() - 1) << (open > 0 && words[1] == "1" ? " {" : open == 0 && words[1] == "2" ? " }" : "");
+                    expect (open == 0 || open == 1);
+                }
+            }
+            expectEquals (tracks.joinIntoString (", "), String ("Singers 1.00 0.00 {, Vocal 1.00 0.00 }, Drums 1.00 0.00 {, Snare 1.00 0.00 }, Rhythm & Low 0.50 -0.50 {, Kick 1.00 0.00, Bass 1.00 0.00 }, "
+                                                                "Later... 1.12 0.00 muted, Guitars 1.00 0.00 {, Guitar 1.00 0.00 }, Unsorted 1.00 0.00 {, Zzz 1.00 0.00 }"));
+        }
+
+        beginTest ("The pan of a bus, heard and exported");
+        {
+            auto s = scan();
+            const auto a = addBus (s, "Rhythm");
+            moveStems (s, { indexOf (s, "Kick"), indexOf (s, "Guitar") }, a, -1);
+            s.buses[a] = { -3.0f, false, 0.4f };
+            s.buses["Bass"].pan = -1.0f;
+            find (s, "Kick.wav").mix.pan = -0.3f;
+            find (s, "Gtr.wav").mix.width = 1.4f;
+            const auto gains = gainsOf (s.buses[a]);
+            expectWithinAbsoluteError (gains.left, 0.6f * faderGain (-3.0f), 1.0e-6f);
+            expectWithinAbsoluteError (gains.right, faderGain (-3.0f), 1.0e-6f);
+            expect (gainsOf (BusSettings { 0, true, 0.4f }).right <= 0 && juce::exactlyEqual (gainsOf (BusSettings()).left, 1.0f));
+
+            ExportOptions options;
+            options.printMix = true;
+            const auto r = exportSession (s, out, options);
+            expect (r.succeeded() && r.printedMix, r.error);
+            juce::AudioBuffer<float> sum (2, 24000);
+            sum.clear();
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            for (auto& f : r.files)
+            {
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (out.getChildFile (f.fileName)));
+                expect (reader != nullptr);
+                juce::AudioBuffer<float> b ((int) reader->numChannels, 24000);
+                reader->read (b.getArrayOfWritePointers(), b.getNumChannels(), 0, 24000);
+                for (int ch = 0; ch < 2; ++ch)
+                    sum.addFrom (ch, 0, b, juce::jmin (ch, b.getNumChannels() - 1), 0, 24000);
+            }
+
+            SongMixer mixer;
+            mixer.prepareToPlay (512, 48000);
+            std::vector<SongMixer::Stem> playing;
+            std::vector<SongMixer::BusGain> buses ((size_t) s.groups.size() + 1);
+            for (auto& [group, bus] : s.buses)
+                buses[(size_t) s.groups.indexOf (group)] = { gainsOf (bus).left, gainsOf (bus).right };
+            for (auto& f : s.files)
+                if (f.audio.readable)
+                {
+                    const auto g = gainsOf (f);
+                    playing.push_back ({ f.file, f.audio.seconds(), true, g.left, g.right, busOf (s, f), g.leftFromRight, g.rightFromLeft });
+                }
+            mixer.setBuses (buses, 0.125f);         // or it would turn itself down
+            mixer.setStems (playing);
+            mixer.start();
+            juce::AudioBuffer<float> block (2, 480);
+            float worst = 0, most = 0;
+            for (int pos = 0; pos + 480 <= 24000; pos += 480)
+            {
+                nextBlock (mixer, block);
+                for (int ch = 0; ch < 2 && pos >= 4800; ++ch)       // it fades in
+                    for (int i = 0; i < 480; ++i)
+                    {
+                        worst = juce::jmax (worst, std::abs (block.getSample (ch, i) - sum.getSample (ch, pos + i) / 8));
+                        most = juce::jmax (most, std::abs (block.getSample (ch, i)));
+                    }
+            }
+            expect (worst < 1.0e-5f && most > 0.01f, String (worst, 7) + " of " + String (most, 3));
+        }
+
+        beginTest ("What a stem sounds like doesn't depend on its bus");
+        {
+            auto s = scan();
+            juce::StringArray before, after;
+            for (auto& f : s.files)
+                before.add (f.relativePath + " " + instrumentOf (f, Genre::pop).id);
+            const auto a = addBus (s, "All");
+            std::vector<int> all;
+            for (int i = 0; i < (int) s.files.size(); ++i)
+                all.push_back (i);
+            moveStems (s, all, a, -1);
+            expectEquals (layout (s), String ("own:1: Kick Snare Bass Guitar Vocal Zzz"));
+            for (auto& f : s.files)
+                after.add (f.relativePath + " " + instrumentOf (f, Genre::pop).id);
+            before.sort (false);
+            after.sort (false);
+            expectEquals (after.joinIntoString (", "), before.joinIntoString (", "));
+        }
+        out.deleteRecursively();
+        dir.deleteRecursively();
+    }
+};
+
+//==============================================================================
 /** Cutting the silence out: finding it, hearing it, keeping it and exporting it. */
 struct CutTests final : ScanTests
 {
@@ -3739,6 +4179,7 @@ struct OutputTests : juce::UnitTest
 static AboutTests aboutTests;
 static NameTests nameTests;
 static ScanTests scanTests;
+static BusTests busTests;
 static CutTests cutTests;
 
 //==============================================================================
@@ -4012,9 +4453,14 @@ int main (int argc, char* argv[])
     }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &cutTests, &loadingTests, &songTests, &outputTests };
+    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &busTests, &cutTests, &loadingTests, &songTests, &outputTests };
     if (argc > 1)           // only these, such as "Cutting"
         tests.removeIf ([&] (auto* t) { return ! juce::StringArray (argv + 1, argc - 1).contains (t->getName()); });
+    if (argc > 1 && tests.size() != argc - 1)
+    {
+        std::cout << "There is no such group of tests\n";
+        return 1;
+    }
     runner.runTests (tests);
 
     int passes = 0, failures = 0;

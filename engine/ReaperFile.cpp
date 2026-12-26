@@ -1,4 +1,5 @@
 #include "SongFile.h"
+#include "Buses.h"
 
 namespace mixprep
 {
@@ -52,6 +53,39 @@ namespace
             << "    MAINSEND 1 0\n";
     }
 
+    void addStem (String& out, const ExportedFile& f, const String& colour, bool last, int& items)
+    {
+        const auto& s = *f.stem;
+        const auto channels = f.madeMono ? 1 : s.audio.channels;
+        openTrack (out, s.name.cleanName, s.colour.isNotEmpty() ? s.colour : colour, String (faderGain (s.mix.fader), 8), s.mix.pan, s.mix.mute, channels,
+                   channels == 1 ? juce::MathConstants<float>::sqrt2 : 1.0f, last ? "2 -1" : "0 0");
+        // A cut end gets a very short fade, so it can't click.
+        const auto fade = [] (bool isCut) { return isCut ? "0.005" : "0"; };
+        for (auto& part : f.clips())
+            out << "    <ITEM\n"
+                << "      POSITION " << String (part.getStart(), 9) << "\n"
+                << "      SNAPOFFS 0\n"
+                << "      LENGTH " << String (part.getLength(), 9) << "\n"
+                << "      LOOP 0\n"
+                << "      ALLTAKES 0\n"
+                << "      FADEIN 1 " << fade (part.getStart() > 0) << " 0 1 0 0 0\n"
+                << "      FADEOUT 1 " << fade (part.getEnd() < s.audio.seconds()) << " 0 1 0 0 0\n"
+                << "      MUTE 0 0\n"
+                << "      IGUID " << newId() << "\n"
+                << "      IID " << ++items << "\n"
+                << "      NAME " << quoted (s.name.cleanName) << "\n"
+                << "      VOLPAN 1 0 1 -1\n"
+                << "      SOFFS " << String (part.getStart(), 9) << "\n"
+                << "      PLAYRATE 1 1 0 -1 0 0.0025\n"
+                << "      CHANMODE 0\n"
+                << "      GUID " << newId() << "\n"
+                << "      <SOURCE " << sourceKind (f.fileName) << "\n"
+                << "        FILE " << quoted (f.fileName.replaceCharacter ('/', juce::File::getSeparatorChar())) << "\n"
+                << "      >\n"
+                << "    >\n";
+        out << "  >\n";
+    }
+
     String makeProject (const Session& session, const ExportResult& result)
     {
         const auto gainText = [] (float dB) { return String (faderGain (dB), 8); };
@@ -67,53 +101,21 @@ namespace
             << "  MASTER_VOLUME " << gainText (session.mainFader) << " 0 -1 -1 1\n";
 
         int items = 0;
-        std::vector<const ExportedFile*> files;
-        for (auto& f : result.files)
-            if (f.error.isEmpty())
-                files.push_back (&f);
-        for (size_t i = 0; i < files.size(); ++i)
+        for (auto& group : shownGroups (session))
         {
-            const auto& f = *files[i];
-            const auto& s = *f.stem;
-            const auto& group = s.name.group;
-            const auto chosen = session.groupColours.find (group);
-            const auto colour = chosen != session.groupColours.end() ? chosen->second : groupColour (session.groups.indexOf (group));
-            if (i == 0 || files[i - 1]->stem->name.group != group)
-            {
-                const auto found = session.buses.find (group);
-                const auto bus = found != session.buses.end() ? found->second : BusSettings();
-                openTrack (out, group.isEmpty() ? String ("Unsorted") : group, colour, gainText (bus.fader), 0, bus.mute, 2, 1, "1 1");
-                out << "  >\n";
-            }
-            const bool last = i + 1 == files.size() || files[i + 1]->stem->name.group != group;
-            const auto channels = f.madeMono ? 1 : s.audio.channels;
-            openTrack (out, s.name.cleanName, s.colour.isNotEmpty() ? s.colour : colour, gainText (s.mix.fader), s.mix.pan, s.mix.mute, channels,
-                       channels == 1 ? juce::MathConstants<float>::sqrt2 : 1.0f, last ? "2 -1" : "0 0");
-            // A cut end gets a very short fade, so it can't click.
-            const auto fade = [] (bool isCut) { return isCut ? "0.005" : "0"; };
-            for (auto& part : f.clips())
-                out << "    <ITEM\n"
-                    << "      POSITION " << String (part.getStart(), 9) << "\n"
-                    << "      SNAPOFFS 0\n"
-                    << "      LENGTH " << String (part.getLength(), 9) << "\n"
-                    << "      LOOP 0\n"
-                    << "      ALLTAKES 0\n"
-                    << "      FADEIN 1 " << fade (part.getStart() > 0) << " 0 1 0 0 0\n"
-                    << "      FADEOUT 1 " << fade (part.getEnd() < s.audio.seconds()) << " 0 1 0 0 0\n"
-                    << "      MUTE 0 0\n"
-                    << "      IGUID " << newId() << "\n"
-                    << "      IID " << ++items << "\n"
-                    << "      NAME " << quoted (s.name.cleanName) << "\n"
-                    << "      VOLPAN 1 0 1 -1\n"
-                    << "      SOFFS " << String (part.getStart(), 9) << "\n"
-                    << "      PLAYRATE 1 1 0 -1 0 0.0025\n"
-                    << "      CHANMODE 0\n"
-                    << "      GUID " << newId() << "\n"
-                    << "      <SOURCE " << sourceKind (f.fileName) << "\n"
-                    << "        FILE " << quoted (f.fileName.replaceCharacter ('/', juce::File::getSeparatorChar())) << "\n"
-                    << "      >\n"
-                    << "    >\n";
+            std::vector<const ExportedFile*> files;
+            for (auto& f : result.files)
+                if (f.error.isEmpty() && busOf (session, *f.stem) == (group.isEmpty() ? session.groups.size() : session.groups.indexOf (group)))
+                    files.push_back (&f);
+            if (files.empty() && ! isOwnGroup (group))
+                continue;
+            const auto colour = colourOfGroup (session, group);
+            const auto found = session.buses.find (group);
+            const auto bus = found != session.buses.end() ? found->second : BusSettings();
+            openTrack (out, groupName (session, group), colour, gainText (bus.fader), bus.pan, bus.mute, 2, 1, files.empty() ? "0 0" : "1 1");
             out << "  >\n";
+            for (auto* f : files)
+                addStem (out, *f, colour, f == files.back(), items);
         }
         return out + ">\n";
     }

@@ -1,5 +1,10 @@
 # What's new in MixPrep
 
+## 0.30.0
+- Your own buses: "Add bus" in the mixer, or right-click stems and send them to a new one.
+- Rename any bus or stem in the mixer with a double-click on its name, drag it to another place, and choose its colour.
+- Every bus has a pan. All of it goes into the song file for your DAW.
+
 ## 0.29.0
 - A small window shows how far your DAW is while it loads a song: how much is in, and how long it still takes. DAWs don't answer while they do that, which looks as if they hang.
 

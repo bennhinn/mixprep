@@ -35,8 +35,8 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
 ### Stems
 
 - Double-click a name (or press F2) to change it.
-- Drag stems to reorder them or move them to another group, or right-click to pick a group.
-  Ctrl-click and Shift-click select several.
+- Drag stems to reorder them or move them to another group, or right-click to pick a group or make a new one.
+  Ctrl-click and Shift-click select several. Right-click the group itself for its name, colour and place.
 - **To check** shows only the stems with a note, and those where the group is a guess.
 - **Cut silence** finds where nothing plays, for every stem or the ones you select, and shows what stays. You hear it
   right away, and nothing counts until you press **Use these cuts**. In your song file each part is then a clip of its
@@ -50,7 +50,7 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
 - The sun and moon at the top right switch between a light and a dark look.
 - The round dot next to a stem's name chooses a colour for that stem or its whole group. You can also
   right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
-  file. A group keeps its colour in every song; a stem's own colour belongs to that folder.
+  file. MixPrep's groups keep their colour in every song; those of a stem and of your own buses belong to that folder.
 - Space plays and pauses. Click in the large waveform to listen from there.
 - Drag across the waveform to loop that part, in the mixer too. Drag its ends to change it, or the bar
   along its top to move it. The loop button (or L) turns it on and off, `[` and `]` set its start and end to
@@ -99,6 +99,15 @@ a song opens or exports.
 
 **Mixer** (F3) has a strip for every stem, with its group's bus on the left of them. Nothing changes
 the sound until you move it or press **Set levels**.
+
+A bus and its group are one thing: in your DAW it's a folder track with its own bus.
+
+- **Add bus** makes an empty one. To make one with stems in it, select their strips, right-click and choose **New bus...**
+- Send stems to a bus by dragging a strip by its name, or right-click it and pick the bus.
+- Double-click the name of any bus or stem to change it (F2 for the selected stem).
+- Drag a bus by its name to put it somewhere else. Click or right-click it for its colour and more.
+- **Remove bus** is for the ones you made. Their stems go back to the groups they came from.
+- An empty bus goes into the song file too, ready for what you add in your DAW.
 
 | Control | What it does | Where it goes |
 | --- | --- | --- |
@@ -184,8 +193,8 @@ the sound until you move it or press **Set levels**.
 | Reaper | A `.rpp` project that plays the stems in the export folder, so keep them together |
 | Pro Tools, Logic Pro, Ableton Live, FL Studio, any other | The stems |
 
-- A song file has folder tracks in your colours, a bus for each group, and faders, pan and mutes where the mixer
-  has them.
+- A song file has folder tracks in your colours, a bus for each group, also the ones you made, and faders, pan and
+  mutes where the mixer has them.
 - For programs that only get the stems, choose what is in them. **Clean stems** have trims, polarity and width, which
   is best for plug-ins. **Mix printed in** also has faders, pan, buses and Main, so everything sounds right with all
   faders at 0, but the level into your plug-ins changes. Stems that are muted then go into a folder `Muted`,

@@ -1,4 +1,6 @@
 #include "MixerView.h"
+#include "Buses.h"
+#include "RowParts.h"
 #include "StemList.h"
 #include <cmath>
 
@@ -79,9 +81,10 @@ struct MixerView::Strip final : public juce::Component,
         const auto found = view.session->buses.find (group());
         return found != view.session->buses.end() ? found->second : BusSettings();
     }
-    String nameOf() const           { return kind == Kind::stem ? stem().name.cleanName : kind == Kind::bus ? busName (group()) : String ("Main"); }
+    String nameOf() const           { return kind == Kind::stem ? stem().name.cleanName : kind == Kind::bus ? busName (*view.session, group()) : String ("Main"); }
     bool isStereo() const           { return kind == Kind::stem && stem().audio.channels == 2; }
     float faderValue() const        { return kind == Kind::stem ? stem().mix.fader : kind == Kind::bus ? bus().fader : view.session->mainFader; }
+    float panValue() const          { return kind == Kind::stem ? stem().mix.pan : kind == Kind::bus ? bus().pan : 0.0f; }
     look::GroupColour colours() const
     {
         return kind == Kind::main ? look::GroupColour { look::cream, look::ink } : kind == Kind::stem ? StemList::colourOf (stem()) : look::groupColour (group(), true);
@@ -128,9 +131,9 @@ struct MixerView::Strip final : public juce::Component,
         p.lane = r;
         p.meter = r.withTrimmedLeft (19).withWidth (12);
         if (kind != Kind::stem)
-            p.trim = p.flipLeft = p.flipRight = p.pan = {};
+            p.trim = p.flipLeft = p.flipRight = {};
         if (kind == Kind::main)
-            p.mute = p.solo = {};
+            p.pan = p.mute = p.solo = {};
         return p;
     }
 
@@ -153,6 +156,7 @@ struct MixerView::Strip final : public juce::Component,
         if (p.solo.expanded (2, 3).contains (at))       return Part::solo;
         if (p.value.contains (at))                      return Part::value;
         if (cap (p).expanded (2, 4).contains (at))      return Part::fader;
+        if (kind != Kind::main && p.name.contains (at)) return Part::name;
         return Part::none;
     }
 
@@ -212,18 +216,20 @@ struct MixerView::Strip final : public juce::Component,
             button (g, p.flipLeft, letterO(), m.flipLeft, look::mint);
             if (! p.flipRight.isEmpty())
                 button (g, p.flipRight, letterO(), m.flipRight, look::mint);
-
+        }
+        if (kind != Kind::main)
+        {
             const auto bar = p.pan.withHeight (12).toFloat();
             g.setColour (theme.groove);
             g.fillRoundedRectangle (bar, 6.0f);
-            const auto middle = bar.getCentreX(), x = middle + m.pan * (bar.getWidth() / 2 - 5.0f);
+            const auto middle = bar.getCentreX(), x = middle + panValue() * (bar.getWidth() / 2 - 5.0f);
             g.setColour (look::mint);
             g.fillRect (juce::jmin (middle, x), bar.getY() + 4.0f, std::abs (x - middle), 4.0f);
             g.setColour (theme.text);
             g.fillRoundedRectangle (x - 2.5f, bar.getY(), 5.0f, bar.getHeight(), 2.5f);
             g.setFont (small);
             if (p.pan.getHeight() > 20)
-                g.drawText (panText (m.pan) + widthText(), p.pan.withTrimmedTop (13), juce::Justification::centred);
+                g.drawText (panText (panValue()) + widthText(), p.pan.withTrimmedTop (13), juce::Justification::centred);
         }
         if (kind != Kind::main)
         {
@@ -316,17 +322,32 @@ struct MixerView::Strip final : public juce::Component,
             return;
         view.grabKeyboardFocus();
         const auto part = partAt (e.getPosition());
-        const bool control = part != Part::none && part != Part::value;
+        const bool control = part != Part::none && part != Part::value && part != Part::name;
         const bool among = kind == Kind::stem && std::find (view.selected.begin(), view.selected.end(), index) != view.selected.end();
         const bool rightClick = e.mods.isPopupMenu();
-        if (kind == Kind::stem && ! (among && (control || rightClick)))
+        const bool mayCarry = part == Part::name && ! e.mods.isShiftDown() && ! e.mods.isCommandDown();       // all that are selected
+        if (kind == Kind::stem && ! (among && (control || rightClick || mayCarry)))
             view.select (index, control || rightClick ? juce::ModifierKeys() : e.mods);
         dragging = Part::none;
-        if (rightClick && kind != Kind::main && view.editable && view.onColour)
-            view.onColour (kind == Kind::stem ? view.targetsFor (index) : filesOfGroup(), kind == Kind::stem ? stem().name.group : group(), kind == Kind::bus,
-                           Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
-        if (! view.editable || ! e.mods.isLeftButtonDown())
+        if (! view.editable)
             return;
+        if (rightClick)
+        {
+            if (kind == Kind::stem)
+                view.showStemMenu (index, localAreaToGlobal (places().name));
+            else if (kind == Kind::bus && view.onGroupMenu)
+                view.onGroupMenu (group(), localAreaToGlobal (places().name));
+            return;
+        }
+        if (! e.mods.isLeftButtonDown())
+            return;
+        if (mayCarry)
+        {
+            dragging = part;
+            moved = false;
+            onlyThis = among;
+            return;
+        }
 
         const auto files = kind == Kind::stem ? view.targetsFor (index) : filesOfGroup();
         if (part == Part::solo)
@@ -357,6 +378,7 @@ struct MixerView::Strip final : public juce::Component,
             for (auto f : kind == Kind::stem ? files : std::vector<int>())
                 before.push_back ({ f, view.session->files[(size_t) f].mix });
             faderBefore = faderValue();
+            panBefore = panValue();
             moved = false;
             lastY = e.position.y;
             lastX = e.position.x;
@@ -368,6 +390,18 @@ struct MixerView::Strip final : public juce::Component,
     {
         if (dragging == Part::none || view.session == nullptr || ! view.editable)
             return;
+        if (dragging == Part::name)
+        {
+            if (! moved && e.getDistanceFromDragStart() > 6 && (kind == Kind::stem || group().isNotEmpty()))      // unsorted stays last
+            {
+                moved = true;
+                beginDragAutoRepeat (40);       // keeps the strips scrolling while the mouse rests at an edge
+                view.carry (kind == Kind::stem ? view.targetsFor (index) : std::vector<int>(), group(), kind == Kind::bus);
+            }
+            if (moved)
+                view.carryTo (e.getScreenPosition());
+            return;
+        }
         // With Shift everything moves slowly.
         const auto up = lastY - e.position.y, right = e.position.x - lastX;
         lastY = e.position.y;
@@ -389,6 +423,8 @@ struct MixerView::Strip final : public juce::Component,
             else
                 setOwnFader (now);
         }
+        else if (kind == Kind::bus)
+            view.session->buses[group()].pan = juce::jlimit (-1.0f, 1.0f, std::round ((panBefore + way * 0.01f) * 100.0f) / 100.0f);
         else
         {
             const auto own = std::find_if (before.begin(), before.end(), [this] (auto& b) { return b.first == index; });
@@ -409,9 +445,17 @@ struct MixerView::Strip final : public juce::Component,
     void mouseUp (const juce::MouseEvent&) override
     {
         const bool changed = dragging != Part::none && moved;
-        dragging = Part::none;
+        const auto was = std::exchange (dragging, Part::none);
         moved = false;
         repaint();
+        if (was == Part::name)
+        {
+            if (changed)
+                view.drop();
+            else if (kind == Kind::stem && onlyThis && view.selected.size() > 1)
+                view.select (index, {});
+            return;
+        }
         if (changed && view.onEnd)
             view.onEnd();
     }
@@ -423,6 +467,9 @@ struct MixerView::Strip final : public juce::Component,
         const auto part = partAt (e.getPosition());
         if (part == Part::value)
             return edit();
+        if (part == Part::name)
+            return kind == Kind::stem ? (view.onRenameStem ? view.onRenameStem (index, localAreaToGlobal (places().name)) : void())
+                                      : (view.onRenameGroup ? view.onRenameGroup (group(), localAreaToGlobal (places().name)) : void());
         if (part != Part::trim && part != Part::pan && part != Part::fader)
             return;
         dragging = Part::none;
@@ -434,6 +481,8 @@ struct MixerView::Strip final : public juce::Component,
                     auto& m = view.session->files[(size_t) f].mix;
                     (part == Part::trim ? m.trim : part == Part::pan ? m.pan : m.fader) = 0;
                 }
+            else if (part == Part::pan)
+                view.session->buses[group()].pan = 0;
             else
                 setOwnFader (0);
         });
@@ -446,21 +495,24 @@ struct MixerView::Strip final : public juce::Component,
         setTooltip (part == Part::trim      ? "Trim, for gain staging. It goes into the exported file.\n" + both
                     : part == Part::flipLeft || part == Part::flipRight
                                             ? String ("Polarity") + (isStereo() ? (part == Part::flipLeft ? " of the left side" : " of the right side") : "") + ". It goes into the exported file."
-                    : part == Part::pan     ? "Pan: " + panText (stem().mix.pan) + ". Double-click for the middle."
+                    : part == Part::pan     ? "Pan: " + panText (panValue()) + ". Double-click for the middle."
                                                   + (widthText().isEmpty() ? String() : "\nStereo width:" + widthText() + ". Set panning changes it.")
                     : part == Part::mute    ? String ("Mute (M). Also muted in the song file.")
                     : part == Part::solo    ? String ("Solo (S). Only for listening.")
                     : part == Part::fader   ? both
                     : part == Part::value   ? String ("Double-click to type a level")
                     : kind == Kind::stem    ? nameOf() + "\nAverage " + inDecibels (stem().audio.average + stem().mix.trim) + " dB, peak "
-                                                  + inDecibels (juce::Decibels::gainToDecibels (stem().audio.peak) + stem().mix.trim) + " dB, after trim\nRight-click to choose a colour"
-                    : kind == Kind::bus     ? String ("Right-click to choose a colour")
+                                                  + inDecibels (juce::Decibels::gainToDecibels (stem().audio.peak) + stem().mix.trim) + " dB, after trim\n"
+                                                  + (part == Part::name ? "Double-click to rename it, drag it to another bus, or right-click for more" : "Right-click for its bus, name and colour")
+                    : kind == Kind::bus     ? nameOf() + (part == Part::name ? "\nDouble-click to rename it, drag it to another place, or right-click for more" : "\nRight-click for its name, colour and more")
                                             : String());
     }
 
     /** Only when it isn't as it was recorded. */
     String widthText() const
     {
+        if (kind != Kind::stem)
+            return {};
         const auto width = stem().mix.width;
         return stem().audio.channels != 2 || juce::exactlyEqual (width, 1.0f) ? String() : "  " + String (juce::roundToInt (width * 100.0f)) + "%";
     }
@@ -545,8 +597,8 @@ struct MixerView::Strip final : public juce::Component,
 
     Part dragging = Part::none;
     std::vector<std::pair<int, MixSettings>> before;
-    float faderBefore = 0, lastX = 0, lastY = 0, way = 0;
-    bool moved = false;
+    float faderBefore = 0, panBefore = 0, lastX = 0, lastY = 0, way = 0;
+    bool moved = false, onlyThis = false;
 };
 
 //==============================================================================
@@ -565,51 +617,42 @@ struct MixerView::Strips final : public juce::Component,
         groups.clear();
         if (view.session == nullptr)
             return;
-        for (int i = 0; i < (int) view.session->files.size(); ++i)
+        for (auto& group : shownGroups (*view.session))
         {
-            const auto& s = view.session->files[(size_t) i];
-            if (! s.audio.readable)
-                continue;
-            const auto bus = busOf (*view.session, s);
-            if (groups.empty() || groups.back().bus != bus)
-            {
-                groups.push_back ({ bus, {} });
-                buses.push_back (std::make_unique<Strip> (view, Strip::Kind::bus, bus));
-                addAndMakeVisible (*buses.back());
-            }
-            stems.push_back (std::make_unique<Strip> (view, Strip::Kind::stem, i));
-            addAndMakeVisible (*stems.back());
+            const auto bus = group.isEmpty() ? view.session->groups.size() : view.session->groups.indexOf (group);
+            groups.push_back ({ bus, {} });
+            buses.push_back (std::make_unique<Strip> (view, Strip::Kind::bus, bus));
+            addAndMakeVisible (*buses.back());
         }
+        for (int i = 0; i < (int) view.session->files.size(); ++i)
+            if (view.session->files[(size_t) i].audio.readable)
+            {
+                stems.push_back (std::make_unique<Strip> (view, Strip::Kind::stem, i));
+                addAndMakeVisible (*stems.back());
+            }
     }
 
     void layOut (int height)
     {
         int x = 0;
-        size_t g = 0;
-        int last = -1;
-        for (auto& s : stems)
+        for (size_t g = 0; g < groups.size(); ++g)
         {
-            const auto bus = busOf (*view.session, s->stem());
-            if (bus != last)
+            const auto from = x += g > 0 ? groupGap : 0;
+            const auto place = [&] (Strip& s)
             {
-                if (last >= 0)
-                {
-                    groups[g].area.setRight (x);
-                    ++g;
-                    x += groupGap;
-                }
-                last = bus;
-                groups[g].area = { x, 0, 0, headingHeight - 4 };
-                buses[g]->setBounds (x, headingHeight, stripWidth, height - headingHeight);
+                s.setBounds (x, headingHeight, stripWidth, height - headingHeight);
                 x += stripWidth;
-            }
-            s->setBounds (x, headingHeight, stripWidth, height - headingHeight);
-            x += stripWidth;
+            };
+            place (*buses[g]);
+            for (auto& s : stems)
+                if (busOf (*view.session, s->stem()) == groups[g].bus)
+                    place (*s);
+            groups[g].area = { from, 0, x - from, headingHeight - 4 };
         }
-        if (! groups.empty())
-            groups[g].area.setRight (x);
         setSize (juce::jmax (1, x), height);
     }
+
+    String idOf (const Group& g) const      { return g.bus < view.session->groups.size() ? view.session->groups[g.bus] : String(); }
 
     const Group* groupAt (juce::Point<int> at) const
     {
@@ -621,20 +664,118 @@ struct MixerView::Strips final : public juce::Component,
     {
         const auto* over = groupAt (e.getPosition());
         setMouseCursor (over != nullptr ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-        setTooltip (over != nullptr ? "Click to choose a colour for the whole group" : "");
+        setTooltip (over != nullptr ? "Click for its name, colour and more. Drag it to another place." : "");
     }
 
-    void mouseUp (const juce::MouseEvent& e) override
+    void mouseDown (const juce::MouseEvent& e) override
     {
         const auto* over = groupAt (e.getPosition());
-        if (over == nullptr || e.mouseWasDraggedSinceMouseDown() || ! view.editable || ! view.onColour)
+        pressed = over != nullptr && view.editable ? (int) (over - groups.data()) : -1;
+        carrying = false;
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (pressed < 0 || view.session == nullptr || ! e.mods.isLeftButtonDown())
             return;
-        const auto& bus = *buses[(size_t) (over - groups.data())];
-        view.onColour (bus.filesOfGroup(), bus.group(), true, Rectangle<int> (e.getScreenPosition(), e.getScreenPosition()).expanded (4));
+        if (! carrying && e.getDistanceFromDragStart() > 6 && idOf (groups[(size_t) pressed]).isNotEmpty())
+        {
+            carrying = true;
+            beginDragAutoRepeat (40);
+            view.carry ({}, idOf (groups[(size_t) pressed]), true);
+        }
+        if (carrying)
+            view.carryTo (e.getScreenPosition());
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        const auto was = std::exchange (pressed, -1);
+        if (std::exchange (carrying, false))
+            view.drop();
+        else if (was >= 0 && was < (int) groups.size() && view.session != nullptr && view.onGroupMenu)
+            view.onGroupMenu (idOf (groups[(size_t) was]), localAreaToGlobal (groups[(size_t) was].area.withWidth (stripWidth)));
+    }
+
+    //==============================================================================
+    /** Where stems or a bus land when the mouse lets go here. */
+    void find (juce::Point<int> at)
+    {
+        auto& c = *view.carried;
+        c.at = at;
+        c.group = c.before = {};
+        c.file = -1;
+        c.mark = {};
+        c.found = false;
+        const auto line = [&] (int x) { return Rectangle<int> (x - 2, headingHeight, 4, getHeight() - headingHeight); };
+        if (c.isBus)
+        {
+            const Group* last = nullptr;
+            for (auto& g : groups)
+                if (const auto id = idOf (g); id.isNotEmpty())
+                {
+                    last = &g;
+                    if (at.x < g.area.getCentreX())
+                    {
+                        c.before = id;
+                        c.mark = line (g.area.getX() - groupGap / 2);
+                        break;
+                    }
+                }
+            if (last != nullptr && c.before.isEmpty())
+                c.mark = line (last->area.getRight() + groupGap / 2);
+            c.found = last != nullptr && c.bus.isNotEmpty() && c.before != c.bus;
+            return;
+        }
+        const Group* nearest = nullptr;
+        for (auto& g : groups)
+            if (nearest == nullptr || g.area.getHorizontalRange().clipValue (at.x) - at.x == 0
+                || std::abs (g.area.getHorizontalRange().clipValue (at.x) - at.x) < std::abs (nearest->area.getHorizontalRange().clipValue (at.x) - at.x))
+                nearest = &g;
+        if (nearest == nullptr)
+            return;
+        c.group = idOf (*nearest);
+        c.found = true;
+        const auto& bus = *buses[(size_t) (nearest - groups.data())];
+        c.mark = bus.getBounds();
+        if (at.x < bus.getRight())
+            return;         // on the bus itself: at its end
+        for (auto& s : stems)
+            if (busOf (*view.session, s->stem()) == nearest->bus)
+            {
+                const bool after = at.x >= s->getBounds().getCentreX();
+                c.file = s->index + (after ? 1 : 0);
+                c.mark = line (after ? s->getRight() : s->getX());
+                if (! after)
+                    break;
+            }
+    }
+
+    void paintOverChildren (Graphics& g) override
+    {
+        if (view.carried == nullptr || view.session == nullptr)
+            return;
+        const auto& c = *view.carried;
+        if (c.found)
+        {
+            g.setColour (look::theme().accent);
+            if (c.mark.getWidth() > 10)
+                g.drawRoundedRectangle (c.mark.toFloat().reduced (2.0f), 13.0f, 4.0f);
+            else
+                g.fillRoundedRectangle (c.mark.toFloat(), 2.0f);
+        }
+        const auto label = Rectangle<int> (stripWidth + 26, 34).withCentre ({ c.at.x, juce::jlimit (20, juce::jmax (20, getHeight() - 24), c.at.y - 8) });
+        g.setOpacity (0.9f);
+        look::clay (g, label, 12.0f, c.colour.clay, false, 0.8f);
+        g.setFont (look::font (14.0f, true));
+        g.setColour (c.colour.ink);
+        g.drawFittedText (c.name, label.reduced (8, 1), juce::Justification::centred, 2, 0.8f);
     }
 
     void paint (Graphics& g) override
     {
+        if (view.session == nullptr)
+            return;
         const auto seen = view.viewport.getViewArea();
         for (size_t i = 0; i < groups.size(); ++i)
         {
@@ -645,13 +786,15 @@ struct MixerView::Strips final : public juce::Component,
             // The name stays in view while its group is.
             const auto shown = area.getIntersection (area.withX (seen.getX()).withWidth (seen.getWidth())).reduced (12, 0);
             g.setFont (look::font (15.0f, true));
-            look::embossedText (g, name.isEmpty() ? String ("Unsorted") : name, shown, juce::Justification::centredLeft, c.ink, 0.5f);
+            look::embossedText (g, groupName (*view.session, name), shown, juce::Justification::centredLeft, c.ink, 0.5f);
         }
     }
 
     MixerView& view;
     std::vector<std::unique_ptr<Strip>> stems, buses;
     std::vector<Group> groups;
+    int pressed = -1;
+    bool carrying = false;
 };
 
 //==============================================================================
@@ -676,6 +819,7 @@ void MixerView::setSession (Session* s, const std::vector<int>& selectedFiles)
     session = s;
     selected = s != nullptr ? selectedFiles : std::vector<int>();
     anchor = selected.empty() ? -1 : selected.front();
+    carried = nullptr;
     strips->rebuild();
     resized();
     repaint();
@@ -707,6 +851,80 @@ void MixerView::scrollTo (int file)
             if (area.getX() < view.getX() || area.getRight() > view.getRight())
                 viewport.setViewPosition (juce::jlimit (0, juce::jmax (0, strips->getWidth() - view.getWidth()), area.getCentreX() - view.getWidth() / 2), 0);
         }
+}
+
+void MixerView::scrollToGroup (const String& group)
+{
+    for (size_t i = 0; i < strips->groups.size(); ++i)
+        if (strips->idOf (strips->groups[i]) == group)
+        {
+            const auto view = viewport.getViewArea();
+            const auto area = strips->buses[i]->getBounds();
+            if (area.getX() < view.getX() || area.getRight() > view.getRight())
+                viewport.setViewPosition (juce::jlimit (0, juce::jmax (0, strips->getWidth() - view.getWidth()), area.getCentreX() - view.getWidth() / 2), 0);
+        }
+}
+
+void MixerView::showStemMenu (int file, Rectangle<int> at)
+{
+    const auto files = targetsFor (file);
+    const auto name = session->files[(size_t) file].name;
+    juce::PopupMenu menu;
+    const juce::Component::SafePointer<MixerView> safe (this);
+    menu.addItem ("Rename...", files.size() == 1, false, [safe, file, at] { if (safe != nullptr && safe->editable && safe->onRenameStem) safe->onRenameStem (file, at); });
+    menu.addItem ("Colour...", [safe, files, group = name.group, at] { if (safe != nullptr && safe->editable && safe->onColour) safe->onColour (files, group, false, at); });
+    rowparts::addGroups (menu, *session, files, true,
+                         [safe, files] (const String& group) { if (safe != nullptr && safe->editable && safe->onMove) safe->onMove (files, group, -1); },
+                         [safe, files, at] { if (safe != nullptr && safe->editable && safe->onNewBus) safe->onNewBus (files, at); });
+    menu.showMenuAsync (look::menuOptions (*this).withMousePosition());
+}
+
+//==============================================================================
+void MixerView::carry (std::vector<int> files, const String& bus, bool isBus)
+{
+    carried = std::make_unique<Carried>();
+    carried->isBus = isBus;
+    carried->bus = isBus ? bus : String();
+    if (isBus)
+    {
+        carried->name = busName (*session, bus);
+        carried->colour = look::groupColour (bus, true);
+    }
+    else if (! files.empty())
+    {
+        const auto& first = session->files[(size_t) files.front()];
+        carried->name = files.size() == 1 ? first.name.cleanName : String ((int) files.size()) + " stems";
+        carried->colour = StemList::colourOf (first);
+    }
+    carried->files = std::move (files);
+}
+
+void MixerView::carryTo (juce::Point<int> onScreen)
+{
+    if (carried == nullptr || session == nullptr)
+        return;
+    const auto p = viewport.getLocalPoint (nullptr, onScreen);
+    viewport.autoScroll (p.x, p.y, 40, 14);
+    strips->find (strips->getLocalPoint (nullptr, onScreen));
+    strips->repaint();
+}
+
+void MixerView::drop()
+{
+    const auto c = std::shared_ptr<Carried> (std::move (carried));
+    strips->repaint();
+    if (c == nullptr || ! c->found || session == nullptr || ! editable)
+        return;
+    // Not right away, because the strip that was dragged goes away with this.
+    juce::MessageManager::callAsync ([safe = SafePointer<MixerView> (this), c]
+    {
+        if (safe == nullptr || safe->session == nullptr || ! safe->editable)
+            return;
+        if (c->isBus && safe->onMoveGroup)
+            safe->onMoveGroup (c->bus, c->before);
+        else if (! c->isBus && safe->onMove)
+            safe->onMove (c->files, c->group, c->file);
+    });
 }
 
 void MixerView::setLevels (const SongMixer::Levels& levels)
@@ -810,6 +1028,13 @@ bool MixerView::keyPressed (const juce::KeyPress& key)
     }
     if (selected.empty() || ! editable)
         return false;
+    if (key == juce::KeyPress::F2Key)
+    {
+        for (auto& s : all)
+            if (selected.size() == 1 && s->index == selected.front() && onRenameStem)
+                onRenameStem (s->index, s->localAreaToGlobal (s->places().name));
+        return true;
+    }
     if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)
     {
         const auto amount = (key.getModifiers().isShiftDown() ? 0.1f : 1.0f) * (code == juce::KeyPress::upKey ? 1.0f : -1.0f);

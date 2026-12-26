@@ -19,7 +19,8 @@ struct KnownSong
     {
         juce::String group;
         float start = 0, end = 1;
-        bool operator== (const Part& o) const   { return group == o.group && juce::exactlyEqual (start, o.start) && juce::exactlyEqual (end, o.end); }
+        juce::String colour;            // of a group that the user made
+        bool operator== (const Part& o) const   { return group == o.group && colour == o.colour && juce::exactlyEqual (start, o.start) && juce::exactlyEqual (end, o.end); }
     };
     std::vector<Part> parts;
     bool missing = false;           // its folder isn't there; only known after SongMemory::look()

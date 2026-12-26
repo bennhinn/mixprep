@@ -1,4 +1,7 @@
 #include "MainComponent.h"
+#include "Buses.h"
+#include "NameBubble.h"
+#include "RowParts.h"
 #include "About.h"
 #include "DemoSong.h"
 #include "Report.h"
@@ -44,7 +47,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &flipButton, &leaveButton, &checkButton, &cutButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &busButton, &flipButton, &leaveButton, &checkButton, &cutButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -101,6 +104,8 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     };
     finalButton.setTooltip ("Is the song ready to be mixed with plug-ins? One last look at levels, lead vocal, low end, mono and more. It only makes suggestions.");
     finalButton.setClickingTogglesState (true);
+    busButton.setTooltip ("An empty bus. Then drag strips onto it by their name, or right-click them. It becomes a folder with its own bus in your DAW.");
+    busButton.onClick = [this] { nameNewBus ({}, busButton.getScreenBounds().reduced (6, 0)); };
     finalButton.onClick = [this]
     {
         if (finalButton.getToggleState())
@@ -165,7 +170,24 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
 
     stems.onSelectionChange = [this] { updateDetails(); };
     stems.onRename = [this] (int file, const String& name) { renameStem (file, name); };
-    stems.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
+    stems.onMove = mixer.onMove = [this] (const std::vector<int>& files, const String& group, int before) { moveStems (files, group, before); };
+    stems.onGroupMenu = mixer.onGroupMenu = [this] (const String& group, juce::Rectangle<int> at) { showGroupMenu (group, at); };
+    stems.onNewGroup = mixer.onNewBus = [this] (const std::vector<int>& files, juce::Rectangle<int> at) { nameNewBus (files, at); };
+    mixer.onRenameGroup = [this] (const String& group, juce::Rectangle<int> at) { nameGroup (group, at); };
+    mixer.onMoveGroup = [this] (const String& group, const String& before)
+    {
+        editBuses ([&] (Session& s) { return moveBus (s, group, before); });
+    };
+    mixer.onRenameStem = [this] (int file, juce::Rectangle<int> at)
+    {
+        const auto path = session->files[(size_t) file].relativePath;
+        NameBubble::show (*this, at, "Name of the stem", session->files[(size_t) file].name.cleanName, "Rename", [safe = SafePointer<MainComponent> (this), path] (const String& name)
+        {
+            if (safe != nullptr && safe->hasSession())
+                for (auto f : safe->indicesOf (path))
+                    safe->renameStem (f, name);
+        });
+    };
     stems.onSoloChange = [this]
     {
         mixer.refresh();
@@ -399,7 +421,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
                 s.groupColours.erase (group);
         }, done);
     };
-    settingsView.onUsualGroupColours = [this] { changeGroupColours ([] (Session& s) { s.groupColours.clear(); }, true); };
+    settingsView.onUsualGroupColours = [this] { changeGroupColours ([] (Session& s) { setSharedColours (s, {}); }, true); };
     settingsView.onOpening = [this] (bool on) { settings.setValue ("opening", on); };
     settingsView.onLastSong = [this] (bool on) { settings.setValue ("lastSong", on); };
     settingsView.onDaw = [this] (const String& daw)
@@ -492,7 +514,7 @@ void MainComponent::changeGroupColours (const std::function<void (Session&)>& ch
     Session colours;
     applyGroupColours (colours, settings.getValue ("groupColours"));
     if (hasSession())
-        colours.groupColours = session->groupColours;
+        setSharedColours (colours, *session);
     change (colours);
     look::setGroupColours (colours.groupColours);
     if (keep)
@@ -501,10 +523,10 @@ void MainComponent::changeGroupColours (const std::function<void (Session&)>& ch
     {
         for (auto* s : { session.get(), suggested.get(), beforeTrying.get(), beforeChange.get() })
             if (s != nullptr)
-                s->groupColours = colours.groupColours;
+                setSharedColours (*s, colours);
         for (auto* steps : { &undoSteps, &redoSteps })
             for (auto& s : *steps)
-                s.groupColours = colours.groupColours;
+                setSharedColours (s, colours);
         showColours();
     }
     updateSettings();
@@ -519,7 +541,7 @@ void MainComponent::chooseColour (const std::vector<int>& files, const String& g
     for (auto f : files)
         if (session->files[(size_t) f].audio.readable)
             paths.add (session->files[(size_t) f].relativePath);
-    if (paths.isEmpty())
+    if (paths.isEmpty() && ! wholeGroup)
         return;
 
     // Dragging through colours is one step to undo.
@@ -545,8 +567,7 @@ void MainComponent::chooseColour (const std::vector<int>& files, const String& g
         safe->updateControls();
     };
 
-    const auto first = indicesOf (paths).front();
-    const auto& stem = session->files[(size_t) first];
+    const auto& stem = session->files[(size_t) (paths.isEmpty() ? 0 : indicesOf (paths).front())];
     const SafePointer<MainComponent> safe (this);
     ColourPicker::Subject own { paths.size() == 1 ? stem.name.cleanName : String (paths.size()) + " stems", StemList::colourOf (stem).clay, stem.colour.isEmpty(),
                                 [safe, change, paths, group] (std::optional<juce::Colour> c, bool done)
@@ -559,7 +580,7 @@ void MainComponent::chooseColour (const std::vector<int>& files, const String& g
                                     });
                                     return c.value_or (look::groupColour (group, true).clay);
                                 } };
-    ColourPicker::Subject all { "All of " + (group.isEmpty() ? String ("Unsorted") : group), look::groupColour (group, true).clay, session->groupColours.count (group) == 0,
+    ColourPicker::Subject all { "All of " + groupName (*session, group), look::groupColour (group, true).clay, session->groupColours.count (group) == 0,
                                 [change, group] (std::optional<juce::Colour> c, bool done)
                                 {
                                     change (done, [&] (Session& s)
@@ -571,13 +592,16 @@ void MainComponent::chooseColour (const std::vector<int>& files, const String& g
                                     });
                                     return look::groupColour (group, true).clay;
                                 } };
-    ColourPicker::show (*this, getLocalArea (nullptr, onScreen), { own, all }, wholeGroup ? 1 : 0);
+    if (paths.isEmpty())
+        all.name = groupName (*session, group);
+    ColourPicker::show (*this, getLocalArea (nullptr, onScreen), paths.isEmpty() ? std::vector<ColourPicker::Subject> { all } : std::vector<ColourPicker::Subject> { own, all },
+                        wholeGroup && ! paths.isEmpty() ? 1 : 0);
 }
 
 /** After any change to the colours of stems or groups. */
 void MainComponent::showColours()
 {
-    look::setGroupColours (session->groupColours);
+    look::setGroupColours (coloursOfGroups (*session));
     stems.repaint();
     mixer.refresh();
     showWave();
@@ -765,7 +789,7 @@ void MainComponent::showSession (Loaded&& loaded)
     suggested = std::make_unique<Session> (std::move (loaded.suggested));
     for (auto* s : { session.get(), suggested.get() })
         applyGroupColours (*s, settings.getValue ("groupColours"));
-    look::setGroupColours (session->groupColours);
+    look::setGroupColours (coloursOfGroups (*session));
     undoSteps.clear();
     redoSteps.clear();
     checkButton.setToggleState (false, juce::dontSendNotification);
@@ -878,7 +902,9 @@ SettingsView::Values MainComponent::settingsValues() const
     v.appColour = mixprep::colourFrom (settings.getValue ("appColour"));
     Session colours;
     applyGroupColours (colours, settings.getValue ("groupColours"));
-    v.groupColours = hasSession() ? session->groupColours : colours.groupColours;
+    if (hasSession())
+        setSharedColours (colours, *session);
+    v.groupColours = colours.groupColours;
     v.opening = settings.getBoolValue ("opening", true);
     v.lastSong = settings.getBoolValue ("lastSong", false);
     v.daw = exportView.getOptions().daw;
@@ -977,6 +1003,116 @@ void MainComponent::renameStem (int file, const String& name)
                    + (result.startsWith (name.trim() + " ") ? "that name is already used." : "some characters can't be in a file name."), look::Tone::text);
 }
 
+/** Changes to groups and their buses. Returns false when nothing changed. */
+bool MainComponent::editBuses (const std::function<bool (Session&)>& change)
+{
+    if (busy || trying() || ! hasSession())
+        return false;
+    const auto paths = selectedPaths();
+    auto previous = *session;
+    if (! change (*session))
+        return false;
+    edited (std::move (previous), indicesOf (paths));
+    return true;
+}
+
+void MainComponent::nameGroup (const String& group, juce::Rectangle<int> onScreen)
+{
+    if (busy || trying() || ! hasSession())
+        return;
+    NameBubble::show (*this, onScreen, mixing() ? "Name of the bus" : "Name of the group", mixing() ? busName (*session, group) : groupName (*session, group), "Rename",
+                      [safe = SafePointer<MainComponent> (this), group] (const String& name) { if (safe != nullptr) safe->renameGroup (group, name); });
+}
+
+void MainComponent::renameGroup (const String& group, const String& name)
+{
+    if (editBuses ([&] (Session& s) { return renameBus (s, group, name).isNotEmpty(); }) && name.isNotEmpty())
+        tellBusName (group, name);
+}
+
+/** Only when it isn't what was typed. Returns whether it said something. */
+bool MainComponent::tellBusName (const String& group, const String& name)
+{
+    const auto result = groupName (*session, group);
+    if (name == result || name == busName (*session, group))
+        return false;
+    setStatus ("Named \"" + result + "\", because " + (result.startsWith (name + " ") ? "that name is already used." : "some characters can't be in the name of a folder."), look::Tone::text);
+    return true;
+}
+
+/** With these stems, or an empty one. */
+void MainComponent::nameNewBus (const std::vector<int>& files, juce::Rectangle<int> onScreen)
+{
+    if (busy || trying() || ! hasSession())
+        return;
+    juce::StringArray paths;
+    String after;
+    for (auto f : files)
+        if (const auto& s = session->files[(size_t) f]; s.audio.readable)
+        {
+            paths.add (s.relativePath);
+            after = s.name.group;
+        }
+    auto next = *session;
+    const auto suggestion = busName (next, mixprep::addBus (next));
+    NameBubble::show (*this, onScreen, mixing() ? "Name of the new bus" : "Name of the new group", suggestion, "Add", [safe = SafePointer<MainComponent> (this), paths, after] (const String& name)
+    {
+        if (safe != nullptr)
+            safe->addBus (paths, after, name);
+    });
+}
+
+void MainComponent::addBus (const juce::StringArray& paths, const String& after, const String& name)
+{
+    String group;
+    const auto change = [&] (Session& s)
+    {
+        group = mixprep::addBus (s, {}, after);
+        if (! paths.isEmpty())
+            mixprep::moveStems (s, indicesOf (paths), group, -1);
+        renameBus (s, group, name);         // now a group that has become empty doesn't hold its name any more
+        return true;
+    };
+    if (! editBuses (change))
+        return;
+    mixer.scrollToGroup (group);
+    if (! tellBusName (group, name) && paths.isEmpty())
+        setStatus ("\"" + busName (*session, group) + "\" is ready. Drag strips onto it by their name, or right-click them.", look::Tone::text);
+}
+
+void MainComponent::showGroupMenu (const String& group, juce::Rectangle<int> onScreen)
+{
+    if (busy || trying() || ! hasSession())
+        return;
+    const SafePointer<MainComponent> safe (this);
+    rowparts::GroupActions actions;
+    actions.rename = [safe, group, onScreen] { if (safe != nullptr) safe->nameGroup (group, onScreen); };
+    actions.usualName = [safe, group] { if (safe != nullptr) safe->renameGroup (group, {}); };
+    actions.colour = [safe, group, onScreen]
+    {
+        if (safe == nullptr || ! safe->hasSession())
+            return;
+        std::vector<int> files;
+        for (int i = 0; i < (int) safe->session->files.size(); ++i)
+            if (safe->session->files[(size_t) i].name.group == group)
+                files.push_back (i);
+        safe->chooseColour (files, group, true, onScreen);
+    };
+    actions.move = [safe, group] (const String& before) { if (safe != nullptr && safe->editBuses ([&] (Session& s) { return moveBus (s, group, before); })) safe->mixer.scrollToGroup (group); };
+    if (mixing())
+        actions.add = [safe, onScreen] { if (safe != nullptr) safe->nameNewBus ({}, onScreen); };
+    actions.remove = [safe, group]
+    {
+        if (safe == nullptr || ! safe->hasSession())
+            return;
+        const auto name = groupName (*safe->session, group);
+        const bool hadStems = std::any_of (safe->session->files.begin(), safe->session->files.end(), [&] (auto& s) { return s.name.group == group; });
+        if (safe->editBuses ([&] (Session& s) { return removeBus (s, group); }))
+            safe->setStatus ("Removed \"" + name + "\"." + (hadStems ? " Its stems are back in the groups they came from." : ""), look::Tone::text);
+    };
+    rowparts::showGroupMenu (*this, *session, group, mixing(), std::move (actions));
+}
+
 void MainComponent::moveStems (const std::vector<int>& files, const String& group, int before)
 {
     if (busy || ! hasSession())
@@ -1045,10 +1181,12 @@ void MainComponent::resetEdits()
     else
     {
         *session = *suggested;
-        session->buses = previous.buses;
+        for (auto& [group, bus] : previous.buses)
+            if (! isOwnGroup (group))
+                session->buses[group] = bus;
         session->mainFader = previous.mainFader;
         session->fine = previous.fine;
-        session->groupColours = previous.groupColours;
+        setSharedColours (*session, previous);
         for (auto& s : session->files)
             for (auto& p : previous.files)
                 if (p.relativePath == s.relativePath)
@@ -1066,7 +1204,7 @@ void MainComponent::resetEdits()
 void MainComponent::saveEdits()
 {
     settings.setValue ("groupColours", groupColoursToJson (*session));     // these count for every song
-    look::setGroupColours (session->groupColours);
+    look::setGroupColours (coloursOfGroups (*session));
     if (memory.save (*session, editsToJson (*session) != editsToJson (*suggested)))
         setStatus (mixing() ? "Your mix is saved for this folder. Your original files are never changed."
                             : "Ready to export.\nYour original files are never changed.", look::Tone::soft);
@@ -1245,13 +1383,15 @@ void MainComponent::updateMix()
     if (! hasSession())
         return;
     const bool original = originalButton.getToggleState();
-    std::vector<float> buses ((size_t) session->groups.size() + 1, 1.0f);
+    std::vector<SongMixer::BusGain> buses ((size_t) session->groups.size() + 1);
     for (auto& [group, bus] : session->buses)
         if (! original)
         {
             const auto g = session->groups.indexOf (group);
-            const bool muted = bus.mute && wholeSong() && ! stems.isAnySoloed();
-            buses[(size_t) (g < 0 ? session->groups.size() : g)] = muted ? 0.0f : faderGain (bus.fader);
+            auto heard = bus;
+            heard.mute = bus.mute && wholeSong() && ! stems.isAnySoloed();
+            const auto gains = gainsOf (heard);
+            buses[(size_t) (g < 0 ? session->groups.size() : g)] = { gains.left, gains.right };
         }
     player.setBuses (buses, original ? 1.0f : faderGain (session->mainFader));
     player.update (playerStems());
@@ -2116,7 +2256,7 @@ void MainComponent::updateDetails()
         for (auto& i : s->issues)
             lines.add (i.message + (i.message.endsWithChar ('.') ? "" : "."));
         if (guess)
-            lines.add ("MixPrep put this in " + s->name.group + ", but isn't sure.");
+            lines.add ("MixPrep put this in " + groupName (*session, s->name.group) + ", but isn't sure.");
         if (s->audio.readable && s->name.confidence == Confidence::unsorted)
             lines.add ("There's no instrument in the name that MixPrep knows.");
         name = s->audio.readable ? s->name.cleanName : s->file.getFileName();
@@ -2137,7 +2277,7 @@ void MainComponent::updateDetails()
     stemInfo.setTooltip (s != nullptr ? s->relativePath : String());
     notes.setText (text, juce::dontSendNotification);
     notes.setTooltip (s != nullptr && ! s->issues.empty() ? text : String());
-    confirmButton.setButtonText (guess ? "Yes, " + s->name.group + " is right" : String());
+    confirmButton.setButtonText (guess ? "Yes, " + groupName (*session, s->name.group) + " is right" : String());
     confirmButton.setVisible (guess && ! mixing());
     confirmButton.setEnabled (! busy && ! trying());
     stemColour.setVisible (hasSession() && ! mixing() && usable > 0);
@@ -2168,7 +2308,7 @@ void MainComponent::updateControls()
     cutPanel.setVisible (cutting());
     status.setVisible (loaded && ! cutting());
     cutButton.setEnabled (! busy);
-    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton })
+    for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &busButton })
     {
         b->setVisible (mixing() && ! trying());
         b->setEnabled (! busy);
@@ -2383,6 +2523,7 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     place (originalButton, narrow ? 94 : 162);
     place (referenceButton, 108);
     place (finalButton, 116);
+    place (busButton, narrow ? 84 : 96);
     exportButton.setBounds (tools.removeFromRight (juce::jmin (190, tools.getWidth())).expanded (6, 0));
     auto working = exportButton.getBounds().withLeft (juce::jmax (tools.getX(), exportButton.getRight() - 340));
     stopButton.setBounds (working.removeFromRight (96));

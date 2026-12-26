@@ -35,13 +35,14 @@ namespace
             { "Mixer", { { "left right", "The strip next to it" },
                          { "up down", "Move the fader by 1 dB" },
                          { "Shift+Drag", "Move it in small steps" },
-                         { "Double-click", "Back to zero" },
+                         { "Double-click", "Back to zero, or change a name" },
+                         { "Drag", "A name to another bus" },
                          { "Ctrl+A", "Select every strip" } } },
             { "Stems", { { "F2", "Change the name" },
                          { "Drag", "Reorder, or change group" },
                          { "Ctrl+Click", "Select one more" },
                          { "Shift+Click", "Select all in between" },
-                         { "Right-click", "Pick a group or a colour" } } }
+                         { "Right-click", "Names, colours, groups and buses" } } }
         };
         return all;
     }

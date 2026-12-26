@@ -5,7 +5,7 @@
 
 /** The mixer: a strip for every stem, with its group's bus in front of it, and the main output.
 
-    It changes only the mix in the session, never names, order or files. */
+    It changes only the mix in the session. For names, order and buses it asks through its callbacks. */
 class MixerView final : public juce::Component
 {
 public:
@@ -30,6 +30,7 @@ public:
     bool rest();
     void setHighlighted (const juce::StringArray& paths);
     void scrollTo (int file);
+    void scrollToGroup (const juce::String& group);
     const std::vector<int>& getSelectedFiles() const    { return selected; }
 
     /** Around every change: before the first one, on every step, and when the mouse lets go. */
@@ -39,6 +40,17 @@ public:
     /** The level this stem's trim should bring it to. */
     std::function<float (const mixprep::StemFile&)> targetOf;
     std::function<void (const std::vector<int>& files)> onSolo;
+
+    /** For names there is a bubble at this place on the screen. */
+    std::function<void (int file, juce::Rectangle<int> at)> onRenameStem;
+    std::function<void (const juce::String& group, juce::Rectangle<int> at)> onRenameGroup;
+    std::function<void (const juce::String& group, juce::Rectangle<int> at)> onGroupMenu;
+    /** To move stems into a group, in front of this file or at its end (-1). */
+    std::function<void (const std::vector<int>& files, const juce::String& group, int before)> onMove;
+    /** To move a group in front of another one, or behind all of them when that is empty. */
+    std::function<void (const juce::String& group, const juce::String& before)> onMoveGroup;
+    /** A new bus with these stems. */
+    std::function<void (const std::vector<int>& files, juce::Rectangle<int> at)> onNewBus;
 
     /** To choose a colour for these files or for a whole group, with a bubble at this place on the screen. */
     std::function<void (const std::vector<int>& files, const juce::String& group, bool wholeGroup, juce::Rectangle<int> at)> onColour;
@@ -50,7 +62,7 @@ public:
     static constexpr int mainWidth = 124;
 
 private:
-    enum class Part { none, trim, flipLeft, flipRight, pan, mute, solo, value, fader };
+    enum class Part { none, trim, flipLeft, flipRight, pan, mute, solo, value, fader, name };
     struct Meter
     {
         void add (const mixprep::SongMixer::Level&);
@@ -58,11 +70,31 @@ private:
         float peak = 0, held = 0, highest = 0;
         int holding = 0;
     };
+    /** Stems or a bus on their way to another place, held by their name. */
+    struct Carried
+    {
+        std::vector<int> files;
+        juce::String bus;
+        bool isBus = false;
+        juce::String name;
+        look::GroupColour colour;
+        juce::Point<int> at;
+        // Where they land:
+        juce::String group, before;     // stems go into group, and a bus in front of another one
+        int file = -1;
+        bool found = false;
+        juce::Rectangle<int> mark;
+    };
     struct Strips;
     struct Strip;
 
+    void carry (std::vector<int> files, const juce::String& bus, bool isBus);
+    void carryTo (juce::Point<int> onScreen);
+    void drop();
+
     void change (const std::function<void()>&);
     void select (int file, juce::ModifierKeys);
+    void showStemMenu (int file, juce::Rectangle<int> onScreen);
     std::vector<int> targetsFor (int file) const;       // the selection, when the strip is part of it
 
     mixprep::Session* session = nullptr;
@@ -71,6 +103,7 @@ private:
     juce::StringArray highlighted;
     juce::Viewport viewport;
     std::unique_ptr<Strips> strips;
+    std::unique_ptr<Carried> carried;
     std::unique_ptr<Strip> mainStrip;
     bool editable = true;
     int room = 0;

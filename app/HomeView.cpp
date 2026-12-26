@@ -66,7 +66,7 @@ void HomeView::Row::paintButton (Graphics& g, bool over, bool down)
     {
         const auto& p = song.parts[i];
         const auto width = juce::jmax (8.0f, (p.end - p.start) * lines.getWidth());
-        pictures::bar (g, lines.getX() + juce::jmin (p.start * lines.getWidth(), lines.getWidth() - width), lines.getCentreY() - 3.5f + gap * ((float) i - (n - 1) / 2), width, 7.0f, look::groupColour (p.group, true).clay);
+        pictures::bar (g, lines.getX() + juce::jmin (p.start * lines.getWidth(), lines.getWidth() - width), lines.getCentreY() - 3.5f + gap * ((float) i - (n - 1) / 2), width, 7.0f, p.colour.isNotEmpty() ? look::colourFrom (p.colour) : look::groupColour (p.group, true).clay);
     }
     inside.removeFromLeft (18);
 

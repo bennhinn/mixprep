@@ -161,6 +161,13 @@ private:
     void chooseExportFolder();
     void setExportFolder (const juce::File&);
     void renameStem (int file, const juce::String& name);
+    bool editBuses (const std::function<bool (mixprep::Session&)>& change);
+    void nameGroup (const juce::String& group, juce::Rectangle<int> onScreen);
+    void renameGroup (const juce::String& group, const juce::String& name);
+    bool tellBusName (const juce::String& group, const juce::String& name);
+    void nameNewBus (const std::vector<int>& files, juce::Rectangle<int> onScreen);
+    void addBus (const juce::StringArray& paths, const juce::String& after, const juce::String& name);
+    void showGroupMenu (const juce::String& group, juce::Rectangle<int> onScreen);
     void moveStems (const std::vector<int>& files, const juce::String& group, int before);
     void edited (mixprep::Session previous, const std::vector<int>& selection);
     void swapSession (std::vector<mixprep::Session>& from, std::vector<mixprep::Session>& to);
@@ -231,7 +238,7 @@ private:
     juce::TextButton stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
-                     cutButton { "Cut silence" }, levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" },
+                     cutButton { "Cut silence" }, levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" }, busButton { "Add bus" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };
