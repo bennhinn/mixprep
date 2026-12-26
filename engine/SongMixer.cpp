@@ -32,6 +32,8 @@ namespace
 struct SongMixer::Track
 {
     juce::File file;
+    int shift = 0;                              // these two never change
+    std::shared_ptr<Track> next;                // the same file with another shift, which takes over as soon as it can
     // Only the reading thread uses these.
     std::unique_ptr<PlaybackSource> source;     // nullptr while the file is closed
     double preparedRate = 0;
@@ -158,20 +160,32 @@ void SongMixer::setStems (const std::vector<Stem>& stems)
         const juce::ScopedLock sl (lock);
         length = 0;
         for (auto& t : tracks)
+        {
             t->leaving = true;
+            t->next = nullptr;
+        }
         numStems = numHeard = 0;
         resting = false;
         for (auto& s : stems)
         {
             if (! s.standby)
                 length = juce::jmax (length, s.seconds);
-            const auto found = std::find_if (tracks.begin(), tracks.end(), [&] (auto& t) { return t->file == s.file; });
+            const auto found = std::find_if (tracks.begin(), tracks.end(), [&] (auto& t) { return t->file == s.file && t->shift == s.shift; });
             auto track = found != tracks.end() ? *found : std::make_shared<Track>();
             if (found == tracks.end())
             {
                 track->file = s.file;
+                track->shift = s.shift;
                 tracks.push_back (track);
             }
+            if (running && fade > 0 && ! together && ! track->joined && s.audible && ! s.standby)
+                for (auto& t : tracks)
+                    if (t != track && t->file == s.file && t->joined && t->audible && t->leaving)
+                    {
+                        t->leaving = false;
+                        t->next = track;
+                        t->index = -1;
+                    }
             track->audible = s.audible && ! s.standby;
             track->standby = s.standby;
             numHeard += track->audible;
@@ -212,7 +226,7 @@ SongMixer::Levels SongMixer::takeLevels()
     const juce::ScopedLock sl (lock);
     levels.stems.resize ((size_t) numStems);
     for (auto& t : tracks)
-        if (! t->leaving && ! t->standby)
+        if (! t->leaving && ! t->standby && t->index >= 0)
             levels.stems[(size_t) t->index] = std::exchange (t->level, {});
     for (auto& b : buses)
         levels.buses.push_back (std::exchange (b.level, {}));
@@ -391,7 +405,10 @@ bool SongMixer::openTrack (Track& t, double currentRate)
         if (auto reader = open (t.file); reader != nullptr && reader->sampleRate > 0)
             t.source = std::make_unique<PlaybackSource> (std::move (reader));
     if (t.source != nullptr)
+    {
+        t.source->setShift (t.shift);
         t.source->prepareToPlay (0, currentRate);
+    }
     const bool same = juce::approximatelyEqual (t.preparedRate, currentRate) && t.changedAt == changedAt && t.fileSize == fileSize;
     t.preparedRate = currentRate;
     t.changedAt = changedAt;
@@ -529,6 +546,17 @@ void SongMixer::read (PlaybackSource& source, const Timeline& along, juce::int64
 //==============================================================================
 bool SongMixer::canPlay (juce::int64 from, int num)
 {
+    // Where the sound of a file was isn't needed any more once it can be heard where it goes, or when everything starts again.
+    const auto takeOver = [this]
+    {
+        for (auto& t : tracks)
+            if (t->next != nullptr && (together || t->next->joined || t->next->leaving))
+            {
+                t->next = nullptr;
+                t->leaving = true;
+            }
+    };
+    takeOver();
     bool anyJoined = false, anyNew = false, newOnesReady = true;
     for (auto& t : tracks)
     {
@@ -556,6 +584,7 @@ bool SongMixer::canPlay (juce::int64 from, int num)
         for (auto& t : tracks)
             t->joined = t->joined || (t->audible && ! t->leaving);
         anyJoined = true;
+        takeOver();
     }
     if (anyNew && ! anyJoined)
         return false;

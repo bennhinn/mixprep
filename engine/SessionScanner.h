@@ -74,7 +74,8 @@ struct StemFile
     juce::String instrument;        // for setting levels: an id from Levels.h, or empty to go by the name
     int link = 0;                   // stems with the same number keep their balance when levels are set; 0 = none
     StemCut cut;
-    std::vector<juce::Range<double>> parts;     // in seconds, what the cut leaves; none = all of it. Follows from the cut: see Cuts.h
+    std::vector<juce::Range<double>> parts;     // in seconds of the file, what the cut leaves; none = all of it. Follows from the cut: see Cuts.h
+    int shift = 0;                  // how far its sound moves inside the file, in samples of that file; negative = earlier: see Align.h
 };
 
 /** How the mixer shows a group. It has nothing to do with how the mix sounds. */
@@ -84,6 +85,16 @@ struct GroupView
     bool folded = false;        // only its bus
     bool operator== (const GroupView& o) const      { return width == o.width && folded == o.folded; }
 };
+
+/** As far as the user said it. It never changes the audio: grids follow it, here and in a song file. */
+struct Tempo
+{
+    double bpm = 0;                 // 0 = not known
+    int beats = 4, unit = 4;        // in a bar, such as 6 and 8
+    bool isKnown() const                        { return bpm > 0; }
+    bool operator== (const Tempo& o) const      { return juce::exactlyEqual (bpm, o.bpm) && beats == o.beats && unit == o.unit; }
+};
+constexpr double slowestTempo = 20.0, fastestTempo = 400.0;
 
 struct Session
 {
@@ -100,6 +111,7 @@ struct Session
     std::map<juce::String, GroupView> groupViews;           // by group
     juce::StringArray fine;         // what the final check found and the user is fine with, by CheckPoint::id
     CutSettings cutting;
+    Tempo tempo;
     int otherFiles = 0;             // non-audio files that were skipped
 };
 

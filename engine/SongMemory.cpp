@@ -141,7 +141,7 @@ String exportId (const Session& session)
         {
             const auto& m = s.mix;
             all << s.relativePath << "\n" << s.name.cleanName << "\n" << s.name.group << "\n" << s.colour << "\n" << String::toHexString ((juce::int64) s.audio.audioHash) << "\n"
-                << m.trim << " " << m.fader << " " << m.pan << " " << m.width << " " << (int) m.flipLeft << (int) m.flipRight << (int) m.mute << "\n";
+                << m.trim << " " << m.fader << " " << m.pan << " " << m.width << " " << (int) m.flipLeft << (int) m.flipRight << (int) m.mute << (s.shift != 0 ? " " + String (s.shift) : String()) << "\n";
         }
     for (auto& [group, bus] : session.buses)
         if (! (bus == BusSettings()))
@@ -149,6 +149,8 @@ String exportId (const Session& session)
     if (const auto groups = groupsToVar (session); ! groups.isVoid())
         all << juce::JSON::toString (groups, true);
     all << session.mainFader;
+    if (session.tempo.isKnown())
+        all << " " << session.tempo.bpm << " " << session.tempo.beats << "/" << session.tempo.unit;
     return String::toHexString (all.hashCode64());
 }
 
@@ -377,7 +379,7 @@ bool SongMemory::save (const Session& session, bool hasChanges) const
         }
     }
     const auto file = editsFile (session.folder);
-    const bool hasView = std::any_of (session.groupViews.begin(), session.groupViews.end(), [] (auto& v) { return ! (v.second == GroupView()); });
+    const bool hasView = std::any_of (session.groupViews.begin(), session.groupViews.end(), [] (auto& v) { return ! (v.second == GroupView()); }) || session.tempo.isKnown();
     return hasChanges || hasView ? edits.createDirectory() && file.replaceWithText (editsToJson (session, true, true)) : file.deleteFile();
 }
 

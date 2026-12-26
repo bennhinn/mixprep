@@ -1,5 +1,11 @@
 # What's new in MixPrep
 
+## 0.32.0
+- Align: all stems on one timeline that you can zoom into, down to single samples, on a grid of bars or of time.
+- MixPrep finds stems that recorded the same thing, such as two microphones on one drum or a bass DI and its amp, shows how far apart they are, and lines them up when you press the button. Or drag a wave until it fits.
+- Only the sound inside the file moves, by at most 100 ms. Every file keeps its start and its length.
+- Set the song's tempo, or tap it. It goes into the song file for your DAW.
+
 ## 0.31.0
 - Resize the mixer: drag the edge of a strip to make its bus wider or narrower, and use Ctrl with the mouse wheel for all of them.
 - Fold a bus, so you see only the bus and not its stems.

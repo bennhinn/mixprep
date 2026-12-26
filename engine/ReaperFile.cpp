@@ -1,3 +1,4 @@
+#include "Align.h"
 #include "SongFile.h"
 #include "Buses.h"
 
@@ -96,7 +97,7 @@ namespace
         if (session.usualSampleRate > 0)
             out << "  SAMPLERATE " << juce::roundToInt (session.usualSampleRate) << " 1 0\n";
         out << "  TIMELOCKMODE 0\n"
-            << "  TEMPO 120 4 4\n"
+            << "  TEMPO " << (session.tempo.isKnown() ? tempoText (session.tempo.bpm) : String ("120")) << " " << session.tempo.beats << " " << session.tempo.unit << "\n"
             << "  MASTER_NCH 2 2\n"
             << "  MASTER_VOLUME " << gainText (session.mainFader) << " 0 -1 -1 1\n";
 

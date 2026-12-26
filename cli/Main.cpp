@@ -1,3 +1,4 @@
+#include "Align.h"
 #include "AudioFile.h"
 #include "Cuts.h"
 #include "Exporter.h"
@@ -35,6 +36,7 @@ static const char* const usage =
     "      --mono                  turn stereo files with two identical sides into mono\n"
     "      --cut-silence           cut the silence out: clips in a song file, or else silence in the files\n"
     "      --mute-gaps             silence steady background noise between parts\n"
+    "  mixprep align <folder>      show which stems recorded the same thing, and how far apart they are\n"
     "  mixprep drive <folder>      check whether the drive is fast enough to play all stems\n"
     "                              together. Takes half a minute, and makes no sound\n"
     "  mixprep rules               print the built-in naming rules, to save and edit\n"
@@ -324,6 +326,35 @@ static int checkDrive (const juce::StringArray& args)
     return breaks > 0 ? 1 : 0;
 }
 
+/** Lists what the window for lining up stems would offer. */
+static int findPairs (const juce::StringArray& args)
+{
+    if (args.size() != 1)
+        return fail ("which folder? Try: mixprep align \"path/to/stems\"");
+    const auto rules = mixprep::NamingRules::builtIn();
+    const auto session = mixprep::scanFolder (juce::File::getCurrentWorkingDirectory().getChildFile (args[0]), rules);
+    const auto stem = [&] (const String& path) -> const mixprep::StemFile&
+    {
+        return *std::find_if (session.files.begin(), session.files.end(), [&] (auto& s) { return s.relativePath == path; });
+    };
+    const auto pairs = mixprep::findTogether (session);
+    if (pairs.empty())
+        print (stdout, "No stems recorded the same thing.\n");
+    for (auto& p : pairs)
+    {
+        const auto &stays = stem (p.stays), &moves = stem (p.moves);
+        auto moved = moves;
+        moved.shift = mixprep::shiftToFit (p, stays, moves);
+        if (mixprep::needsFlip (p, stays, moved))
+            mixprep::flip (moved);
+        const auto percent = [] (float fit) { return String (juce::roundToInt (fit * 100.0f)) + "%"; };
+        print (stdout, moves.name.cleanName + ": " + mixprep::millisecondsText (p.delay) + (p.delay < 0 ? " before " : " behind ") + stays.name.cleanName
+                       + (p.flip ? ", and upside down" : "") + ". They fit " + percent (mixprep::fitNow (p, stays, moves)) + ", lined up " + percent (mixprep::fitNow (p, stays, moved))
+                       + (p.distant ? ". A room or kit microphone, which often sounds best as it is" : p.clear ? "" : ". Not sure: check it by ear") + ". A hit is at " + mixprep::formatTime (p.moment) + "\n");
+    }
+    return 0;
+}
+
 static int run (juce::StringArray args)
 {
     if (args.isEmpty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help")
@@ -337,6 +368,11 @@ static int run (juce::StringArray args)
     {
         args.remove (0);
         return process (command == "scan" ? Mode::scan : Mode::exportNow, args);
+    }
+    if (command == "align")
+    {
+        args.remove (0);
+        return findPairs (args);
     }
     if (command == "drive")
     {

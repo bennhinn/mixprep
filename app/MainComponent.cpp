@@ -47,7 +47,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
         addAndMakeVisible (l);
     }
 
-    for (auto* b : { &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &busButton, &flipButton, &leaveButton, &checkButton, &cutButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
+    for (auto* b : { &stemsButton, &mixerButton, &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &busButton, &flipButton, &leaveButton, &checkButton, &cutButton, &alignButton, &selectedButton, &songButton, &undoButton, &resetButton, &confirmButton, &renameButton, &groupButton,
                      &targetButton, &showButton, &exportButton, &stopButton })
     {
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -69,7 +69,12 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     mixerButton.setTooltip ("Set levels, polarity, pan and faders (F3)");
     checkButton.setClickingTogglesState (true);
     cutButton.setTooltip ("Cuts out where nothing plays, for all stems or the ones you select. You see and hear it first, and the files stay whole.");
+    cutButton.setTitle ("Cut silence");      // the button itself can be shorter
     cutButton.onClick = [this] { chooseCuts(); };
+    alignButton.setTooltip ("Zoom into stems on a grid, and line up the ones that recorded the same thing, such as two microphones on one drum. The files keep their start and length.");
+    alignButton.setColour (juce::TextButton::buttonOnColourId, look::mint);
+    alignButton.setColour (juce::TextButton::textColourOnId, look::ink);
+    alignButton.onClick = [this] { chooseAlign(); };
     checkButton.onClick = [this] { stems.setOnlyToCheck (checkButton.getToggleState()); };
     for (auto* b : { &monoButton, &originalButton })
     {
@@ -229,6 +234,24 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     cutPanel.onHear = [this] { applyTrying(); };
     cutPanel.onUse = [this] { stopTrying (true); };
     cutPanel.onCancel = [this] { stopTrying (false); };
+    for (auto* c : std::initializer_list<juce::Component*> { &align.timeline, &align.panel, &align.list })
+        addChildComponent (c);
+    align.timeline.mayRead = [this] { return player.hasPlenty(); };
+    align.timeline.onGrid = [this] { settings.setValue ("alignTime", align.timeline.showsTime()); };
+    align.timeline.onSeek = [this] (double seconds) { player.seek (seconds); updatePlayback(); };
+    align.timeline.onSolo = [this] (int file) { stems.toggleSolo ({ file }); align.timeline.repaint(); };
+    align.timeline.isSoloed = levels.isSoloed;
+    align.timeline.onTempo = [this]
+    {
+        // A fact about the song, so it stays, whatever happens to the moves.
+        beforeTrying->tempo = session->tempo;
+        memory.save (*beforeTrying, editsToJson (*beforeTrying) != editsToJson (*suggested));
+    };
+    align.onSound = [this] { applyTrying(); };
+    align.onListen = [this] { updateListening(); };
+    align.onLoop = [this] (juce::Range<double> r) { loopSection (r.getStart(), r.getEnd()); };
+    align.onUse = [this] { stopTrying (true); };
+    align.onCancel = [this] { stopTrying (false); };
     addChildComponent (referenceView);
     addChildComponent (finalCheck);
     finalCheck.onChoose = [this] { markPoint (true); };
@@ -789,6 +812,7 @@ void MainComponent::showSession (Loaded&& loaded)
     mixer.setSession (nullptr);
     stems.forgetSolos();
     problems.clear();
+    pairsFound.reset();
     mixer.setHighlighted ({});
     mixer.forgetPeak();
     session = std::make_unique<Session> (std::move (loaded.session));
@@ -839,6 +863,7 @@ void MainComponent::goHome()
     mixer.setSession (nullptr);
     stems.forgetSolos();
     problems.clear();
+    pairsFound.reset();
     mixer.setHighlighted ({});
     mixer.forgetPeak();
     beforeChange = nullptr;
@@ -1203,7 +1228,8 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
     mixer.setSession (nullptr);
     to.push_back (std::move (*session));
     *session = std::move (from.back());
-    session->groupViews = to.back().groupViews;     // how it looks isn't undone
+    session->groupViews = to.back().groupViews;     // how it looks isn't undone, and neither is the tempo
+    session->tempo = to.back().tempo;
     from.pop_back();
     sessionChanged (indicesOf (paths));
 }
@@ -1226,6 +1252,7 @@ void MainComponent::resetEdits()
         session->mainFader = previous.mainFader;
         session->fine = previous.fine;
         session->groupViews = previous.groupViews;
+        session->tempo = previous.tempo;
         setSharedColours (*session, previous);
         for (auto& s : session->files)
             for (auto& p : previous.files)
@@ -1238,7 +1265,7 @@ void MainComponent::resetEdits()
     }
     edited (std::move (previous), indicesOf (paths));
     setStatus (mixing() ? "Everything in the mixer is back at zero. Undo brings your mix back."
-                        : "Back to the suggested names, groups, order and colours, without cuts. Undo brings your changes back.", look::Tone::text);
+                        : "Back to the suggested names, groups, order and colours, without cuts or moves. Undo brings your changes back.", look::Tone::text);
 }
 
 void MainComponent::saveEdits()
@@ -1278,6 +1305,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (settingsView.isVisible() && ! (key == juce::KeyPress::spaceKey))
         return settingsView.keyPressed (key);
     if (home.isVisible() && ! settingsView.isVisible() && home.keyPressed (key))
+        return true;
+    if (aligning() && align.keyPressed (key))
         return true;
     if (key == juce::KeyPress ('o', command, 0) && ! busy)
         chooseStems();
@@ -1329,7 +1358,7 @@ std::vector<const StemFile*> MainComponent::stemsToPlay() const
         return found;
     const auto selected = stems.getSelectedFiles();
     for (int i = 0; i < (int) session->files.size(); ++i)
-        if (session->files[(size_t) i].audio.readable && (wholeSong() || std::find (selected.begin(), selected.end(), i) != selected.end()))
+        if (session->files[(size_t) i].audio.readable && (aligning() ? align.isShown (i) : wholeSong() || std::find (selected.begin(), selected.end(), i) != selected.end()))
             found.push_back (&session->files[(size_t) i]);
     return found;
 }
@@ -1363,6 +1392,12 @@ void MainComponent::loopSection (double from, double to)
 
 void MainComponent::toggleLoop (bool on)
 {
+    if (on && aligning() && align.timeline.getSeen().getIntersectionWith ({ loopStart, loopEnd }).isEmpty())
+    {
+        const auto here = align.loopHere (1.0);     // what is seen now
+        loopStart = here.getStart();
+        loopEnd = juce::jmin (listenLength, here.getEnd());
+    }
     if (on && loopEnd <= loopStart)
     {
         // Nothing was chosen yet, so it starts with what is playing now.
@@ -1402,13 +1437,19 @@ Player::Stems MainComponent::playerStems() const
     }
     const bool original = originalButton.getToggleState();
     Player::Stems wanted;
-    for (auto* s : stemsToPlay())
+    const auto toPlay = stemsToPlay();
+    // Lining up a pair, solo is about those two.
+    const bool soloed = wholeSong() ? stems.isAnySoloed() : aligning() && std::any_of (toPlay.begin(), toPlay.end(), [this] (auto* s) { return stems.isSoloed (*s); });
+    const bool recorded = original || (aligning() && align.hearsBefore());
+    for (auto* s : toPlay)
     {
-        const auto gains = original ? SideGains() : gainsOf (*s);
+        auto gains = original ? SideGains() : gainsOf (*s);
+        if (recorded && ! original && s->mix.flipLeft && (s->mix.flipRight || s->audio.channels == 1))
+            gains = { -gains.left, -gains.right, -gains.leftFromRight, -gains.rightFromLeft };
         const bool gaps = cutting() && cutPanel.hearsGaps();
-        const bool heard = ! wholeSong() || (stems.isAnySoloed() ? stems.isSoloed (*s) : original || ! s->mix.mute);
+        const bool heard = soloed ? stems.isSoloed (*s) : ! wholeSong() || original || ! s->mix.mute;
         wanted.push_back ({ s->file, s->audio.seconds(), heard, gains.left, gains.right, playerBus (*session, s->name.group), gains.leftFromRight, gains.rightFromLeft,
-                            false, original ? Parts() : s->parts, gaps });
+                            false, original ? Parts() : recorded ? s->parts : partsInSong (*s), gaps, recorded ? 0 : s->shift });
     }
     if (! wanted.empty())       // the others stay ready, so nothing has to load when they are chosen
         for (auto& s : session->files)
@@ -1578,6 +1619,60 @@ void MainComponent::chooseCuts()
         cuts.grabKeyboardFocus();
 }
 
+void MainComponent::chooseAlign()
+{
+    if (aligning())
+        return stopTrying (true);
+    if (busy || mixing() || trying() || ! hasSession())
+        return;
+    stems.finishRenaming (true);
+    if (pairsFound)
+        return openAlign();
+    start ("Looking for stems that recorded the same thing...", [safe = SafePointer<MainComponent> (this), this, checked = session.get(), report = progressReporter ("Looking for stems that recorded the same thing")]
+    {
+        Searching how;
+        int last = -1;
+        how.onProgress = [&] (double p)
+        {
+            if (const auto now = (int) (p * 100); std::exchange (last, now) != now)
+                report (now, 100, {});
+        };
+        how.shouldStop = [this] { return waitsOrStops(); };
+        how.numThreads = [] { return juce::jmax (1, (int) std::thread::hardware_concurrency() - 1); };
+        auto found = std::make_shared<std::vector<Together>> (findTogether (*checked, how));
+        const bool stopped = worker.threadShouldExit();
+        juce::MessageManager::callAsync ([safe, found, stopped]
+        {
+            if (safe == nullptr)
+                return;
+            safe->finish();
+            safe->setStatus (stopped ? "Stopped looking, so there are no pairs yet." : "", look::Tone::soft);
+            if (! stopped)
+                safe->pairsFound = std::move (*found);
+            safe->openAlign();
+        });
+    });
+}
+
+void MainComponent::openAlign()
+{
+    if (busy || mixing() || trying() || ! hasSession())
+        return;
+    checkButton.setToggleState (false, juce::dontSendNotification);
+    stems.setOnlyToCheck (false);
+    originalButton.setToggleState (false, juce::dontSendNotification);      // or nothing of this would be heard
+    beforeTrying = std::make_unique<Session> (*session);
+    tool = Tool::align;
+    loopBefore = { loopStart, loopEnd, loopButton.getToggleState() };
+    const auto files = stems.getSelectedFiles();
+    align.open (session.get(), pairsFound.value_or (std::vector<Together>()), files.size() == 1 ? files[0] : -1);
+    align.timeline.setTimeGrid (settings.getBoolValue ("alignTime"));
+    updateControls();
+    applyTrying();
+    if (isShowing())
+        align.timeline.grabKeyboardFocus();
+}
+
 String MainComponent::cutsText() const
 {
     const auto count = countCuts (*session);
@@ -1602,6 +1697,8 @@ void MainComponent::applyTrying()
 {
     if (cutting())
         return applyCuts();
+    if (aligning())
+        return updateMix();
     for (size_t i = 0; i < session->files.size(); ++i)
         session->files[i].mix = beforeTrying->files[i].mix;
     if (placing())
@@ -1640,8 +1737,18 @@ void MainComponent::stopTrying (bool keep)
         applyTrying();
     auto previous = std::move (*beforeTrying);
     beforeTrying = nullptr;
-    const bool wereCuts = tool == Tool::cuts;
-    const auto count = wereCuts ? 0 : placing() ? places.apply (*session) : (int) levels.getTrims().size();
+    const bool wereCuts = tool == Tool::cuts, wereMoves = tool == Tool::align;
+    if (wereMoves)
+    {
+        if (pairsFound)
+            pairsFound = align.getPairs();
+        align.close();
+        previous.tempo = session->tempo;
+        loopStart = loopBefore.start;
+        loopEnd = loopBefore.end;
+        loopButton.setToggleState (loopBefore.on, juce::dontSendNotification);
+    }
+    const auto count = wereCuts || wereMoves ? 0 : placing() ? places.apply (*session) : (int) levels.getTrims().size();
     levels.setSession (nullptr);
     places.setSession (nullptr);
     cuts.setSession (nullptr);
@@ -1654,11 +1761,20 @@ void MainComponent::stopTrying (bool keep)
         updateMix();
     }
     updateControls();
-    if (wereCuts)
+    if (wereCuts || wereMoves)
     {
         stems.setSession (session.get(), stems.getSelectedFiles());
         updateDetails();
         showWave();
+        if (wereMoves)
+        {
+            const auto moved = (int) std::count_if (session->files.begin(), session->files.end(), [] (auto& s) { return s.shift != 0; });
+            setStatus (! keep ? String ("Nothing was changed.") : moved == 0 ? String ("Every sound is where it was recorded.")
+                       : String (moved) + (moved == 1 ? " stem has its sound" : " stems have their sound") + " moved inside the file. Every file keeps its start and its length.", keep ? look::Tone::good : look::Tone::soft);
+            if (isShowing() && ! mixing())
+                stems.focusList();
+            return;
+        }
         if (keep)
         {
             settings.setValue ("cutPause", session->cutting.pause);     // for the next song
@@ -1970,6 +2086,11 @@ void MainComponent::updatePlayback()
     wave.setLoop ({ place (loopStart), place (loopEnd) }, loopButton.getToggleState());
     stems.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
     cuts.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0);
+    if (aligning())
+    {
+        align.timeline.setPlayhead (listenLength > 0 && (player.isPlaying() || now > 0) ? now : -1.0, player.isPlaying());
+        align.timeline.setLoop ({ loopStart, juce::jmax (loopStart, loopEnd) }, loopButton.getToggleState());
+    }
     playTime.setText (player.isWaiting() ? String ("Loading...") : formatTime (now) + " / " + formatTime (listenLength), juce::dontSendNotification);
 }
 
@@ -1984,6 +2105,7 @@ ExportView::Song MainComponent::songToExport() const
         {
             song.stems.push_back ({ StemList::colourOf (f).clay, f.audio.seconds() });
             song.fakeStereo += f.audio.stereo == StereoKind::identical;
+            song.moved += f.shift != 0;
         }
     const auto count = countCuts (*session);
     song.cutStems = count.stems;
@@ -2078,13 +2200,14 @@ void MainComponent::showExportResult (const ExportResult& r)
     shown.roughMix = r.roughMix;
     shown.mixSheet = r.mixSheet;
 
-    int mono = 0, silenced = 0, cutStems = 0, clips = 0, trimmed = 0, widths = 0, flipped = 0, off = 0;
+    int mono = 0, silenced = 0, cutStems = 0, clips = 0, trimmed = 0, widths = 0, flipped = 0, moved = 0, off = 0;
     for (auto& f : r.files)
     {
         mono += f.madeMono;
         trimmed += ! juce::exactlyEqual (f.trim, 0.0f);
         widths += f.changesWidth();
         flipped += f.flippedLeft || f.flippedRight;
+        moved += f.shift != 0;
         silenced += ! f.muted.empty();
         cutStems += ! f.parts.empty();
         clips += (int) f.parts.size();
@@ -2109,6 +2232,7 @@ void MainComponent::showExportResult (const ExportResult& r)
     if (trimmed > 0)    changes.add (String (trimmed) + " trimmed");
     if (widths > 0)     changes.add (String (widths) + " with another width");
     if (flipped > 0)    changes.add (String (flipped) + " with polarity flipped");
+    if (moved > 0)      changes.add (String (moved) + " lined up");
     if (mono > 0)       changes.add (String (mono) + " made mono");
     if (silenced > 0)   changes.add (String (silenced) + " with silence between the parts");
     if (cutStems > 0)   changes.add (String (cutStems) + " cut into " + String (clips) + (clips == 1 ? " clip" : " clips"));
@@ -2276,6 +2400,8 @@ String MainComponent::infoAbout (const StemFile& s) const
              << (s.audio.channels == 1 ? String ("mono") : s.audio.channels == 2 ? String ("stereo") : String (s.audio.channels) + " channels");
     if (! s.parts.empty())
         info << ", " << (int) s.parts.size() << (s.parts.size() == 1 ? " clip" : " clips");
+    if (s.shift != 0)
+        info << ", " << shiftText (s.shift, s.audio.sampleRate);
     return info;
 }
 
@@ -2317,9 +2443,9 @@ void MainComponent::updateDetails()
     notes.setText (text, juce::dontSendNotification);
     notes.setTooltip (s != nullptr && ! s->issues.empty() ? text : String());
     confirmButton.setButtonText (guess ? "Yes, " + groupName (*session, s->name.group) + " is right" : String());
-    confirmButton.setVisible (guess && ! mixing());
+    confirmButton.setVisible (guess && ! mixing() && ! aligning());
     confirmButton.setEnabled (! busy && ! trying());
-    stemColour.setVisible (hasSession() && ! mixing() && usable > 0);
+    stemColour.setVisible (hasSession() && ! mixing() && ! aligning() && usable > 0);
     stemColour.setEnabled (! busy && ! trying());
     if (usable > 0)
         stemColour.setColour (StemList::colourOf (session->files[(size_t) selected[0]]).clay);
@@ -2340,13 +2466,20 @@ void MainComponent::updateControls()
     home.setVisible (! loaded);
     home.setWorking (busy);
     for (auto* c : std::initializer_list<juce::Component*> { &stemName, &stemInfo, &notes, &renameButton, &groupButton })
-        c->setVisible (loaded && ! mixing());
-    for (auto* c : std::initializer_list<juce::Component*> { &stems, &checkButton, &cutButton, &target, &targetButton, &showButton })
+        c->setVisible (loaded && ! mixing() && ! aligning());
+    for (auto* c : std::initializer_list<juce::Component*> { &stems, &target, &targetButton, &showButton })
+        c->setVisible (loaded && ! mixing() && ! cutting() && ! aligning());
+    for (auto* c : std::initializer_list<juce::Component*> { &checkButton, &cutButton, &alignButton })
         c->setVisible (loaded && ! mixing() && ! cutting());
+    for (auto* c : std::initializer_list<juce::Component*> { &align.timeline, &align.panel, &align.list })
+        c->setVisible (aligning());
     cuts.setVisible (cutting());
     cutPanel.setVisible (cutting());
-    status.setVisible (loaded && ! cutting());
-    cutButton.setEnabled (! busy);
+    status.setVisible (loaded && ! cutting() && ! aligning());
+    checkButton.setEnabled (! aligning());
+    cutButton.setEnabled (! busy && ! aligning());
+    alignButton.setEnabled (! busy);
+    alignButton.setToggleState (aligning(), juce::dontSendNotification);
     for (auto* b : { &levelsButton, &panButton, &polarityButton, &monoButton, &originalButton, &referenceButton, &finalButton, &busButton })
     {
         b->setVisible (mixing() && ! trying());
@@ -2372,7 +2505,7 @@ void MainComponent::updateControls()
         c->setEnabled (! busy);
     undoButton.setEnabled (! busy && ! trying() && ! undoSteps.empty());
     resetButton.setEnabled (! busy && ! trying() && loaded && (mixing() ? ! isNeutral (*session) : editsToJson (*session, false) != editsToJson (*suggested, false)));
-    resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups, order and colours that MixPrep suggests for this folder, without cuts");
+    resetButton.setTooltip (mixing() ? "Puts everything in the mixer back at zero" : "Goes back to the names, groups, order and colours that MixPrep suggests for this folder, without cuts or moves");
     stems.setEditable (! busy);
 
     progressBar.setVisible (busy);
@@ -2393,7 +2526,7 @@ void MainComponent::resized()
     for (auto* c : std::initializer_list<juce::Component*> { &wave, &playButton, &loopButton, &volume, &playTime })
         c->setVisible (canListen);
     for (auto* b : { &selectedButton, &songButton })
-        b->setVisible (canListen && ! mixing());
+        b->setVisible (canListen && ! mixing() && ! aligning());
     playTime.setVisible (false);
     waveFold.setVisible (canListen && mixing());
     flipButton.setVisible (false);
@@ -2436,14 +2569,17 @@ void MainComponent::resized()
         return;
     }
 
-    resetButton.setBounds (top.removeFromRight (84).expanded (6, 0));
-    top.removeFromRight (10);
-    undoButton.setBounds (top.removeFromRight (84).expanded (6, 0));
-    top.removeFromRight (14);
-    const auto titleWidth = (int) std::ceil (juce::GlyphArrangement::getStringWidth (title.getFont(), title.getText())) + 6;
     const bool narrow = getWidth() < 1100;
-    const int checkWidth = narrow ? 102 : 116, cutWidth = narrow ? 110 : 120, gap = narrow ? 6 : 10;
-    title.setBounds (top.removeFromLeft (juce::jmin (titleWidth, top.getWidth() - (mixing() || cutting() ? 186 : 186 + checkWidth + cutWidth + 2 * gap))));
+    const int stepWidth = narrow ? 72 : 84;
+    resetButton.setBounds (top.removeFromRight (stepWidth).expanded (6, 0));
+    top.removeFromRight (narrow ? 6 : 10);
+    undoButton.setBounds (top.removeFromRight (stepWidth).expanded (6, 0));
+    top.removeFromRight (narrow ? 8 : 14);
+    const auto titleWidth = (int) std::ceil (juce::GlyphArrangement::getStringWidth (title.getFont(), title.getText())) + 6;
+    const bool cutIsShort = getWidth() < 1180;
+    const int checkWidth = narrow ? 102 : 116, cutWidth = cutIsShort ? 62 : 120, alignWidth = narrow ? 70 : 84, gap = narrow ? 6 : 10;
+    cutButton.setButtonText (cutIsShort ? "Cut" : "Cut silence");
+    title.setBounds (top.removeFromLeft (juce::jmin (titleWidth, top.getWidth() - (mixing() || cutting() ? 186 : 186 + checkWidth + cutWidth + alignWidth + 3 * gap))));
     top.removeFromLeft (16);
     tabs = top.removeFromLeft (170).withSizeKeepingCentre (170, 46);
     auto inTabs = tabs;
@@ -2453,6 +2589,8 @@ void MainComponent::resized()
     checkButton.setBounds (top.removeFromLeft (checkWidth).expanded (6, 0));
     top.removeFromLeft (gap);
     cutButton.setBounds (top.removeFromLeft (cutWidth).expanded (6, 0));
+    top.removeFromLeft (gap);
+    alignButton.setBounds (top.removeFromLeft (alignWidth).expanded (6, 0));
     if (mixing())
         return layOutMixer (area);
 
@@ -2462,6 +2600,27 @@ void MainComponent::resized()
     glass.push_back (area);
     stems.setBounds (area.reduced (10, 12));
     cuts.setBounds (area.reduced (14, 12));
+
+    if (aligning())
+    {
+        align.timeline.setBounds (area.reduced (14, 12));
+        auto below = right.removeFromBottom (juce::jlimit (184, juce::jmax (184, juce::jmin (330, right.getHeight() - 486)), align.list.wantedHeight() + 28));
+        right.removeFromBottom (16);
+        glass.push_back (right);
+        glass.push_back (below);
+        align.list.setBounds (below.reduced (18, 14).withTrimmedBottom (-4));
+        align.panel.setBounds (right.reduced (18, right.getHeight() < 420 ? 12 : 18));
+        wave.setVisible (false);
+        auto row = align.panel.getListenArea();
+        const auto size = juce::jmin (54, row.getHeight());
+        playButton.setBounds (row.removeFromLeft (size).withSizeKeepingCentre (size + 6, size + 6));
+        row.removeFromLeft (8);
+        loopButton.setBounds (row.removeFromLeft (40).withSizeKeepingCentre (40, 40));
+        volume.setBounds (row.removeFromRight (108).withSizeKeepingCentre (108, 32));
+        playTime.setBounds (row.withTrimmedLeft (8).withSizeKeepingCentre (row.getWidth() - 8, 22));
+        playTime.setVisible (canListen);
+        return;
+    }
 
     auto bottom = right.removeFromBottom (juce::jlimit (206, 232, right.getHeight() - 220));
     right.removeFromBottom (16);

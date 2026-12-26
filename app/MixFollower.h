@@ -40,6 +40,7 @@ private:
 
     bool active = false, original = false, dirty = false, measuring = false;
     std::shared_ptr<const mixprep::MixMeasurement> measurement;
+    std::vector<int> shifts;
     std::vector<mixprep::SideGains> gains;
     std::vector<juce::String> names;
     juce::StringArray paths;                    // of the session, to see when other files are there

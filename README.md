@@ -47,6 +47,7 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
     **Room after** keep breaths and the ends of notes.
   - **Hear what's cut** plays only what goes, to check that nothing you need is in there.
   - Untick a stem to leave it whole. Press **Cut silence** again to change the cuts later.
+- **Align** puts the stems under each other on one timeline, for microphones that recorded the same thing. See below.
 - The sun and moon at the top right switch between a light and a dark look.
 - The round dot next to a stem's name chooses a colour for that stem or its whole group. You can also
   right-click a stem or a group, or click a group's name in the mixer. These colours go into the song
@@ -64,6 +65,28 @@ MixPrep opens with your songs: the ones you opened before, with whether they are
   tells you when the drive is too slow for that many stems.
 - The opening animation can be skipped with a click or a key, and turned off in the settings.
 - Ctrl+Z undoes, Ctrl+Y redoes, and **Reset** goes back to the suggestions, or puts the mixer back at zero.
+
+### Align
+
+Two microphones on one drum, or a bass DI and its amp, record the same sound a few milliseconds apart. Together
+they then sound thin. **Align** in the stems view finds those stems, shows how far apart they are, and lines them up.
+Nothing moves until you do it, and nothing counts until you press **Use this**.
+
+- Choose a pair on the right to see both waves up close, on the same hit. **Line them up** moves the one that is late,
+  and turns it around when it is upside down. **Line up all** does that for every pair, except for microphones that
+  are further away, such as a room: their delay is what makes the room sound large.
+- Or drag a wave sideways, use the arrows next to the number, or the left and right keys for one sample at a time
+  (ten with Shift). **Ø** turns the polarity around.
+- **How well they fit** compares both waves, before and now. **Hear before** switches between the two while you listen, and
+  the loop is already on the part you see.
+- The line under the title picks which stem to compare with, also one that MixPrep didn't find.
+- Every file keeps its start and its length. Only the sound inside moves, by at most 100 ms, and MixPrep says so when that pushes
+  something you can hear out of the file. Your original files don't change: the move goes into the exported copies.
+- Zoom with Ctrl and the mouse wheel, the slider, or + and -. 0 shows the whole song. The wheel with Shift moves along the song.
+  Drag along the ruler to loop a part.
+- **Grid** shows bars or time. For bars, set the song's tempo and beats per bar, or press **Tap** (T) along with the
+  music. Bar 1 is at the start of the files. The tempo stays with the song and goes into the song file for your DAW.
+  Without one, that says 120, and it never changes the audio.
 
 ### Settings
 
@@ -246,6 +269,7 @@ libxrender-dev libfreetype-dev libfontconfig1-dev`.
     mixprep export "path/to/stems"              export without asking
     mixprep export "path/to/stems" --to "D:/Mix" --mono --mute-gaps
     mixprep export "path/to/stems" --song --cut-silence
+    mixprep align "path/to/stems"               which stems recorded the same thing, and how far apart are they?
     mixprep drive "path/to/stems"               is this drive fast enough to play them all together?
     mixprep rules > my-rules.json               then use --rules my-rules.json
 
@@ -256,12 +280,12 @@ Reaper project, `--rough-mix` the mix as one file and `--mix-sheet` the faders a
 writes a `.dawproject` file, which Studio One 6.5+ (Pro), Fender Studio Pro, Cubase 14 and Bitwig can
 open as a song: groups are folder tracks, faders are where the mixer has them and every stem starts at zero.
 Each folder plays through its own bus, such as Drum Bus (`--no-buses` leaves those out).
-It holds its own copy of the audio, up to 4 GB. Its tempo is 120, since stems don't carry one.
+It holds its own copy of the audio, up to 4 GB. Its tempo is the one you set in **Align**, or 120, since stems don't carry one.
 
 Exporting again replaces the last export in that folder. New files are finished and checked first.
 Files MixPrep didn't make stay, unless they have the same name as a new one.
 
-Files are copied byte for byte unless you trim them, flip their polarity or change their width in the mixer, or turn on:
+Files are copied byte for byte unless you trim them, flip their polarity, change their width or line them up, or turn on:
 
 - `--mono`: stereo files whose two sides are the same become mono. Some DAWs play a centred
   mono file quieter than the same stereo file, depending on their pan law.

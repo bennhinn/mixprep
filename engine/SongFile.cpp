@@ -1,6 +1,7 @@
 #include "Mix.h"
 #include "Buses.h"
 #include "SongFile.h"
+#include "Align.h"
 #include "StoredZip.h"
 
 namespace mixprep
@@ -120,12 +121,12 @@ namespace
         tempo->setAttribute ("max", "666");
         tempo->setAttribute ("min", "20");
         tempo->setAttribute ("unit", "bpm");
-        tempo->setAttribute ("value", "120");
+        tempo->setAttribute ("value", session.tempo.isKnown() ? tempoText (session.tempo.bpm) : String ("120"));
         tempo->setAttribute ("id", ids.next());
         tempo->setAttribute ("name", "Tempo");
         auto* signature = transport->createNewChildElement ("TimeSignature");
-        signature->setAttribute ("denominator", 4);
-        signature->setAttribute ("numerator", 4);
+        signature->setAttribute ("denominator", session.tempo.unit);
+        signature->setAttribute ("numerator", session.tempo.beats);
         signature->setAttribute ("id", ids.next());
 
         auto* structure = project->createNewChildElement ("Structure");

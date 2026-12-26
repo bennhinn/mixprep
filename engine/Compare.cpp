@@ -1,4 +1,5 @@
 #include "Compare.h"
+#include "Align.h"
 #include "Buses.h"
 #include "AudioFile.h"
 #include "Cuts.h"
@@ -318,6 +319,14 @@ std::vector<SideGains> gainsInMix (const Session& session, bool original)
     return all;
 }
 
+std::vector<int> shiftsInMix (const Session& session, bool original)
+{
+    std::vector<int> all;
+    for (auto& s : session.files)
+        all.push_back (original ? 0 : s.shift);
+    return all;
+}
+
 double rateOfMix (const Session& session)  { return session.usualSampleRate > 0 ? session.usualSampleRate : 48000.0; }
 
 bool addUp (const Session& session, const std::vector<SideGains>& gains, const AddingUp& to)
@@ -329,6 +338,7 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
         juce::AudioBuffer<float> block;
         juce::int64 length = 0;
         CutGate gate;
+        Parts parts;
     };
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
@@ -345,6 +355,10 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
             continue;
         auto& r = all[i];
         r.source = std::make_unique<PlaybackSource> (std::move (reader));
+        if (to.shifts)
+            r.source->setShift (s.shift);
+        if (to.cuts)
+            r.parts = to.shifts ? partsInSong (s) : s.parts;
         r.source->prepareToPlay (blockSize, to.rate);
         r.length = r.source->getTotalLength();
         r.block.setSize (2, blockSize);
@@ -373,11 +387,11 @@ bool addUp (const Session& session, const std::vector<SideGains>& gains, const A
                     }
                     const auto own = (int) juce::jmin ((juce::int64) n, r.length - pos);
                     r.source->getNextAudioBlock ({ &r.block, 0, own });
-                    if (const auto& parts = session.files[i].parts; to.cuts && ! parts.empty())
+                    if (! r.parts.empty())
                     {
                         if (pos == 0)
-                            r.gate.jumpTo (0, to.rate, parts);
-                        r.gate.apply (r.block, 0, own, (double) pos / to.rate, to.rate, parts);
+                            r.gate.jumpTo (0, to.rate, r.parts);
+                        r.gate.apply (r.block, 0, own, (double) pos / to.rate, to.rate, r.parts);
                     }
                     if (to.onStem)
                         to.onStem (i, r.block, own);
@@ -487,11 +501,13 @@ MixMeasurement measureMix (const Session& session, bool original, const std::fun
 {
     MixMeasurement result;
     result.gains = gainsInMix (session, original);
+    result.shifts = shiftsInMix (session, original);
     AddingUp mix;
     mix.rate = rateOfMix (session);
     mix.onProgress = onProgress;
     mix.shouldStop = shouldStop;
     mix.numThreads = numThreads;
+    mix.shifts = ! original;
 
     std::vector<std::unique_ptr<SoundMeter>> meters (session.files.size());     // each belongs to one stem, so to one thread at a time
     SoundMeter together (mix.rate);

@@ -1,4 +1,5 @@
 #include "Exporter.h"
+#include "Align.h"
 #include "Buses.h"
 #include "AudioFile.h"
 #include "Compare.h"
@@ -204,14 +205,15 @@ namespace
         for (int64 pos = 0; pos < length; pos += blockSize)
         {
             const auto n = (int) juce::jmin ((int64) blockSize, length - pos);
-            if (! block.read (reader, pos, n))
+            const auto from = pos - job.shift;          // where this sound is in the source; there is silence around it
+            if (! block.read (reader, from, n))
                 return "Couldn't be read all the way through";
 
-            forGapsInBlock (job.muted, pos, n, [&] (const SampleRange& g, int first, int last)
+            forGapsInBlock (job.muted, from, n, [&] (const SampleRange& g, int first, int last)
             {
                 for (int i = first; i < last; ++i)
                 {
-                    const auto gain = gapGain (g, pos + i, length, fade);
+                    const auto gain = gapGain (g, from + i, length, fade);
                     for (int c = 0; c < inChannels; ++c)
                         block.data[(size_t) c][(size_t) i] = scaleSample (block.data[(size_t) c][(size_t) i], gain, isFloat, bits);
                 }
@@ -244,11 +246,12 @@ namespace
         for (int64 pos = 0; pos < source.lengthInSamples; pos += blockSize)
         {
             const auto n = (int) juce::jmin ((int64) blockSize, source.lengthInSamples - pos);
-            if (! before.read (source, pos, n) || ! after.read (*result, pos, n))
+            const auto from = pos - job.shift;
+            if (! before.read (source, from, n) || ! after.read (*result, pos, n))
                 return "Couldn't be read back";
 
             // Blank out the gaps on both sides; whatever is left has to be identical.
-            forGapsInBlock (job.muted, pos, n, [&] (const SampleRange&, int first, int last)
+            forGapsInBlock (job.muted, from, n, [&] (const SampleRange&, int first, int last)
             {
                 for (auto* block : { &before, &after })
                     for (auto& channel : block->data)
@@ -427,11 +430,12 @@ namespace
         // With a song file the audio stays whole, and only the clips are shorter.
         const bool hasClips = options.songFile || options.reaperFile;
         if (options.cuts && hasClips)
-            job.parts = stem.parts;
+            job.parts = partsInSong (stem);
         const auto gaps = options.cuts && ! hasClips ? gapsBetween (stem.parts, stem.audio) : std::vector<SampleRange>();
         const bool wantsMute = ! gaps.empty() || (options.muteGaps && ! stem.audio.isSilent());
 
-        if (wantsMono || wantsMute || wantsLevel)
+        const auto shift = silent ? 0 : stem.shift;
+        if (wantsMono || wantsMute || wantsLevel || shift != 0)
         {
             const Reader reader = openAudioFile (stem.file, formats);
             if (reader == nullptr || reader->lengthInSamples != stem.audio.lengthInSamples)
@@ -453,6 +457,7 @@ namespace
                 job.muted = *noise;
             }
             job.madeMono = wantsMono;
+            job.shift = shift;
             job.trim = trim;
             job.width = width;
             job.flippedLeft = flipLeft;
@@ -474,7 +479,10 @@ namespace
                 }
                 job.note = String ((int) reader->bitsPerSample) + "-bit files can't be processed, so this is an exact copy";
                 job.madeMono = false;
+                job.shift = 0;
                 job.muted.clear();
+                if (! job.parts.empty())
+                    job.parts = stem.parts;
                 job.trim = 0;
                 job.width = 1;
                 job.flippedLeft = job.flippedRight = false;

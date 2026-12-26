@@ -32,7 +32,8 @@ juce::String colourFrom (const juce::String& text);
 juce::String groupColoursToJson (const Session&);
 void applyGroupColours (Session&, const juce::String& json);
 
-/** The names, groups, order, colours, cuts and mix as text, to keep for the next time this folder is opened. */
+/** The names, groups, order, colours, cuts, moves and mix as text, to keep for the next time this folder is opened.
+    withView: also how it is shown, and the tempo, which are no steps to undo. */
 juce::String editsToJson (const Session&, bool withMix = true, bool withView = false);
 
 /** Puts saved names, groups and order back, also for files that were moved or renamed. Files that are new

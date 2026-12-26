@@ -1,4 +1,5 @@
 #pragma once
+#include "AlignView.h"
 #include "ColourPicker.h"
 #include "CutView.h"
 #include "Exporter.h"
@@ -117,7 +118,7 @@ private:
     void showWave();
     std::vector<const mixprep::StemFile*> stemsToPlay() const;      // all, or the selected ones
     bool mixing() const     { return hasSession() && mixerButton.getToggleState(); }
-    bool wholeSong() const  { return mixing() || songButton.getToggleState(); }
+    bool wholeSong() const  { return mixing() || (aligning() ? ! align.showsPair() : songButton.getToggleState()); }
     std::vector<int> selectedFiles() const  { return mixing() ? mixer.getSelectedFiles() : stems.getSelectedFiles(); }
     Player::Stems playerStems() const;
     void updateMix();
@@ -127,11 +128,15 @@ private:
     void chooseLevels (std::vector<int> stems = {});
     void choosePlaces();
     void chooseCuts();
+    /** Looks for stems that recorded the same thing, and opens the window for lining them up. */
+    void chooseAlign();
+    void openAlign();
     void applyTrying();
     /** Keeps the levels or puts everything back. Does nothing when they aren't being set. */
     void stopTrying (bool keep);
     bool trying() const  { return beforeTrying != nullptr; }
     bool cutting() const { return trying() && tool == Tool::cuts; }
+    bool aligning() const { return trying() && tool == Tool::align; }
     bool placing() const { return tool == Tool::places; }
     void applyCuts();
     juce::String cutsText() const;
@@ -211,9 +216,11 @@ private:
     PanView places;
     CutView cuts;
     CutPanel cutPanel;
-    enum class Tool { levels, places, cuts } tool = Tool::levels;      // what is being tried
+    AlignTool align;
+    std::optional<std::vector<mixprep::Together>> pairsFound;       // for this song
+    enum class Tool { levels, places, cuts, align } tool = Tool::levels;      // what is being tried
     mixprep::LevelTargets targets;
-    std::unique_ptr<mixprep::Session> beforeTrying;     // while levels, places or cuts are being set
+    std::unique_ptr<mixprep::Session> beforeTrying;     // while levels, places, cuts or moves are being set
     std::vector<mixprep::PolarityProblem> problems;     // the first one is being shown
     bool askingPolarity = false;
     juce::TimedCallback meterFall { [this] { if (! mixer.rest()) meterFall.stopTimer(); } };
@@ -223,7 +230,7 @@ private:
     ReferenceView referenceView { references, follower };
     FinalCheckView finalCheck;
     juce::String markedPoint;   // the one whose stems are marked in the mixer
-    struct Loop { double start = 0, end = 0; bool on = false; } mixLoop;      // kept here while the reference plays
+    struct Loop { double start = 0, end = 0; bool on = false; } mixLoop, loopBefore;      // kept here while the reference plays, or stems are lined up
     juce::File lastReference;
     WaveView wave;
     PlayButton playButton;
@@ -240,7 +247,7 @@ private:
     juce::TextButton stemsButton { "Stems" }, mixerButton { "Mixer" }, checkButton, selectedButton { "Selected" }, songButton { "Song" }, undoButton { "Undo" }, resetButton { "Reset" },
                      confirmButton, renameButton { "Rename" }, groupButton { "Change group" },
                      targetButton { "Change folder" }, showButton { "Open folder" }, exportButton, stopButton { "Stop" },
-                     cutButton { "Cut silence" }, levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" }, busButton { "Add bus" },
+                     cutButton { "Cut silence" }, alignButton { "Align" }, levelsButton { "Set levels" }, panButton { "Set panning" }, polarityButton { "Check polarity" }, monoButton { "Mono" }, originalButton { "Compare original" }, referenceButton { "Reference" }, finalButton { "Final check" }, busButton { "Add bus" },
                      flipButton { "Flip it" }, leaveButton { "Leave it" };
     juce::ProgressBar progressBar { progress };
     juce::TooltipWindow tooltips { this };

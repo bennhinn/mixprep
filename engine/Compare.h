@@ -59,6 +59,9 @@ private:
 SoundMap mapOfFile (const juce::File&, juce::AudioFormatManager&, const std::function<bool()>& shouldStop = {});
 
 //==============================================================================
+/** How far the sound of every stem is moved, in samples of its file. */
+std::vector<int> shiftsInMix (const Session&, bool original = false);
+
 /** What every stem does to each side in the end: its own controls, its bus and the main fader. Muted
     ones have no gain. */
 std::vector<SideGains> gainsInMix (const Session&, bool original = false);
@@ -76,6 +79,7 @@ struct AddingUp
     std::function<bool()> shouldStop;
     std::function<int()> numThreads;        // asked now and then, so it can hold back while something plays
     bool cuts = false;                      // without the silence that is cut from the stems
+    bool shifts = true;                     // with the sound of a stem where it was moved to
 };
 bool addUp (const Session&, const std::vector<SideGains>&, const AddingUp&);
 
@@ -94,6 +98,7 @@ struct MixMeasurement
     };
     std::vector<Stem> stems;            // in the order of the session it was made from; empty maps for silent ones
     std::vector<SideGains> gains;       // when it was measured
+    std::vector<int> shifts;            // and where the sound of each stem was then: StemFile::shift
     SoundMap mix;                       // the stems really added up with those gains
 };
 

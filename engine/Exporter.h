@@ -33,6 +33,7 @@ struct ExportedFile
     float trim = 0;                     // dB, already in the exported audio, which is then 32-bit float
     float width = 1;                    // of a stereo file; also in the audio, and also 32-bit float
     bool flippedLeft = false, flippedRight = false;
+    int shift = 0;                      // samples that its sound moved inside the file; negative = earlier
     std::optional<SideGains> printed;   // everything the mix does to it, when all of that is in the audio
     bool off = false;                   // it can't be heard in the mix, so it isn't printed and has its own folder
     juce::String note;                  // something the user asked for that couldn't be done
@@ -42,7 +43,7 @@ struct ExportedFile
     {
         return parts.empty() ? std::vector<juce::Range<double>> { { 0.0, stem->audio.seconds() } } : parts;
     }
-    bool isExactCopy() const { return ! madeMono && muted.empty() && ! changesLevel(); }
+    bool isExactCopy() const { return ! madeMono && muted.empty() && shift == 0 && ! changesLevel(); }
     bool changesWidth() const { return ! juce::exactlyEqual (width, 1.0f); }
     bool becomesFloat() const { return printed.has_value() || ! juce::exactlyEqual (trim, 0.0f) || changesWidth(); }
     bool changesLevel() const { return becomesFloat() || flippedLeft || flippedRight; }
@@ -81,7 +82,7 @@ juce::File exportFolderIn (const juce::File& parent, const Session&);
     exported before are removed, files with the same names are replaced, and anything else in the
     folder is left alone. If an old file is in use, both exports are kept.
 
-    Every stem keeps its start point and length. Trim, polarity and width go into the exported files;
+    Every stem keeps its start point and length. Trim, polarity, width and where its sound was moved to go into the exported files;
     faders, pan, mutes and clips only into the song file, unless the mix is printed. Then the stems add up to
     the mix, and those that can't be heard in it are left as they are, in a folder "Muted". Files are
     copied byte for byte unless an option or the mix changes them, and every written file is read back

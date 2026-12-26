@@ -78,6 +78,13 @@ void MixFollower::follow (const Session* session, bool isOriginal)
                 wanted[i] = all[k];
                 names[i] = session->files[k].name.cleanName;
             }
+    // A stem that moved is another sum, which no gain can tell.
+    if (auto moves = shiftsInMix (*session, original); moves != shifts)
+    {
+        shifts = std::move (moves);
+        changedAt = juce::Time::getMillisecondCounter();
+        dirty = true;
+    }
     if (! same (wanted, gains))
     {
         gains = std::move (wanted);
@@ -94,7 +101,7 @@ void MixFollower::timerCallback()
         onProgress();
     if (measuring || paths.isEmpty())
         return;
-    if (measurement == nullptr || (! playing && ! same (gains, measurement->gains) && juce::Time::getMillisecondCounter() - changedAt > 1500))
+    if (measurement == nullptr || (! playing && (! same (gains, measurement->gains) || shifts != measurement->shifts) && juce::Time::getMillisecondCounter() - changedAt > 1500))
         measure();
 }
 

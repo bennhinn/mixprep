@@ -1,4 +1,5 @@
 #include "SessionEditor.h"
+#include "Align.h"
 #include "Buses.h"
 #include "Cuts.h"
 #include "Mix.h"
@@ -241,6 +242,8 @@ String editsToJson (const Session& session, bool withMix, bool withView)
                     cut->setProperty ("own", true);
                 o->setProperty ("cut", juce::var (cut));
             }
+            if (s.shift != 0)
+                o->setProperty ("shift", shiftSeconds (s));
             if (withMix && s.instrument.isNotEmpty())
                 o->setProperty ("instrument", s.instrument);
             if (withMix && s.link > 0)
@@ -297,6 +300,14 @@ String editsToJson (const Session& session, bool withMix, bool withView)
             }
         if (views->getProperties().size() > 0)
             root->setProperty ("view", held);
+        if (session.tempo.isKnown())
+        {
+            auto* tempo = new juce::DynamicObject();
+            tempo->setProperty ("bpm", session.tempo.bpm);
+            tempo->setProperty ("beats", session.tempo.beats);
+            tempo->setProperty ("unit", session.tempo.unit);
+            root->setProperty ("tempo", juce::var (tempo));
+        }
     }
     return juce::JSON::toString (juce::var (root));
 }
@@ -349,6 +360,7 @@ bool applyEdits (Session& session, const String& json)
             const bool own = (bool) cut["own"], same = entry["audio"].toString() == audioId (*it);
             it->cut = { true, own || same ? numberFrom (cut["below"], lowestSilence, highestSilence) : suggestSilence (it->audio), own };
         }
+        it->shift = shiftFrom (*it, (double) entry["shift"]);       // microphones stay where they were, also when the audio is another one
         known.push_back (*it);
         files.erase (it);
     }
@@ -380,6 +392,9 @@ bool applyEdits (Session& session, const String& json)
             if (group.isEmpty() || session.groups.contains (group))
                 session.groupViews[group] = { width < narrowestStrip ? 0 : width, (bool) v.value["folded"] };
         }
+    session.tempo = {};
+    if (const auto tempo = root["tempo"]; tempo.isObject())
+        session.tempo = legalTempo ({ (double) tempo["bpm"], (int) tempo["beats"], (int) tempo["unit"] });
     session.fine.clear();
     if (auto* fine = root["fine"].getArray())
         for (auto& id : *fine)

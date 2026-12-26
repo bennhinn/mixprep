@@ -1,4 +1,5 @@
 #include "About.h"
+#include "Align.h"
 #include "AudioFile.h"
 #include "Buses.h"
 #include "Levels.h"
@@ -4243,6 +4244,517 @@ static ScanTests scanTests;
 static BusTests busTests;
 static CutTests cutTests;
 
+struct AlignTests final : ScanTests
+{
+    AlignTests() : ScanTests ("Aligning") {}
+
+    static constexpr int rate = 48000;
+    using Sound = std::vector<float>;
+
+    void runTest() override
+    {
+        findThem();
+        keepThem();
+        playThem();
+        exportThem();
+        drawTheGrid();
+        dir.deleteRecursively();
+    }
+
+    /** Notes or hits that never repeat exactly, with something of the room around them. */
+    Sound play (double hz, double noisy, double seconds, double decay, int seed)
+    {
+        juce::Random r (seed);
+        Sound s ((size_t) (seconds * rate), 0.0f);
+        for (double at = 0.3; at < seconds - 0.5; at += 0.35 + 0.3 * r.nextDouble())
+        {
+            const auto pitch = hz * std::pow (2.0, r.nextInt (8) / 12.0), level = 0.4 + 0.4 * r.nextDouble();
+            for (size_t i = (size_t) (at * rate), k = 0; k < (size_t) (0.4 * rate) && i < s.size(); ++i, ++k)
+            {
+                const auto t = (double) k / rate;
+                double v = 0;
+                for (int h = 1; h < 9; ++h)
+                    v += std::sin (juce::MathConstants<double>::twoPi * pitch * h * t) / h * std::exp (-t * h * 2.0);
+                s[i] += (float) (level * std::exp (-t / decay) * juce::jmin (1.0, t / 0.001) * ((1.0 - noisy) * v + noisy * (2.0 * r.nextDouble() - 1.0)));
+            }
+        }
+        for (auto& v : s)
+            v = 0.35f * v + 0.0002f * (r.nextFloat() - 0.5f);
+        return s;
+    }
+
+    static Signal from (Sound s, int late = 0, float gain = 1.0f, double soft = 0.0, double drive = 0.0)
+    {
+        if (soft > 0)
+        {
+            const auto k = (float) std::exp (-juce::MathConstants<double>::twoPi * soft / rate);
+            float held = 0;
+            for (auto& v : s)
+                v = held = v + k * (held - v);
+        }
+        for (auto& v : s)
+            v = gain * (drive > 0 ? (float) (std::tanh (drive * v) / drive) : v);
+        return [s = std::move (s), late] (int, int i) { return i >= late && i - late < (int) s.size() ? s[(size_t) (i - late)] : 0.0f; };
+    }
+
+    const Together* pairOf (const std::vector<Together>& all, const String& moves)
+    {
+        for (auto& t : all)
+            if (t.moves == moves)
+                return &t;
+        return nullptr;
+    }
+
+    void findThem()
+    {
+        beginTest ("Finding stems that recorded the same");
+        fresh();
+        const int length = 12 * rate;
+        const auto bass = play (55, 0.02, 12, 0.3, 1), kick = play (50, 0.1, 12, 0.08, 2), snare = play (190, 0.6, 12, 0.07, 3), keys = play (330, 0.0, 12, 0.5, 4),
+                   guitar = play (110, 0.05, 12, 0.5, 5), other = play (110, 0.05, 12, 0.5, 6);
+        write ("Bass DI.wav", 1, length, from (bass));
+        write ("Bass Amp.wav", 1, length, from (bass, 197, 0.8f, 2500, 4.0));
+        write ("Kick In.wav", 1, length, from (kick));
+        write ("Kick Out.wav", 2, length, from (kick, 68, 0.6f, 1500));
+        write ("Snare Top.wav", 1, length, from (snare));
+        write ("Snare Bottom.wav", 1, length, from (snare, 29, -0.5f));
+        write ("Gtr Rhythm L.wav", 1, length, from (guitar));
+        write ("Gtr Rhythm R.wav", 1, length, from (guitar, 40));         // two sides are meant to be different
+        write ("Gtr Lead.wav", 1, length, from (other));
+        write ("Keys.wav", 1, length, from (keys));
+        write ("Vox.wav", 1, length, [] (int, int) { return 0.0f; });
+        write ("Vox Double.wav", 1, length, from (play (220, 0.1, 12, 0.3, 7)));
+        dir.getChildFile ("Broken Vox.wav").replaceWithText ("nope");
+        auto s = scan();
+        double progress = 0;
+        Searching how;
+        how.onProgress = [&] (double p) { expect (p >= progress && p <= 1.0001); progress = p; };
+        const auto found = findTogether (s, how);
+        juce::StringArray names;
+        for (auto& t : found)
+            names.add (t.moves + "<" + t.stays);
+        names.sort (false);
+        expectEquals (names.joinIntoString (" "), String ("Bass Amp.wav<Bass DI.wav Kick Out.wav<Kick In.wav Snare Bottom.wav<Snare Top.wav"));
+        expect (progress > 0.99);
+        const auto check = [&] (const String& moves, int samples, double exact, bool upsideDown, float least)
+        {
+            const auto* t = pairOf (found, moves);
+            if (t == nullptr)
+                return;
+            expectWithinAbsoluteError (t->delay * rate, (double) samples, exact, moves);
+            expect (t->flip == upsideDown && t->clear && ! t->distant, moves);
+            auto &a = find (s, t->stays), &b = find (s, moves);
+            const auto before = fitNow (*t, a, b);
+            b.shift = shiftToFit (*t, a, b);
+            expectWithinAbsoluteError (b.shift, -samples, (int) exact + 1);
+            expect (std::abs (distanceNow (*t, a, b)) < 0.6 / rate, String (distanceNow (*t, a, b)));
+            expect (needsFlip (*t, a, b) == upsideDown);
+            if (upsideDown)
+                flip (b);
+            expect (! needsFlip (*t, a, b) && b.mix.flipRight == (upsideDown && b.audio.channels == 2));
+            expect (fitNow (*t, a, b) > least && fitNow (*t, a, b) > before + 0.1f, moves + ": " + String (before) + " to " + String (fitNow (*t, a, b)));
+            // Moving both changes nothing.
+            const auto now = fitNow (*t, a, b);
+            a.shift += 50;
+            b.shift += 50;
+            expectWithinAbsoluteError (fitNow (*t, a, b), now, 0.001f);
+            // There is a hit in the stem that stays, right after its moment.
+            const auto sound = values (a.file);
+            const auto at = (int) (t->moment * rate);
+            expect (at > 0 && at < length && sound.getMagnitude (0, at, 480) > 20.0f * sound.getMagnitude (0, juce::jmax (0, at - 480), 432), moves + " has its hit at " + String (t->moment));
+        };
+        check ("Bass Amp.wav", 197, 12, false, 0.7f);           // the filter turns the sound a little too
+        check ("Kick Out.wav", 68, 6, false, 0.8f);
+        check ("Snare Bottom.wav", 29, 1, true, 0.95f);
+
+        beginTest ("Stopping, and any two stems");
+        expect (findTogether (s, { {}, [] { return true; }, {} }).empty());
+        s = scan();
+        const auto &di = find (s, "Bass DI.wav"), &amp = find (s, "Bass Amp.wav");
+        expect (! compareStems (di, amp, [] { return true; }).has_value());
+        const auto there = compareStems (di, amp), back = compareStems (amp, di);
+        expect (there.has_value() && back.has_value());
+        if (there && back)
+        {
+            expectWithinAbsoluteError (there->delay, 197.0 / rate, 0.0003);
+            expectWithinAbsoluteError (back->delay, -there->delay, 0.0001);
+            expect (there->stays == "Bass DI.wav" && there->moves == "Bass Amp.wav");
+        }
+        if (there)
+        {
+            const auto turned = turnedAround (*there);
+            expect (turned.stays == there->moves && turned.moves == there->stays && juce::exactlyEqual (turned.delay, -there->delay));
+            expectWithinAbsoluteError (fitNow (turned, amp, di), fitNow (*there, di, amp), 0.0001f);
+            expectWithinAbsoluteError (turned.likeness.at (turned.delay), there->likeness.at (there->delay), 0.0001f);
+        }
+        expect (! compareStems (di, find (s, "Vox.wav")).has_value() && ! compareStems (find (s, "Broken Vox.wav"), di).has_value());
+        if (const auto none = compareStems (di, find (s, "Keys.wav")))
+            expect (! none->clear && std::abs (none->likeness.at (none->delay)) < 0.35f);
+        else
+            expect (false);
+
+        beginTest ("Stems with different rates, and the one that comes first stays");
+        fresh();
+        write ("Snare Top.wav", 1, length, from (snare, 100));
+        write ("Snare Bottom.wav", 1, length * 2, [f = from (snare)] (int c, int i) { return i % 2 == 0 ? f (c, i / 2) : 0.5f * (f (c, i / 2) + f (c, i / 2 + 1)); }, 2.0 * rate);
+        s = scan();
+        const auto two = findTogether (s);
+        expect (two.size() == 1 && two[0].stays == "Snare Bottom.wav");
+        if (two.size() == 1)
+            expectWithinAbsoluteError (two[0].delay, 100.0 / rate, 0.00003);
+    }
+
+    static juce::AudioBuffer<float> values (const File& f)     { return CutTests::values (f); }
+
+    void keepThem()
+    {
+        beginTest ("Moves and the tempo are kept with the song");
+        fresh();
+        write ("Kick In.wav", 1, rate * 3, sine (60, 0.4));
+        write ("Kick Out.wav", 1, rate * 3, sine (60, 0.3));
+        auto s = scan();
+        const auto as = editsToJson (s);
+        expect (! as.contains ("shift") && ! as.contains ("tempo"));
+        find (s, "Kick Out.wav").shift = -68;
+        const auto moved = editsToJson (s);
+        expect (moved != as && editsToJson (s, false) == moved);
+        s.tempo = { 96.5, 6, 8 };
+        expect (editsToJson (s) == moved, "the tempo isn't a step to undo");
+        const auto all = editsToJson (s, true, true);
+
+        auto again = scan();
+        expect (applyEdits (again, all) && again.tempo == s.tempo && find (again, "Kick Out.wav").shift == -68 && find (again, "Kick In.wav").shift == 0);
+        expect (applyEdits (again, moved) && ! again.tempo.isKnown() && find (again, "Kick Out.wav").shift == -68);
+
+        // The same recording at another rate moves by the same time.
+        write ("Kick Out.wav", 1, rate * 6, sine (60, 0.3, 2.0 * rate), 2.0 * rate);
+        again = scan();
+        applyEdits (again, all);
+        expectEquals (find (again, "Kick Out.wav").shift, -136);
+
+        for (auto* odd : { "{\"stems\":[{\"file\":\"Kick In.wav\",\"shift\":1e30}],\"tempo\":{\"bpm\":1e9,\"beats\":4,\"unit\":4}}", "{\"stems\":[{\"file\":\"Kick In.wav\",\"shift\":\"x\"}],\"tempo\":{\"bpm\":-5}}",
+                           "{\"stems\":[{\"file\":\"Kick In.wav\",\"shift\":[-3]}],\"tempo\":7}", "{\"stems\":[{\"file\":\"Kick In.wav\",\"shift\":-1e30}],\"tempo\":{\"bpm\":120,\"beats\":900,\"unit\":3}}" })
+        {
+            again = scan();
+            applyEdits (again, odd);
+            const auto& f = find (again, "Kick In.wav");
+            expect (std::abs (f.shift) <= mostShiftOf (f) && (! again.tempo.isKnown() || again.tempo == Tempo { 120, 4, 4 }), odd);
+        }
+
+        juce::TemporaryFile songs;
+        const SongMemory memory (songs.getFile());
+        again = scan();
+        again.tempo = { 101, 3, 4 };
+        expect (memory.save (again, false));
+        auto next = scan();
+        memory.open (next, {});
+        expect (next.tempo == again.tempo, "also when nothing else was changed");
+        songs.getFile().deleteRecursively();
+
+        beginTest ("What moves, and what a move pushes out");
+        auto& f = find (s, "Kick In.wav");
+        expect (juce::exactlyEqual (lostBy (f, 0), 0.0f) && lostBy (f, -400) > 0.2f && lostBy (f, 400) > 0.2f);
+        fresh();
+        write ("Quiet ends.wav", 1, rate * 3, [] (int, int i) { return i > rate / 2 && i < rate * 2 ? 0.5f * std::sin ((float) i * 0.05f) : 0.0f; });
+        s = scan();
+        expect (lostBy (s.files[0], -4000) < audibleLoss && lostBy (s.files[0], 4000) < audibleLoss);
+        s.files[0].parts = { { 0.0, 0.5 }, { 1.0, 2.0 }, { 2.5, 3.0 } };
+        s.files[0].shift = -4800;
+        expectEquals (CutTests::text (partsInSong (s.files[0])), String ("0.00-0.40 0.90-1.90 2.40-3.00"));
+        s.files[0].shift = 4800;
+        expectEquals (CutTests::text (partsInSong (s.files[0])), String ("0.00-0.60 1.10-2.10 2.60-3.00"));
+        expectEquals (shiftText (-68, 48000), String ("1.42 ms earlier"));
+        expectEquals (shiftText (441, 44100), String ("10.00 ms later"));
+
+        beginTest ("The polarity check hears stems where they are");
+        fresh();
+        const auto kick = play (50, 0.1, 8, 0.1, 9);
+        write ("Kick In.wav", 1, rate * 8, from (kick));
+        write ("Kick Out.wav", 1, rate * 8, from (kick, 400, 0.9f));        // about half a wave late
+        s = scan();
+        const auto problems = findPolarityProblems (s);
+        for (auto& p : s.files)
+            if (p.relativePath == "Kick Out.wav")
+                p.shift = -400;
+        expect (problems.size() == 1 && findPolarityProblems (s).empty(), String ((int) problems.size()));
+    }
+
+    void playThem()
+    {
+        beginTest ("The move is heard");
+        for (const double fileRate : { 48000.0, 44100.0 })
+        {
+            fresh();
+            // A slow tone, so that a place can be read from it at any rate, and one that says when.
+            const auto value = [fileRate] (double seconds, int) { return seconds < 0 || seconds > 4.0 ? 0.0 : 0.4 * std::sin (seconds * 700.0) + 0.2 * std::sin (seconds * 3111.0); };
+            const auto length = (int) (4 * fileRate);
+            write ("Moves.wav", 1, length, [&] (int, int i) { return (float) value (i / fileRate, 0); }, fileRate, 32);
+            const auto file = dir.getChildFile ("Moves.wav");
+            SongMixer mixer;
+            mixer.prepareToPlay (512, rate);
+            juce::AudioBuffer<float> block (2, 512);
+            const auto set = [&] (int shift, Parts parts = {}) { mixer.setStems ({ { file, 4.0, true, 1, 1, 0, 0, 0, false, std::move (parts), false, shift } }); };
+            /** The largest difference from the sound at that shift. */
+            const auto play = [&] (int blocks, int shift, int skip, double until = 4.0)
+            {
+                double most = 0;
+                int samples = 0;
+                for (int done = 0, tries = 0; done < blocks && tries < 20000; ++tries)
+                {
+                    const auto place = (juce::int64) std::llround (mixer.getPosition() * rate);
+                    nextBlock (mixer, block);
+                    if ((juce::int64) std::llround (mixer.getPosition() * rate) == place)
+                    {
+                        juce::Thread::sleep (1);
+                        continue;
+                    }
+                    ++done;
+                    for (int i = 0; i < 512; ++i)
+                        if (const auto t = (double) (place + i) / rate; ++samples > skip && t < until - 0.03 && t > 0.03)
+                            most = juce::jmax (most, std::abs (block.getSample (0, i) - value (t - shift / fileRate, 0)));
+                }
+                return most;
+            };
+            for (const int shift : { 0, -68, 197, -4000, 4000 })
+            {
+                set (shift);
+                mixer.setPosition (0);
+                mixer.start();
+                expect (play (60, shift, 600) < 0.002, "moved by " + String (shift) + " at " + String (fileRate));
+                mixer.stop();
+                mixer.setPosition (1.5);
+                mixer.start();
+                expect (play (30, shift, 600) < 0.002, "after a jump, moved by " + String (shift));
+                mixer.stop();
+            }
+
+            // While it plays it blends over to the new place, without a hole or a click.
+            set (0);
+            mixer.setPosition (0.5);
+            mixer.start();
+            play (20, 0, 600);
+            float last = block.getSample (0, 511), steepest = 0, quietest = 1;
+            for (int n = 0; n < 60; ++n)
+            {
+                if (n % 6 == 3)
+                    set (n % 12 == 3 ? -300 : 200);
+                nextBlock (mixer, block);
+                quietest = juce::jmin (quietest, block.getMagnitude (0, 512));
+                for (int i = 0; i < 512; ++i)
+                {
+                    steepest = juce::jmax (steepest, std::abs (block.getSample (0, i) - last));
+                    last = block.getSample (0, i);
+                }
+            }
+            expect (steepest < 0.03f && quietest > 0.1f, String (steepest) + ", " + String (quietest));
+            set (-68);
+            expect (play (60, -68, 512 * 40) < 0.002, "after many changes");
+
+            // Around a loop, and cut.
+            mixer.setLoop (1.0, 1.5, true);
+            mixer.setPosition (1.0);
+            set (-68, { { 0.5, 1.2 } });
+            double wrong = 0;
+            int heard = 0;
+            for (int n = 0; n < 200; ++n)
+            {
+                const auto place = mixer.getPosition();
+                nextBlock (mixer, block);
+                if (n < 80 || place > 1.45 || place < 1.02)
+                    continue;
+                for (int i = 0; i < 512; ++i)
+                    if (const auto t = place + (double) i / rate; t < 1.19 || t > 1.22)
+                    {
+                        wrong = juce::jmax (wrong, std::abs (block.getSample (0, i) - (t < 1.2 ? value (t + 68 / fileRate, 0) : 0.0)));
+                        heard += t < 1.2;
+                    }
+            }
+            expect (wrong < 0.002 && heard > 5000, String (wrong) + ", " + String (heard));
+            mixer.setLoop (0, 0, false);
+            mixer.stop();
+        }
+    }
+
+    void exportThem()
+    {
+        beginTest ("The move goes into the export, and nothing else changes");
+        fresh();
+        juce::TemporaryFile outTemp;
+        const auto out = outTemp.getFile();
+        const auto number = [] (int c, int i) { return (float) (((i * 7919 + c * 311) % 20011) - 10005) / 20011.0f * 0.6f; };
+        constexpr int length = rate * 2 + 333;
+        write ("Kick In.wav", 1, length, number);
+        write ("Kick Out.wav", 2, length, number);
+        write ("Snare.wav", 1, length, number, rate, 32);
+        write ("Tom.wav", 1, length, number, 44100, 16);
+        write ("Bass.wav", 1, length, [&] (int c, int i) { return i > 24000 && i < 48000 ? number (c, i) : 0.0f; });
+        auto s = scan();
+        find (s, "Kick Out.wav").shift = -68;
+        find (s, "Snare.wav").shift = 197;
+        find (s, "Tom.wav").shift = -4000;
+        find (s, "Bass.wav").shift = -480;
+        s.tempo = { 96.5, 3, 4 };
+        ExportOptions options;
+        options.songFile = options.roughMix = true;
+        auto r = exportSession (s, out, options);
+        expect (r.succeeded(), r.error + r.songFileError + r.roughMixError);
+        const auto compare = [&] (float gain, const String& only = {})
+        {
+            for (auto& f : r.files)
+            {
+                const auto before = values (f.stem->file), after = values (out.getChildFile (f.fileName));
+                expect (after.getNumSamples() == before.getNumSamples() && after.getNumChannels() == before.getNumChannels(), f.fileName);
+                expect (f.shift == f.stem->shift && f.isExactCopy() == (f.stem->shift == 0 && juce::exactlyEqual (gain, 1.0f)), f.fileName);
+                if (only.isNotEmpty() && f.stem->relativePath != only)
+                    continue;
+                int wrong = 0;
+                for (int c = 0; c < before.getNumChannels(); ++c)
+                    for (int i = 0; i < before.getNumSamples(); ++i)
+                    {
+                        const auto k = i - f.stem->shift;
+                        const auto wanted = k >= 0 && k < before.getNumSamples() ? before.getSample (c, k) * gain : 0.0f;
+                        wrong += juce::exactlyEqual (gain, 1.0f) ? ! juce::exactlyEqual (wanted, after.getSample (c, i)) : std::abs (wanted - after.getSample (c, i)) > 1.0e-6f;
+                    }
+                expectEquals (wrong, 0, f.fileName);
+            }
+        };
+        compare (1.0f);
+        const auto report = out.getChildFile ("MixPrep report.txt").loadFileAsString();
+        expect (report.contains ("1.42 ms earlier") && report.contains ("4.10 ms later"), report);
+
+        // The rough mix is the sum of the stems as they were exported.
+        {
+            juce::AudioBuffer<float> sum (2, length);
+            sum.clear();
+            for (auto& f : r.files)
+                if (f.stem->audio.sampleRate == rate)
+                {
+                    const auto stem = values (out.getChildFile (f.fileName));
+                    for (int c = 0; c < 2; ++c)
+                        sum.addFrom (c, 0, stem, juce::jmin (c, stem.getNumChannels() - 1), 0, length);
+                }
+            find (s, "Tom.wav").mix.mute = true;
+            const auto second = exportSession (s, out, options);
+            const auto rough = values (second.roughMix);
+            double most = 0;
+            const auto gain = rough.getRMSLevel (0, 0, length) / sum.getRMSLevel (0, 0, length);        // it may be turned down
+            for (int i = 0; i < length; ++i)
+                most = juce::jmax (most, (double) std::abs (rough.getSample (0, i) - gain * sum.getSample (0, i)));
+            expect (most < 0.001, String (most) + " with " + String (gain));
+            find (s, "Tom.wav").mix.mute = false;
+        }
+
+        beginTest ("The tempo goes into the song files");
+        const auto projectOf = [] (const File& songFile)
+        {
+            juce::ZipFile zip (songFile);
+            std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (*zip.getEntry ("project.xml")));
+            return in->readEntireStreamAsString();
+        };
+        r = exportSession (s, out, options);
+        auto xml = juce::parseXML (projectOf (r.songFile));
+        const auto* transport = xml->getChildByName ("Transport");
+        expect (transport->getChildByName ("Tempo")->getStringAttribute ("value") == "96.5" && transport->getChildByName ("TimeSignature")->getIntAttribute ("numerator") == 3
+                && transport->getChildByName ("TimeSignature")->getIntAttribute ("denominator") == 4);
+        ExportOptions reaper;
+        reaper.reaperFile = true;
+        r = exportSession (s, out, reaper);
+        expect (r.songFile.loadFileAsString().contains ("  TEMPO 96.5 3 4\r\n"));
+        s.tempo = {};
+        r = exportSession (s, out, reaper);
+        expect (r.songFile.loadFileAsString().contains ("  TEMPO 120 4 4\r\n"));
+        r = exportSession (s, out, options);
+        expect (projectOf (r.songFile).contains ("value=\"120\""));
+
+        beginTest ("A move together with a trim, a cut or silenced gaps");
+        for (auto& f : s.files)
+            f.mix.trim = -6.0f;
+        r = exportSession (s, out, options);
+        compare (juce::Decibels::decibelsToGain (-6.0f));
+        for (auto& f : s.files)
+            f.mix.trim = 0;
+        auto& bass = find (s, "Bass.wav");
+        bass.cut = { true, -50, true };
+        bass.parts = { { 0.45, 1.05 } };
+        options.cuts = true;
+        r = exportSession (s, out, options);
+        for (auto& f : r.files)
+            if (f.stem->relativePath == "Bass.wav")
+                expectEquals (CutTests::text (f.parts), String ("0.44-1.04"));
+        ExportOptions stems;
+        stems.cuts = true;
+        r = exportSession (s, out, stems);
+        compare (1.0f, "Bass.wav");         // there was silence already
+
+        beginTest ("Playing the export is the same as playing the song");
+        mixIsTheSame (s, out);
+    }
+
+    /** Measured, the exported stems add up to what the song says. */
+    void mixIsTheSame (Session& s, const File& out)
+    {
+        for (auto& f : s.files)
+            f.cut = {}, f.parts.clear();
+        const auto r = exportSession (s, out, {});
+        expect (r.succeeded());
+        const auto inside = measureMix (s).mix, outside = measureMix (scanFolder (out, NamingRules::builtIn())).mix;
+        expect (! inside.moments.empty() && inside.moments.size() == outside.moments.size());
+        for (size_t i = 0; i < juce::jmin (inside.moments.size(), outside.moments.size()); ++i)
+        {
+            const auto a = inside.moments[i].power[SoundMap::loudness].sum(), b = outside.moments[i].power[SoundMap::loudness].sum();
+            expect (std::abs (a - b) < 0.002f * (a + b) + 1.0e-9f, String (a) + " and " + String (b));
+        }
+    }
+
+    void drawTheGrid()
+    {
+        beginTest ("The grid");
+        const auto texts = [] (juce::Range<double> seen, double pixels, const Tempo* tempo)
+        {
+            juce::StringArray all;
+            for (auto& l : gridFor (seen, pixels, tempo))
+                if (l.text.isNotEmpty())
+                    all.add (l.text);
+            return all.joinIntoString (" ");
+        };
+        const Tempo usual { 96, 4, 4 }, waltz { 120, 3, 4 }, eights { 120, 6, 8 };
+        expectEquals (texts ({ 22.5, 30.0 }, 660, &usual), String ("10 11 12 13"));
+        expectEquals (texts ({ 22.5, 25.0 }, 660, &usual), String ("10 10.2 10.3 10.4 11"));
+        expectEquals (texts ({ 0, 6 }, 700, &waltz), String ("1 2 3 4 5").replace ("5", "5"));
+        expectEquals (texts ({ 0, 3 }, 200, &eights), String ("1 2 3"));
+        expectEquals (texts ({ 0, 90 }, 660, nullptr), String ("0:00 0:10 0:20 0:30 0:40 0:50 1:00 1:10 1:20 1:30"));
+        expectEquals (texts ({ 59.5, 61.0 }, 300, nullptr), String ("0:59.5 1:00.0 1:00.5 1:01.0"));
+        expectEquals (texts ({ 25.0, 25.02 }, 700, nullptr).upToFirstOccurrenceOf (" ", false, false), String ("0:25.000"));
+        for (const auto* tempo : { static_cast<const Tempo*> (nullptr), &usual, &waltz, &eights })
+            for (double length = 0.0005; length < 8000; length *= 1.37)
+                for (const double pixels : { 200.0, 700.0, 2500.0 })
+                {
+                    const auto lines = gridFor ({ 3.0, 3.0 + length }, pixels, tempo);
+                    double last = -1.0e9, lastText = -1.0e9, nearest = 1.0e9, nearestText = 1.0e9;
+                    for (auto& l : lines)
+                    {
+                        const auto x = (l.seconds - 3.0) / length * pixels;
+                        nearest = juce::jmin (nearest, x - last);
+                        last = x;
+                        if (l.text.isNotEmpty())
+                        {
+                            nearestText = juce::jmin (nearestText, x - lastText);
+                            lastText = x;
+                        }
+                    }
+                    expect (nearest > 8 && nearestText > 60 && lines.size() < 400, String (length) + " s on " + String (pixels) + ": " + String (nearest) + ", " + String (nearestText));
+                }
+        expect (gridFor ({ 1, 1 }, 500, nullptr).empty() && gridFor ({ 0, 1 }, 0, &usual).empty());
+
+        beginTest ("The tempo");
+        expect (juce::exactlyEqual (tempoFromTaps ({ 0, 0.62, 1.26, 1.87, 2.5 }), 96.0) && juce::exactlyEqual (tempoFromTaps ({ 0, 0.5, 1 }), 0.0)
+                && juce::exactlyEqual (tempoFromTaps ({ 0, 0.001, 0.002, 0.003 }), 0.0) && juce::exactlyEqual (tempoFromTaps ({ 1, 1, 1, 1 }), 0.0));
+        expect (tempoText (96) == "96" && tempoText (96.5) == "96.5" && tempoText (100) == "100" && tempoText (127.123) == "127.12");
+        expect (! legalTempo ({ 5, 4, 4 }).isKnown() && ! legalTempo ({ std::nan (""), 4, 4 }).isKnown() && legalTempo ({ 100, 7, 8 }) == Tempo { 100, 7, 8 } && legalTempo ({ 100, 0, 7 }) == Tempo { 100, 4, 4 });
+    }
+};
+static AlignTests alignTests;
+
 //==============================================================================
 /** How far a DAW is with a song, from what can be seen from outside. */
 struct LoadingTests final : juce::UnitTest
@@ -4514,7 +5026,7 @@ int main (int argc, char* argv[])
     }
     ConsoleRunner runner;
     runner.setAssertOnFailure (false);
-    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &busTests, &cutTests, &loadingTests, &songTests, &outputTests };
+    juce::Array<juce::UnitTest*> tests { &aboutTests, &nameTests, &scanTests, &busTests, &cutTests, &alignTests, &loadingTests, &songTests, &outputTests };
     if (argc > 1)           // only these, such as "Cutting"
         tests.removeIf ([&] (auto* t) { return ! juce::StringArray (argv + 1, argc - 1).contains (t->getName()); });
     if (argc > 1 && tests.size() != argc - 1)

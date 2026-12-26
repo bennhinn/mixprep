@@ -142,7 +142,7 @@ void PlaybackSource::getNextAudioBlock (const juce::AudioSourceChannelInfo& info
     input.setSize (channels, needed, false, false, true);
     input.clear();
     expectToRead (*reader, needed);
-    reader->read (&input, 0, needed, first, true, true);
+    reader->read (&input, 0, needed, first - shift, true, true);
 
     for (int ch = 0; ch < channels; ++ch)
     {

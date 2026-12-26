@@ -43,7 +43,7 @@ namespace
 
 bool ExportView::Song::operator== (const Song& o) const
 {
-    return name == o.name && fakeStereo == o.fakeStereo && cutStems == o.cutStems && clips == o.clips && folder == o.folder && replaces == o.replaces
+    return name == o.name && fakeStereo == o.fakeStereo && moved == o.moved && cutStems == o.cutStems && clips == o.clips && folder == o.folder && replaces == o.replaces
            && std::equal (stems.begin(), stems.end(), o.stems.begin(), o.stems.end(), [] (auto& a, auto& b) { return a.colour == b.colour && juce::exactlyEqual (a.seconds, b.seconds); });
 }
 
@@ -368,14 +368,15 @@ std::vector<ExportView::Row> ExportView::rows() const
     const auto& d = daw();
     const bool print = options.printMix;
     const String byHand = options.mixSheet ? String ("On the mix sheet, to set by hand") : "You set them by hand in " + d.inText();
+    const String inAudio = song.moved == 0 ? String ("In the audio, so your plug-ins get the right level") : "In the audio, with the " + count (song.moved, "stem") + " you lined up";
     if (d.takesSong())
         return { { State::yes, "Names, starts, lengths", "Exactly as they are now" },
-                 { State::yes, "Trims, polarity, width", "In the audio, so your plug-ins get the right level" },
+                 { State::yes, "Trims, polarity, width", inAudio },
                  { State::yes, "Folders and colours", "As folder tracks" },
                  { State::yes, "Group buses", "Every folder plays through its own bus" },
                  { State::yes, "Faders, pan, mutes", "Where your mixer has them now" } };
     return { { State::yes, "Names, starts, lengths", "Exactly as they are now" },
-             { print ? State::partly : State::yes, "Trims, polarity, width", print ? "In the audio, but so are the faders" : "In the audio, so your plug-ins get the right level" },
+             { print ? State::partly : State::yes, "Trims, polarity, width", print ? String ("In the audio, but so are the faders") : inAudio },
              { State::partly, "Folders", "On your drive, but not as tracks in the song" },
              { State::no, "Group buses", "You make those in " + d.inText() },
              { print ? State::yes : State::no, "Faders, pan, mutes", print ? String ("In the audio, so you hear your mix right away") : byHand } };

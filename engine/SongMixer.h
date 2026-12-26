@@ -30,6 +30,7 @@ public:
         bool standby = false;           // not part of what plays, only kept ready so it can start at once
         Parts parts {};                 // only these are heard; none = all of it
         bool onlyGaps = false;          // the other way around: only what isn't in a part
+        int shift = 0;                  // moves the sound, in samples of the file; negative = earlier. The parts stay where they are
     };
 
     /** What went through since the last time this was asked. */
@@ -52,7 +53,8 @@ public:
     explicit SongMixer (Opener = {});
     ~SongMixer() override;
 
-    /** Files that were there already keep playing without a break. The ones on standby come last. */
+    /** Files that were there already keep playing without a break. The ones on standby come last. One that moves
+        is heard where it was until it can be heard where it goes, and blends over. */
     void setStems (const std::vector<Stem>&);
     struct BusGain
     {

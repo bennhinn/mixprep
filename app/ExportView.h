@@ -18,7 +18,7 @@ public:
         struct Stem { juce::Colour colour; double seconds = 0; };
         juce::String name;
         std::vector<Stem> stems;        // that can be exported
-        int fakeStereo = 0;
+        int fakeStereo = 0, moved = 0;  // moved = lined up with another stem
         int cutStems = 0, clips = 0;    // what is left when the silence is cut
         juce::File folder;              // to export to
         bool replaces = false;          // there is an export already

@@ -43,7 +43,9 @@ namespace
                          { "Drag", "Reorder, or change group" },
                          { "Ctrl+Click", "Select one more" },
                          { "Shift+Click", "Select all in between" },
-                         { "Right-click", "Names, colours, groups and buses" } } }
+                         { "Right-click", "Names, colours, groups and buses" },
+                         { "left right", "Move a sound by one sample, in Align" },
+                         { "Ctrl+Wheel", "Zoom, in Align" } } }
         };
         return all;
     }

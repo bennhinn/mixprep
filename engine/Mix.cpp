@@ -94,10 +94,13 @@ namespace
         constexpr int blockSize = 65536;
         juce::AudioBuffer<float> block (juce::jmax (1, (int) reader->numChannels), blockSize);
         const int sides = juce::jmin (2, block.getNumChannels());
+        // Where its sound is now, and only as far as the file goes.
+        const auto length = reader->lengthInSamples;
+        const auto from = juce::jmax ((juce::int64) 0, (juce::int64) -s.shift), to = juce::jmin (length, length - s.shift);
         const float signs[] = { s.mix.flipLeft ? -1.0f : 1.0f, s.mix.flipRight ? -1.0f : 1.0f };
-        for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += blockSize)
+        for (auto pos = from; pos < to; pos += blockSize)
         {
-            const auto n = (int) juce::jmin ((juce::int64) blockSize, reader->lengthInSamples - pos);
+            const auto n = (int) juce::jmin ((juce::int64) blockSize, to - pos);
             if ((shouldStop && shouldStop()) || ! reader->read (block.getArrayOfWritePointers(), block.getNumChannels(), pos, n))
                 return {};
             for (int ch = 0; ch < sides; ++ch)
@@ -105,7 +108,7 @@ namespace
                 const auto* data = block.getReadPointer (ch);
                 for (int i = 0; i < n; ++i)
                     if (std::isfinite (data[i]))
-                        out[(size_t) ((double) (pos + i) / step)] += data[i] * signs[ch];
+                        out[(size_t) ((double) (pos + i + s.shift) / step)] += data[i] * signs[ch];
             }
         }
         return out;

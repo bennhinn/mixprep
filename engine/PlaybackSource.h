@@ -34,6 +34,9 @@ public:
     void releaseResources() override {}
     void getNextAudioBlock (const juce::AudioSourceChannelInfo&) override;
 
+    /** Moves the sound by this many samples of the file; negative = earlier. The length stays, so what goes past an end is gone. */
+    void setShift (int samples)                             { shift = samples; }
+
     void setNextReadPosition (juce::int64 p) override       { position = p; }
     juce::int64 getNextReadPosition() const override        { return position; }
     juce::int64 getTotalLength() const override;
@@ -46,6 +49,7 @@ private:
     std::shared_ptr<const RateConverter> converter;     // null when the rates are the same
     juce::AudioBuffer<float> input;
     juce::int64 position = 0;
+    int shift = 0;
 };
 
 } // namespace mixprep
