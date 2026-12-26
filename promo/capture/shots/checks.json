@@ -1,0 +1,58 @@
+[
+  {
+    "name": "Level into plug-ins",
+    "value": "Right",
+    "state": 0,
+    "text": "Every stem is within 6 dB of the usual level for its kind, so compressors, EQs and amp sims get what they expect.",
+    "points": ""
+  },
+  {
+    "name": "Room on Main",
+    "value": "6.6 dB left",
+    "state": 0,
+    "text": "The highest peak stays 6.6 dB below the top. That leaves room for what your plug-ins add.",
+    "points": ""
+  },
+  {
+    "name": "Lead vocal",
+    "value": "Clear",
+    "state": 0,
+    "text": "Lead Vocal is about as loud as everything else together, and it never drops far below that. That is a good start.",
+    "points": ""
+  },
+  {
+    "name": "Buried stems",
+    "value": "None",
+    "state": 0,
+    "text": "Every stem comes through somewhere. None is far below the others all the time.",
+    "points": ""
+  },
+  {
+    "name": "Kick and bass",
+    "value": "Even",
+    "state": 0,
+    "text": "Below 120 Hz neither covers the other: on average they are equally strong.",
+    "points": ""
+  },
+  {
+    "name": "In mono",
+    "value": "Holds",
+    "state": 0,
+    "text": "In mono the mix gets 0.4 dB quieter, which is normal, and no stem disappears.",
+    "points": ""
+  },
+  {
+    "name": "Left and right",
+    "value": "Even",
+    "state": 0,
+    "text": "Both sides are equally loud over the whole song.",
+    "points": ""
+  },
+  {
+    "name": "Loose ends",
+    "value": "None",
+    "state": 0,
+    "text": "No stem is muted, silent, clipped or broken, and none is in here twice.",
+    "points": ""
+  }
+]

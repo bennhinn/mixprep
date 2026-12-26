@@ -1,0 +1,113 @@
+name: Promo film
+
+# Renders the film in promo/ on many machines at once. Starts with the button on the Actions page once this
+# file is on main, and on other branches when promo/render.json changes.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: [promo/render.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      width: ${{ steps.plan.outputs.width }}
+      samples: ${{ steps.plan.outputs.samples }}
+      machines: ${{ steps.plan.outputs.machines }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: python3 promo/film/split.py plan promo/render.json | tee -a "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false   # so that only a part that failed has to run again
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env:
+      WIDTH: ${{ needs.plan.outputs.width }}
+      SAMPLES: ${{ needs.plan.outputs.samples }}
+      MACHINES: ${{ needs.plan.outputs.machines }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: promo/requirements.txt
+      - name: Blender
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libxfixes3 libxxf86vm1
+          pip install -q -r promo/requirements.txt
+      - name: Render
+        working-directory: promo/film
+        run: |
+          set -o pipefail
+          python seq.py frames "$WIDTH" "$SAMPLES" 1 0 $(python split.py "$PART" "$MACHINES") | grep --line-buffered -E "^T |^DONE|Error"
+          python pack.py frames packed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.part }}
+          path: promo/film/packed
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  film:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg
+          grep -v "^bpy" promo/requirements.txt > tools.txt
+          pip install -q -r tools.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: promo/film/final
+      - name: Look for missing and broken frames
+        working-directory: promo/film
+        run: |
+          python split.py check final
+          python check_frames.py final
+      - name: Sound
+        working-directory: promo/music
+        run: |
+          python stems.py "Midnight Run" mix.npy
+          python mixdown.py
+      - name: Picture and sound together
+        working-directory: promo/film
+        run: |
+          python assemble.py final MixPrep-promo.mp4 1920 1080
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact MixPrep-promo.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MixPrep-promo
+          path: promo/film/MixPrep-promo.mp4
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error

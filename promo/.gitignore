@@ -1,0 +1,19 @@
+# Made by the scripts
+__pycache__/
+capture/build/
+capture/home/
+capture/shots/*
+!capture/shots/list_empty_light.png
+!capture/shots/mixed.json
+!capture/shots/checks.json
+music/Midnight Run/
+music/*.npy
+music/*.npz
+music/*.wav
+film/tex/
+film/stills/
+film/final/
+*.mp4
+.venv/
+film/frames/
+film/packed/
