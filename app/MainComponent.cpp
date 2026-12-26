@@ -178,16 +178,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     {
         editBuses ([&] (Session& s) { return moveBus (s, group, before); });
     };
-    mixer.onRenameStem = [this] (int file, juce::Rectangle<int> at)
-    {
-        const auto path = session->files[(size_t) file].relativePath;
-        NameBubble::show (*this, at, "Name of the stem", session->files[(size_t) file].name.cleanName, "Rename", [safe = SafePointer<MainComponent> (this), path] (const String& name)
-        {
-            if (safe != nullptr && safe->hasSession())
-                for (auto f : safe->indicesOf (path))
-                    safe->renameStem (f, name);
-        });
-    };
+    mixer.onRenameStem = [this] (int file, juce::Rectangle<int> at) { nameStem (file, at); };
     stems.onSoloChange = [this]
     {
         mixer.refresh();
@@ -1014,6 +1005,19 @@ bool MainComponent::editBuses (const std::function<bool (Session&)>& change)
         return false;
     edited (std::move (previous), indicesOf (paths));
     return true;
+}
+
+void MainComponent::nameStem (int file, juce::Rectangle<int> onScreen)
+{
+    if (busy || trying() || ! hasSession())
+        return;
+    const auto& stem = session->files[(size_t) file];
+    NameBubble::show (*this, onScreen, "Name of the stem", stem.name.cleanName, "Rename", [safe = SafePointer<MainComponent> (this), path = stem.relativePath] (const String& name)
+    {
+        if (safe != nullptr && safe->hasSession())
+            for (auto f : safe->indicesOf (path))
+                safe->renameStem (f, name);
+    });
 }
 
 void MainComponent::nameGroup (const String& group, juce::Rectangle<int> onScreen)

@@ -162,6 +162,7 @@ private:
     void setExportFolder (const juce::File&);
     void renameStem (int file, const juce::String& name);
     bool editBuses (const std::function<bool (mixprep::Session&)>& change);
+    void nameStem (int file, juce::Rectangle<int> onScreen);
     void nameGroup (const juce::String& group, juce::Rectangle<int> onScreen);
     void renameGroup (const juce::String& group, const juce::String& name);
     bool tellBusName (const juce::String& group, const juce::String& name);
