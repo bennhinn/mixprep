@@ -168,6 +168,7 @@ String addBus (Session& session, const String& name, const String& after)
     if (n > mostOwnGroups)
         return {};
     const auto id = ownPrefix + String (n);
+    session.groupViews.erase (id);
     const auto place = session.groups.indexOf (after);
     session.groups.insert (place < 0 ? -1 : place + 1, id);
     renameBus (session, id, name.isEmpty() ? "Bus " + String (n) : name);

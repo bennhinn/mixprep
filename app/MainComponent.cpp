@@ -259,7 +259,7 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     {
         mixer.setHighlighted (paths);
         if (const auto files = indicesOf (paths); ! files.empty())
-            mixer.scrollTo (files.front());
+            mixer.scrollTo (files.front(), true);
     };
     places.onChange = [this] { applyTrying(); };
     places.onUse = [this] { stopTrying (true); };
@@ -298,6 +298,21 @@ MainComponent::MainComponent (juce::PropertiesFile& p) : settings (p), memory (p
     };
     wave.onLoop = [this] (juce::Range<double> part) { loopSection (part.getStart() * listenLength, part.getEnd() * listenLength); };
     addChildComponent (loopButton);
+    addChildComponent (waveFold);
+    waveFold.setToggleState (settings.getBoolValue ("waveFolded"), juce::dontSendNotification);
+    waveFold.onClick = [this]
+    {
+        settings.setValue ("waveFolded", waveFold.getToggleState());
+        resized();
+        repaint();
+    };
+    mixer.setUsualWidth (settings.getIntValue ("stripWidth", MixerView::normalWidth));
+    mixer.onView = [this]
+    {
+        settings.setValue ("stripWidth", mixer.getUsualWidth());        // for every song; the rest belongs to this one
+        if (hasSession())
+            memory.save (*session, editsToJson (*session) != editsToJson (*suggested));
+    };
     addChildComponent (volume);
     volume.setDecibels (settings.getDoubleValue ("listeningVolume", 0.0));
     player.setVolume (volume.getGain());
@@ -1107,6 +1122,23 @@ void MainComponent::showGroupMenu (const String& group, juce::Rectangle<int> onS
     actions.move = [safe, group] (const String& before) { if (safe != nullptr && safe->editBuses ([&] (Session& s) { return moveBus (s, group, before); })) safe->mixer.scrollToGroup (group); };
     if (mixing())
         actions.add = [safe, onScreen] { if (safe != nullptr) safe->nameNewBus ({}, onScreen); };
+    if (mixing())
+    {
+        actions.isFolded = mixer.isFolded (group);
+        actions.isAllFolded = ! mixer.isAnyUnfolded();
+        actions.hasUsualWidth = ! mixer.hasOwnWidth (group) && mixer.getUsualWidth() == MixerView::normalWidth;
+        actions.fold = [safe, group] { if (safe != nullptr) safe->mixer.setFolded (group, ! safe->mixer.isFolded (group)); };
+        actions.foldAll = [safe] { if (safe != nullptr) safe->mixer.setAllFolded (safe->mixer.isAnyUnfolded()); };
+        actions.usualWidth = [safe, group]
+        {
+            if (safe == nullptr)
+                return;
+            if (safe->mixer.hasOwnWidth (group))
+                safe->mixer.setWidth (group, 0);
+            else
+                safe->mixer.setAllWidths (MixerView::normalWidth);
+        };
+    }
     actions.remove = [safe, group]
     {
         if (safe == nullptr || ! safe->hasSession())
@@ -1171,6 +1203,7 @@ void MainComponent::swapSession (std::vector<Session>& from, std::vector<Session
     mixer.setSession (nullptr);
     to.push_back (std::move (*session));
     *session = std::move (from.back());
+    session->groupViews = to.back().groupViews;     // how it looks isn't undone
     from.pop_back();
     sessionChanged (indicesOf (paths));
 }
@@ -1192,6 +1225,7 @@ void MainComponent::resetEdits()
                 session->buses[group] = bus;
         session->mainFader = previous.mainFader;
         session->fine = previous.fine;
+        session->groupViews = previous.groupViews;
         setSharedColours (*session, previous);
         for (auto& s : session->files)
             for (auto& p : previous.files)
@@ -1752,7 +1786,7 @@ void MainComponent::markPoint (bool scroll)
     mixer.setHighlighted (p != nullptr ? p->stems : juce::StringArray());
     if (p != nullptr && scroll)
         if (const auto files = indicesOf (p->stems); ! files.empty())
-            mixer.scrollTo (files.front());
+            mixer.scrollTo (files.front(), true);
 }
 
 void MainComponent::listenToPoint (const CheckPoint& p)
@@ -1824,7 +1858,7 @@ void MainComponent::showPolarityProblem()
         askingPolarity = true;
         setStatus (name + " works against " + against + ": together they can lose up to " + String (juce::jmin (30.0, p.loss), 1) + " dB. Flip " + name + "?"
                    + (problems.size() > 1 ? "  (" + String ((int) problems.size() - 1) + " more)" : String()), look::Tone::warning);
-        mixer.scrollTo (stem[0]);
+        mixer.scrollTo (stem[0], true);
     }
     mixer.setHighlighted (marked);
     resized();
@@ -2361,6 +2395,7 @@ void MainComponent::resized()
     for (auto* b : { &selectedButton, &songButton })
         b->setVisible (canListen && ! mixing());
     playTime.setVisible (false);
+    waveFold.setVisible (canListen && mixing());
     flipButton.setVisible (false);
     leaveButton.setVisible (false);
     status.setJustificationType (mixing() ? juce::Justification::centredLeft : juce::Justification::centredTop);
@@ -2535,7 +2570,26 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     progressBar.setBounds (working.withSizeKeepingCentre (working.getWidth(), 34));
 
     const bool tight = getHeight() < 740;
-    auto message = area.removeFromBottom (tight ? 34 : 40);
+    const bool folded = waveFold.getToggleState() && playButton.isVisible();
+    waveFold.setTitle (folded ? "Show the song" : "Hide the song");
+    waveFold.setTooltip (folded ? "Show the song, to go to another place in it or to choose a loop" : "Hide the song, for longer faders. The Stems view shows it too.");
+    auto message = area.removeFromBottom (folded ? 46 : tight ? 34 : 40);
+    if (folded)
+    {
+        // What is needed to listen lies next to the message.
+        playButton.setBounds (message.removeFromLeft (46));
+        message.removeFromLeft (6);
+        loopButton.setBounds (message.removeFromLeft (40).withSizeKeepingCentre (40, 40));
+        message.removeFromLeft (6);
+        playTime.setBounds (message.removeFromLeft (92).withSizeKeepingCentre (92, 22));
+        playTime.setVisible (true);
+        message.removeFromLeft (6);
+        volume.setBounds (message.removeFromRight (MixerView::mainWidth).withSizeKeepingCentre (MixerView::mainWidth, 34));
+        message.removeFromRight (8);
+        waveFold.setBounds (message.removeFromRight (34).withSizeKeepingCentre (46, 46));
+        message.removeFromRight (8);
+        wave.setVisible (false);
+    }
     if (! problems.empty() && ! busy)
     {
         for (auto* b : { &leaveButton, &flipButton })
@@ -2547,16 +2601,21 @@ void MainComponent::layOutMixer (juce::Rectangle<int> area)
     }
     status.setBounds (message.withTrimmedLeft (14).withTrimmedRight (4));
 
-    auto listen = area.removeFromBottom (tight ? 48 : 60).withTrimmedBottom (tight ? 0 : 4);
-    playButton.setBounds (listen.removeFromLeft (listen.getHeight()));
-    listen.removeFromLeft (8);
-    loopButton.setBounds (listen.removeFromLeft (44).withSizeKeepingCentre (44, 44));
-    listen.removeFromLeft (12);
-    volume.setBounds (listen.removeFromRight (MixerView::mainWidth).withSizeKeepingCentre (MixerView::mainWidth, 34));
-    listen.removeFromRight (8);
-    playTime.setBounds (listen.removeFromRight (92).withSizeKeepingCentre (92, 22));
-    playTime.setVisible (playButton.isVisible());
-    wave.setBounds (listen.withTrimmedRight (12).reduced (0, 4));
+    if (! folded)
+    {
+        auto listen = area.removeFromBottom (tight ? 48 : 60).withTrimmedBottom (tight ? 0 : 4);
+        playButton.setBounds (listen.removeFromLeft (listen.getHeight()));
+        listen.removeFromLeft (8);
+        loopButton.setBounds (listen.removeFromLeft (44).withSizeKeepingCentre (44, 44));
+        listen.removeFromLeft (12);
+        volume.setBounds (listen.removeFromRight (MixerView::mainWidth).withSizeKeepingCentre (MixerView::mainWidth, 34));
+        listen.removeFromRight (8);
+        waveFold.setBounds (listen.removeFromRight (34).withSizeKeepingCentre (46, 46));
+        listen.removeFromRight (2);
+        playTime.setBounds (listen.removeFromRight (92).withSizeKeepingCentre (92, 22));
+        playTime.setVisible (playButton.isVisible());
+        wave.setBounds (listen.withTrimmedRight (12).reduced (0, 4));
+    }
 
     area.removeFromTop (tight ? 4 : 8);
     area.removeFromBottom (tight ? 8 : 14);

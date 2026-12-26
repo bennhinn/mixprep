@@ -1,5 +1,10 @@
 # What's new in MixPrep
 
+## 0.31.0
+- Resize the mixer: drag the edge of a strip to make its bus wider or narrower, and use Ctrl with the mouse wheel for all of them.
+- Fold a bus, so you see only the bus and not its stems.
+- Hide the song at the bottom of the mixer with the arrow next to it, for longer faders.
+
 ## 0.30.0
 - Your own buses: "Add bus" in the mixer, or right-click stems and send them to a new one.
 - Rename any bus or stem in the mixer with a double-click on its name, drag it to another place, and choose its colour.

@@ -110,6 +110,14 @@ void showGroupMenu (juce::Component& owner, const Session& session, const String
     menu.addItem (inMixer ? "Move left" : "Move up", at > 0, false, [move = actions.move, before = shown[at - 1]] { move (before); });
     menu.addItem (inMixer ? "Move right" : "Move down", at >= 0 && at < shown.size() - 1, false, [move = actions.move, before = shown[at + 2]] { move (before); });
     menu.addSeparator();
+    if (actions.fold)
+    {
+        const bool hasStems = std::any_of (session.files.begin(), session.files.end(), [&] (auto& s) { return s.audio.readable && s.name.group == group; });
+        menu.addItem (actions.isFolded ? "Show its stems" : "Show only the bus", hasStems, false, actions.fold);
+        menu.addItem (actions.isAllFolded ? "Show all stems" : "Show only buses", actions.foldAll);
+        menu.addItem ("Usual width", ! actions.hasUsualWidth, false, actions.usualWidth);
+        menu.addSeparator();
+    }
     if (actions.add)
         menu.addItem ("Add bus", actions.add);
     if (isOwnGroup (group))

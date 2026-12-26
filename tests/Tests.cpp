@@ -3049,6 +3049,52 @@ struct BusTests final : ScanTests
             expect (s.groupColours.size() == 1 && s.groupColours.count (a) == 1);
         }
 
+        beginTest ("How the mixer shows them is kept, and isn't a change to the mix");
+        {
+            auto s = scan();
+            const auto asScanned = editsToJson (s), id = exportId (s);
+            const auto a = addBus (s, "Rhythm");
+            const auto withBus = editsToJson (s);
+            s.groupViews[a] = { 60, true };
+            s.groupViews["Drums"] = { 120, false };
+            s.groupViews[{}] = { 0, true };
+            s.groupViews["Bass"] = {};
+            expectEquals (editsToJson (s), withBus);
+            const auto saved = editsToJson (s, true, true);
+            expect (saved != withBus && ! juce::JSON::parse (saved)["view"].hasProperty ("Bass"));
+            auto again = scan();
+            expect (applyEdits (again, saved) && again.groupViews.size() == 3);
+            expect (again.groupViews[a] == GroupView { 60, true } && again.groupViews["Drums"] == GroupView { 120, false } && again.groupViews[{}] == GroupView { 0, true });
+            expect (applyEdits (again, asScanned) && again.groupViews.empty() && exportId (again) == id);
+            again.groupViews["Drums"] = { 100, true };
+            expect (exportId (again) == id);
+            for (auto* strange : { "5", "[]", "{\"Drums\":7}", "{\"Drums\":{\"width\":\"x\"}}", "{\"Drums\":{\"width\":1e99}}", "{\"Drums\":{\"width\":-4,\"folded\":3}}", "{\"Nonsense\":{\"width\":90}}" })
+            {
+                auto root = juce::JSON::parse (asScanned);
+                root.getDynamicObject()->setProperty ("view", juce::JSON::parse (strange));
+                expect (applyEdits (again, juce::JSON::toString (root)), strange);
+                for (auto& [group, view] : again.groupViews)
+                    expect (group == "Drums" && (view.width == 0 || (view.width >= narrowestStrip && view.width <= widestStrip)), strange);
+            }
+
+            // A bus that takes the place of a removed one starts as wide as usual.
+            expect (removeBus (s, a) && addBus (s, "New") == a && s.groupViews.count (a) == 0);
+
+            // With nothing but this it is saved too, and the next time it counts as nothing new.
+            const juce::TemporaryFile place;
+            const SongMemory memory (place.getFile().getSiblingFile (place.getFile().getFileNameWithoutExtension() + " memory"));
+            auto t = scan();
+            t.groupViews["Drums"] = { 70, true };
+            expect (memory.save (t, false));
+            auto later = scan();
+            expect (memory.open (later) == SongMemory::Found::nothing && later.groupViews["Drums"] == GroupView { 70, true });
+            t.groupViews["Drums"] = {};
+            expect (memory.save (t, false));
+            later = scan();
+            expect (memory.open (later) == SongMemory::Found::nothing && later.groupViews.empty());
+            place.getFile().getSiblingFile (place.getFile().getFileNameWithoutExtension() + " memory").deleteRecursively();
+        }
+
         beginTest ("They are kept with the song");
         {
             auto s = scan();

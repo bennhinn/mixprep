@@ -6,7 +6,8 @@
 /** The mixer: a strip for every stem, with its group's bus in front of it, and the main output.
 
     It changes only the mix in the session. For names, order and buses it asks through its callbacks. */
-class MixerView final : public juce::Component
+class MixerView final : public juce::Component,
+                        private juce::Timer
 {
 public:
     MixerView();
@@ -29,8 +30,27 @@ public:
     /** Lets the meters fall. Returns false when they are down. */
     bool rest();
     void setHighlighted (const juce::StringArray& paths);
-    void scrollTo (int file);
+    /** When only its bus is shown, it goes there, or it opens the bus first. */
+    void scrollTo (int file, bool unfold = false);
     void scrollToGroup (const juce::String& group);
+
+    /** Only the bus of this group, without its stems. */
+    bool isFolded (const juce::String& group) const;
+    void setFolded (const juce::String& group, bool);
+    bool isAnyUnfolded() const;
+    void setAllFolded (bool);
+    /** How wide the strips are that don't have a width of their own. */
+    int getUsualWidth() const                           { return usualWidth; }
+    void setUsualWidth (int);
+    bool hasOwnWidth (const juce::String& group) const;
+    /** For one group, with 0 for the usual width. */
+    void setWidth (const juce::String& group, int);
+    /** For all of them. */
+    void setAllWidths (int);
+    /** Some time after a width or a fold changed, to save it. */
+    std::function<void()> onView;
+    static constexpr int normalWidth = 84;
+
     const std::vector<int>& getSelectedFiles() const    { return selected; }
 
     /** Around every change: before the first one, on every step, and when the mouse lets go. */
@@ -62,7 +82,7 @@ public:
     static constexpr int mainWidth = 124;
 
 private:
-    enum class Part { none, trim, flipLeft, flipRight, pan, mute, solo, value, fader, name };
+    enum class Part { none, trim, flipLeft, flipRight, pan, mute, solo, value, fader, name, fold };
     struct Meter
     {
         void add (const mixprep::SongMixer::Level&);
@@ -93,6 +113,11 @@ private:
     void drop();
 
     void change (const std::function<void()>&);
+    int widthOf (const juce::String& group) const;
+    void viewChanged();
+    void forgetHidden();
+    void timerCallback() override;
+    void zoomAt (int x, float factor);
     void select (int file, juce::ModifierKeys);
     void showStemMenu (int file, juce::Rectangle<int> onScreen);
     std::vector<int> targetsFor (int file) const;       // the selection, when the strip is part of it
@@ -106,5 +131,6 @@ private:
     std::unique_ptr<Carried> carried;
     std::unique_ptr<Strip> mainStrip;
     bool editable = true;
-    int room = 0;
+    int room = 0, usualWidth = normalWidth;
+    float exactWidth = 0;       // while the wheel turns
 };

@@ -54,6 +54,9 @@ bool isNeutral (const Session&);
 /** Puts the whole mix back, and leaves names, groups and order. */
 void clearMix (Session&);
 
+/** How wide a strip of the mixer can be. */
+constexpr int narrowestStrip = 48, widestStrip = 170;
+
 /** The bus a stem plays through: its place in the groups, and the last one for unsorted stems. */
 int busOf (const Session&, const StemFile&);
 

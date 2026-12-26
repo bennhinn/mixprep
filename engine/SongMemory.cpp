@@ -377,7 +377,8 @@ bool SongMemory::save (const Session& session, bool hasChanges) const
         }
     }
     const auto file = editsFile (session.folder);
-    return hasChanges ? edits.createDirectory() && file.replaceWithText (editsToJson (session)) : file.deleteFile();
+    const bool hasView = std::any_of (session.groupViews.begin(), session.groupViews.end(), [] (auto& v) { return ! (v.second == GroupView()); });
+    return hasChanges || hasView ? edits.createDirectory() && file.replaceWithText (editsToJson (session, true, true)) : file.deleteFile();
 }
 
 void SongMemory::wasExported (const Session& session, const String& daw) const

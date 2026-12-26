@@ -109,6 +109,14 @@ A bus and its group are one thing: in your DAW it's a folder track with its own 
 - **Remove bus** is for the ones you made. Their stems go back to the groups they came from.
 - An empty bus goes into the song file too, ready for what you add in your DAW.
 
+You decide how much of it you see. This is kept with the song, and doesn't change the mix:
+
+- Drag the edge of a strip to make its bus wider or narrower, or all of them with Shift. Double-click the
+  edge for the usual width.
+- **Ctrl** with the mouse wheel (or + and -) makes all strips wider or narrower, and Ctrl+0 sets them back.
+- **Fold** on a bus hides its stems. **Show only buses** in the menu of a heading does that for all of them.
+- The arrow next to the song's waveform puts it away, for longer faders. Play, loop and the time stay.
+
 | Control | What it does | Where it goes |
 | --- | --- | --- |
 | Trim | Gain staging, up to 24 dB either way | the exported file |

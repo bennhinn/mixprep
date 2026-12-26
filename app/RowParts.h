@@ -28,6 +28,9 @@ namespace rowparts
     {
         std::function<void()> rename, colour, usualName, add, remove;
         std::function<void (const juce::String& before)> move;
+        // Only how the mixer shows it:
+        std::function<void()> fold, foldAll, usualWidth;
+        bool isFolded = false, isAllFolded = false, hasUsualWidth = true;
     };
     void showGroupMenu (juce::Component& owner, const mixprep::Session&, const juce::String& group, bool inMixer, GroupActions);
 

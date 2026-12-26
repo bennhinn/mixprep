@@ -36,6 +36,14 @@ private:
     juce::Path icon;
 };
 
+/** An arrow that puts something away, or brings it back. */
+class FoldButton final : public juce::Button
+{
+public:
+    explicit FoldButton (const juce::String& name) : Button (name)     { setClickingTogglesState (true); setMouseClickGrabsKeyboardFocus (false); }
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+};
+
 /** A switch with a line about what it does. */
 class Switch final : public juce::Button
 {

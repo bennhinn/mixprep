@@ -65,6 +65,23 @@ void DawTile::paintButton (Graphics& g, bool over, bool down)
         focusRing (g, area, 19.0f);
 }
 
+void FoldButton::paintButton (Graphics& g, bool over, bool down)
+{
+    const auto& t = look::theme();
+    const auto area = getLocalBounds().reduced (6);
+    look::clay (g, area, (float) area.getHeight() / 2, over ? t.key.interpolatedWith (juce::Colours::white, t.dark ? 0.12f : 0.3f) : t.key, down, 0.6f);
+    const auto sign = area.toFloat().withSizeKeepingCentre (12.0f, 6.0f);
+    const bool up = getToggleState();
+    juce::Path arrow;
+    arrow.startNewSubPath (up ? sign.getBottomLeft() : sign.getTopLeft());
+    arrow.lineTo (sign.getCentreX(), up ? sign.getY() : sign.getBottom());
+    arrow.lineTo (up ? sign.getBottomRight() : sign.getTopRight());
+    g.setColour (t.text);
+    g.strokePath (arrow, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    if (hasKeyboardFocus (false))
+        focusRing (g, area, (float) area.getHeight() / 2);
+}
+
 /** Eight teeth around a hole, from one line that goes in and out. */
 const char* const SignButton::gear = "M10.3 3.6h3.4l.5 2.3 1.7.7 2-1.3 2.4 2.4-1.3 2 .7 1.7 2.3.5v3.4l-2.3.5-.7 1.7 1.3 2-2.4 2.4-2-1.3-1.7.7-.5 2.3h-3.4l-.5-2.3-1.7-.7-2 1.3-2.4-2.4 1.3-2-.7-1.7-2.3-.5v-3.4l2.3-.5.7-1.7-1.3-2 2.4-2.4 2 1.3 1.7-.7z"
                                      "M15.2 13.6a3.2 3.2 0 1 1-6.4 0a3.2 3.2 0 1 1 6.4 0z";

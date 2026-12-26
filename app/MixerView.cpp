@@ -11,7 +11,7 @@ using juce::String;
 
 namespace
 {
-    constexpr int stripWidth = 84, tightHeight = 390, groupGap = 10, headingHeight = 30;
+    constexpr int tightHeight = 390, groupGap = 10, headingHeight = 30;
 
     /** Faders and meters share one scale, as on Studio Pro's mixer: most of the way is for the levels that matter. */
     constexpr struct { float decibels, place; } scale[] = { { 10, 0 }, { 6, 0.08f }, { 0, 0.22f }, { -6, 0.36f }, { -12, 0.48f }, { -24, 0.62f },
@@ -99,16 +99,20 @@ struct MixerView::Strip final : public juce::Component,
     }
 
     //==============================================================================
-    struct Places { Rectangle<int> trim, flipLeft, flipRight, pan, mute, solo, value, lane, meter, name; };
+    struct Places { Rectangle<int> trim, flipLeft, flipRight, pan, mute, solo, value, lane, meter, name, fold; };
+
+    bool isSlim() const             { return getWidth() < 72; }
 
     Places places() const
     {
         Places p;
         const bool tight = getHeight() < tightHeight;      // in a low window the faders get the room
         auto r = getLocalBounds().reduced (6, tight ? 4 : 6);
-        p.name = r.removeFromBottom (tight ? 30 : 34);
+        p.name = r.removeFromBottom (tight ? 30 : 34).expanded (isSlim() ? 4 : 0, 0);
         auto inputs = r.removeFromTop (30);
         p.trim = inputs;
+        if (kind == Kind::bus && ! filesOfGroup().empty())
+            p.fold = inputs.withSizeKeepingCentre (juce::jmin (inputs.getWidth(), 76), 26);
         r.removeFromTop (tight ? 3 : 6);
         auto flips = r.removeFromTop (tight ? 21 : 24);
         if (isStereo())
@@ -128,8 +132,9 @@ struct MixerView::Strip final : public juce::Component,
         p.value = r.removeFromTop (20);
         r.removeFromTop (12);           // half a fader's cap
         r.removeFromBottom (14);
-        p.lane = r;
-        p.meter = r.withTrimmedLeft (19).withWidth (12);
+        p.lane = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), 96), r.getHeight());
+        p.meter = isSlim() ? p.lane.withTrimmedLeft (1).withWidth (9)
+                           : p.lane.withTrimmedLeft (19).withWidth (12 + juce::jlimit (0, 6, (r.getWidth() - 84) / 4));
         if (kind != Kind::stem)
             p.trim = p.flipLeft = p.flipRight = {};
         if (kind == Kind::main)
@@ -137,17 +142,22 @@ struct MixerView::Strip final : public juce::Component,
         return p;
     }
 
-    static int middleOfLane (Rectangle<int> lane)       { return lane.getRight() - 19; }
+    int middleOfLane (Rectangle<int> lane) const        { return lane.getRight() - (isSlim() ? 13 : 19); }
+
+    /** Between the strips is where their width is changed. */
+    bool hitTest (int x, int) override                  { return kind == Kind::main || (x >= 4 && x < getWidth() - 4); }
 
     Rectangle<int> cap (const Places& p) const
     {
         const auto y = p.lane.getY() + juce::roundToInt (placeOf (faderValue()) * (float) p.lane.getHeight());
-        return { middleOfLane (p.lane) - 18, y - 12, 36, 24 };
+        const auto width = isSlim() ? 24 : 36;
+        return { middleOfLane (p.lane) - width / 2, y - 12, width, 24 };
     }
 
     Part partAt (juce::Point<int> at) const
     {
         const auto p = places();
+        if (p.fold.expanded (1, 2).contains (at))       return Part::fold;
         if (p.trim.contains (at))                       return Part::trim;
         if (p.flipLeft.expanded (1, 3).contains (at))   return Part::flipLeft;
         if (p.flipRight.expanded (1, 3).contains (at))  return Part::flipRight;
@@ -208,7 +218,7 @@ struct MixerView::Strip final : public juce::Component,
         if (kind == Kind::stem)
         {
             const auto& m = stem().mix;
-            auto trim = p.trim;
+            auto trim = p.trim.withSizeKeepingCentre (isSlim() ? 28 : juce::jmin (p.trim.getWidth(), 84), p.trim.getHeight());
             knob (g, trim.removeFromLeft (28).withSizeKeepingCentre (28, 28), m.trim / mostTrim, ! juce::exactlyEqual (m.trim, 0.0f));
             g.setFont (small);
             g.setColour (theme.text);
@@ -217,6 +227,8 @@ struct MixerView::Strip final : public juce::Component,
             if (! p.flipRight.isEmpty())
                 button (g, p.flipRight, letterO(), m.flipRight, look::mint);
         }
+        if (! p.fold.isEmpty())
+            paintFold (g, p.fold);
         if (kind != Kind::main)
         {
             const auto bar = p.pan.withHeight (12).toFloat();
@@ -229,7 +241,7 @@ struct MixerView::Strip final : public juce::Component,
             g.fillRoundedRectangle (x - 2.5f, bar.getY(), 5.0f, bar.getHeight(), 2.5f);
             g.setFont (small);
             if (p.pan.getHeight() > 20)
-                g.drawText (panText (panValue()) + widthText(), p.pan.withTrimmedTop (13), juce::Justification::centred);
+                g.drawText (panText (panValue()) + (isSlim() ? String() : widthText()), p.pan.withTrimmedTop (13).expanded (3, 0), juce::Justification::centred);
         }
         if (kind != Kind::main)
         {
@@ -251,9 +263,28 @@ struct MixerView::Strip final : public juce::Component,
         // The label is a piece of clay in the group's colour, as the clips are.
         const auto c = colours();
         look::clay (g, p.name, 11.0f, c.clay, false, 0.3f);
-        g.setFont (look::font (13.0f, true));
+        g.setFont (look::font (isSlim() ? 11.5f : 13.0f, true));
         g.setColour (c.ink);
-        g.drawFittedText (nameOf(), p.name.reduced (4, 1), juce::Justification::centred, 2, 0.8f);
+        g.drawFittedText (nameOf(), p.name.reduced (isSlim() ? 1 : 4, 1), juce::Justification::centred, 2, isSlim() ? 0.7f : 0.8f);
+    }
+
+    /** How many stems are behind it, or an arrow to put them there. */
+    void paintFold (Graphics& g, Rectangle<int> area) const
+    {
+        const bool folded = view.isFolded (group());
+        look::clay (g, area, 10.0f, folded ? colours().clay : look::theme().key, false, 0.3f);
+        const auto colour = folded ? colours().ink : look::theme().text.withAlpha (0.85f);
+        g.setColour (colour);
+        auto text = area.reduced (isSlim() ? 5 : 8, 0);
+        const auto sign = text.removeFromRight (7).toFloat().withSizeKeepingCentre (5.0f, 10.0f);
+        juce::Path arrow;
+        arrow.startNewSubPath (folded ? sign.getTopLeft() : sign.getTopRight());
+        arrow.lineTo (folded ? sign.getRight() : sign.getX(), sign.getCentreY());
+        arrow.lineTo (folded ? sign.getBottomLeft() : sign.getBottomRight());
+        g.strokePath (arrow, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setFont (look::font (13.0f, true));
+        const auto count = (int) filesOfGroup().size();
+        g.drawFittedText (isSlim() ? String (count) : folded ? String (count) + (count == 1 ? " stem" : " stems") : String ("Fold"), text.withTrimmedRight (1), juce::Justification::centredLeft, 1, 0.8f);
     }
 
     void paintLane (Graphics& g, const Places& p, bool silent) const
@@ -267,9 +298,11 @@ struct MixerView::Strip final : public juce::Component,
         {
             const auto y = at ((float) mark);
             g.setColour (theme.soft);
-            g.drawText (String (std::abs (mark)), Rectangle<float> ((float) p.lane.getX() - 4, y - 8, 20, 16), juce::Justification::centredRight);
+            if (! isSlim())
+                g.drawText (String (std::abs (mark)), Rectangle<float> ((float) p.lane.getX() - 4, y - 8, 20, 16), juce::Justification::centredRight);
             g.setColour (theme.soft.withAlpha (0.4f));
-            g.fillRect ((float) x - 13, y - 0.5f, 26.0f, mark == 0 ? 2.0f : 1.0f);
+            const auto half = isSlim() ? 9.0f : 13.0f;
+            g.fillRect ((float) x - half, y - 0.5f, 2 * half, mark == 0 ? 2.0f : 1.0f);
         }
 
         look::well (g, { x - 3, p.lane.getY(), 6, p.lane.getHeight() }, 3.0f, theme.groove);
@@ -341,6 +374,8 @@ struct MixerView::Strip final : public juce::Component,
         }
         if (! e.mods.isLeftButtonDown())
             return;
+        if (part == Part::fold)
+            return view.setFolded (group(), ! view.isFolded (group()));
         if (mayCarry)
         {
             dragging = part;
@@ -492,7 +527,9 @@ struct MixerView::Strip final : public juce::Component,
     {
         const auto part = partAt (e.getPosition());
         const String both ("Drag up or down, with Shift for small steps. Double-click for 0 dB.");
-        setTooltip (part == Part::trim      ? "Trim, for gain staging. It goes into the exported file.\n" + both
+        const auto count = part == Part::fold ? (int) filesOfGroup().size() : 0;
+        setTooltip (part == Part::fold      ? (view.isFolded (group()) ? "Show " + (count == 1 ? String ("its stem") : "its " + String (count) + " stems") : String ("Show only the bus, without its stems"))
+                    : part == Part::trim    ? "Trim" + (isSlim() ? " " + inDecibels (stem().mix.trim) + " dB" : String()) + ", for gain staging. It goes into the exported file.\n" + both
                     : part == Part::flipLeft || part == Part::flipRight
                                             ? String ("Polarity") + (isStereo() ? (part == Part::flipLeft ? " of the left side" : " of the right side") : "") + ". It goes into the exported file."
                     : part == Part::pan     ? "Pan: " + panText (panValue()) + ". Double-click for the middle."
@@ -638,15 +675,18 @@ struct MixerView::Strips final : public juce::Component,
         for (size_t g = 0; g < groups.size(); ++g)
         {
             const auto from = x += g > 0 ? groupGap : 0;
-            const auto place = [&] (Strip& s)
+            const auto width = view.widthOf (idOf (groups[g]));
+            const bool folded = view.isFolded (idOf (groups[g]));
+            const auto place = [&] (Strip& s, bool shown)
             {
-                s.setBounds (x, headingHeight, stripWidth, height - headingHeight);
-                x += stripWidth;
+                s.setVisible (shown);
+                s.setBounds (x, headingHeight, shown ? width : 0, height - headingHeight);
+                x += shown ? width : 0;
             };
-            place (*buses[g]);
+            place (*buses[g], true);
             for (auto& s : stems)
                 if (busOf (*view.session, s->stem()) == groups[g].bus)
-                    place (*s);
+                    place (*s, ! folded);
             groups[g].area = { from, 0, x - from, headingHeight - 4 };
         }
         setSize (juce::jmax (1, x), height);
@@ -660,15 +700,59 @@ struct MixerView::Strips final : public juce::Component,
         return found != groups.end() ? &*found : nullptr;
     }
 
+    /** The right side of a strip, by its group and its place in there from 1. */
+    struct Edge { int group = -1, place = 0; };
+    Edge edgeAt (juce::Point<int> at) const
+    {
+        if (at.y >= headingHeight)
+            for (size_t g = 0; g < groups.size(); ++g)
+            {
+                const auto width = buses[g]->getWidth(), x = at.x - groups[g].area.getX();
+                const auto place = juce::roundToInt ((float) x / (float) juce::jmax (1, width));
+                if (place >= 1 && place * width <= groups[g].area.getWidth() && std::abs (x - place * width) <= 6)
+                    return { (int) g, place };
+            }
+        return {};
+    }
+
     void mouseMove (const juce::MouseEvent& e) override
     {
         const auto* over = groupAt (e.getPosition());
-        setMouseCursor (over != nullptr ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-        setTooltip (over != nullptr ? "Click for its name, colour and more. Drag it to another place." : "");
+        const bool edge = edgeAt (e.getPosition()).group >= 0;
+        setMouseCursor (over != nullptr ? juce::MouseCursor::PointingHandCursor : edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        setTooltip (over != nullptr ? "Click for its name, colour and more. Drag it to another place."
+                    : edge ? "Drag to make this bus wider or narrower, or all of them with Shift.\nDouble-click for the usual width." : "");
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (const auto edge = edgeAt (e.getPosition()); edge.group >= 0 && view.session != nullptr)
+        {
+            if (e.mods.isShiftDown())
+                view.setAllWidths (normalWidth);
+            else
+                view.setWidth (idOf (groups[(size_t) edge.group]), 0);
+        }
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (e.mods.isCommandDown() && view.session != nullptr)
+            view.zoomAt (e.getEventRelativeTo (this).x, std::exp (wheel.deltaY * (wheel.isReversed ? -0.5f : 0.5f)));
+        else
+            Component::mouseWheelMove (e, wheel);
+    }
+
+    void mouseMagnify (const juce::MouseEvent& e, float factor) override
+    {
+        if (view.session != nullptr)
+            view.zoomAt (e.getEventRelativeTo (this).x, factor);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        resizing = e.mods.isLeftButtonDown() && view.session != nullptr ? edgeAt (e.getPosition()) : Edge();
+        widthBefore = resizing.group >= 0 ? buses[(size_t) resizing.group]->getWidth() : 0;
         const auto* over = groupAt (e.getPosition());
         pressed = over != nullptr && view.editable ? (int) (over - groups.data()) : -1;
         carrying = false;
@@ -676,6 +760,19 @@ struct MixerView::Strips final : public juce::Component,
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (resizing.group >= 0 && resizing.group < (int) groups.size() && view.session != nullptr)
+        {
+            // From where the mouse is on the screen, because the strips may move under it.
+            const auto width = widthBefore + juce::roundToInt ((float) (e.getScreenX() - e.getMouseDownScreenX()) / (float) resizing.place);
+            const auto left = [&] { return groups[(size_t) resizing.group].area.getX() - view.viewport.getViewPositionX(); };
+            const auto was = left();
+            if (e.mods.isShiftDown())
+                view.setAllWidths (width);
+            else if (e.getDistanceFromDragStartX() != 0 || buses[(size_t) resizing.group]->getWidth() != widthBefore)
+                view.setWidth (idOf (groups[(size_t) resizing.group]), juce::jmax (1, width));
+            view.viewport.setViewPosition (view.viewport.getViewPositionX() + left() - was, 0);
+            return;
+        }
         if (pressed < 0 || view.session == nullptr || ! e.mods.isLeftButtonDown())
             return;
         if (! carrying && e.getDistanceFromDragStart() > 6 && idOf (groups[(size_t) pressed]).isNotEmpty())
@@ -690,11 +787,12 @@ struct MixerView::Strips final : public juce::Component,
 
     void mouseUp (const juce::MouseEvent&) override
     {
+        resizing = {};
         const auto was = std::exchange (pressed, -1);
         if (std::exchange (carrying, false))
             view.drop();
         else if (was >= 0 && was < (int) groups.size() && view.session != nullptr && view.onGroupMenu)
-            view.onGroupMenu (idOf (groups[(size_t) was]), localAreaToGlobal (groups[(size_t) was].area.withWidth (stripWidth)));
+            view.onGroupMenu (idOf (groups[(size_t) was]), localAreaToGlobal (groups[(size_t) was].area.withWidth (juce::jmin (normalWidth, groups[(size_t) was].area.getWidth()))));
     }
 
     //==============================================================================
@@ -738,7 +836,7 @@ struct MixerView::Strips final : public juce::Component,
         c.found = true;
         const auto& bus = *buses[(size_t) (nearest - groups.data())];
         c.mark = bus.getBounds();
-        if (at.x < bus.getRight())
+        if (at.x < bus.getRight() || view.isFolded (c.group))
             return;         // on the bus itself: at its end
         for (auto& s : stems)
             if (busOf (*view.session, s->stem()) == nearest->bus)
@@ -764,7 +862,7 @@ struct MixerView::Strips final : public juce::Component,
             else
                 g.fillRoundedRectangle (c.mark.toFloat(), 2.0f);
         }
-        const auto label = Rectangle<int> (stripWidth + 26, 34).withCentre ({ c.at.x, juce::jlimit (20, juce::jmax (20, getHeight() - 24), c.at.y - 8) });
+        const auto label = Rectangle<int> (normalWidth + 26, 34).withCentre ({ c.at.x, juce::jlimit (20, juce::jmax (20, getHeight() - 24), c.at.y - 8) });
         g.setOpacity (0.9f);
         look::clay (g, label, 12.0f, c.colour.clay, false, 0.8f);
         g.setFont (look::font (14.0f, true));
@@ -784,17 +882,20 @@ struct MixerView::Strips final : public juce::Component,
             const auto c = look::groupColour (name, true);
             look::clay (g, area, (float) area.getHeight() / 2, c.clay, false, 0.4f);
             // The name stays in view while its group is.
-            const auto shown = area.getIntersection (area.withX (seen.getX()).withWidth (seen.getWidth())).reduced (12, 0);
-            g.setFont (look::font (15.0f, true));
-            look::embossedText (g, groupName (*view.session, name), shown, juce::Justification::centredLeft, c.ink, 0.5f);
+            const bool slim = area.getWidth() < 90;
+            const auto shown = area.getIntersection (area.withX (seen.getX()).withWidth (seen.getWidth())).reduced (slim ? 4 : 12, 0);
+            g.setFont (look::font (slim ? 13.0f : 15.0f, true));
+            if (shown.getWidth() > 20)
+                look::embossedText (g, groupName (*view.session, name), shown, slim ? juce::Justification::centred : juce::Justification::centredLeft, c.ink, 0.5f, 1, slim ? 0.65f : 1.0f);
         }
     }
 
     MixerView& view;
     std::vector<std::unique_ptr<Strip>> stems, buses;
     std::vector<Group> groups;
-    int pressed = -1;
+    int pressed = -1, widthBefore = 0;
     bool carrying = false;
+    Edge resizing;
 };
 
 //==============================================================================
@@ -816,8 +917,11 @@ MixerView::~MixerView() = default;
 
 void MixerView::setSession (Session* s, const std::vector<int>& selectedFiles)
 {
+    if (isTimerRunning())
+        timerCallback();
     session = s;
     selected = s != nullptr ? selectedFiles : std::vector<int>();
+    forgetHidden();
     anchor = selected.empty() ? -1 : selected.front();
     carried = nullptr;
     strips->rebuild();
@@ -841,8 +945,130 @@ void MixerView::forgetPeak()
     repaint();
 }
 
-void MixerView::scrollTo (int file)
+//==============================================================================
+int MixerView::widthOf (const String& group) const
 {
+    const auto found = session->groupViews.find (group);
+    return found != session->groupViews.end() && found->second.width > 0 ? found->second.width : usualWidth;
+}
+
+bool MixerView::hasOwnWidth (const String& group) const
+{
+    if (session == nullptr)
+        return false;
+    const auto found = session->groupViews.find (group);
+    return found != session->groupViews.end() && found->second.width > 0;
+}
+
+bool MixerView::isFolded (const String& group) const
+{
+    if (session == nullptr)
+        return false;
+    const auto found = session->groupViews.find (group);
+    return found != session->groupViews.end() && found->second.folded;
+}
+
+/** A stem that can't be seen isn't changed by a key either. */
+void MixerView::forgetHidden()
+{
+    if (session != nullptr)
+        selected.erase (std::remove_if (selected.begin(), selected.end(), [this] (int f) { return isFolded (session->files[(size_t) f].name.group); }), selected.end());
+}
+
+void MixerView::viewChanged()
+{
+    const auto had = selected.size();
+    forgetHidden();
+    resized();
+    repaint();
+    startTimer (400);
+    if (selected.size() != had && onSelectionChange)
+        onSelectionChange();
+}
+
+void MixerView::timerCallback()
+{
+    stopTimer();
+    exactWidth = 0;
+    if (session != nullptr && onView)
+        onView();
+}
+
+void MixerView::setFolded (const String& group, bool on)
+{
+    if (session == nullptr || isFolded (group) == on)
+        return;
+    session->groupViews[group].folded = on;
+    viewChanged();
+    scrollToGroup (group);
+}
+
+bool MixerView::isAnyUnfolded() const
+{
+    if (session == nullptr)
+        return false;
+    return std::any_of (session->files.begin(), session->files.end(), [this] (auto& s) { return s.audio.readable && ! isFolded (s.name.group); });
+}
+
+void MixerView::setAllFolded (bool on)
+{
+    if (session == nullptr)
+        return;
+    for (auto& group : shownGroups (*session))
+        session->groupViews[group].folded = on;
+    viewChanged();
+}
+
+void MixerView::setUsualWidth (int width)
+{
+    usualWidth = juce::jlimit (narrowestStrip, widestStrip, width);
+    resized();
+}
+
+void MixerView::setWidth (const String& group, int width)
+{
+    if (session == nullptr)
+        return;
+    session->groupViews[group].width = width == 0 ? 0 : juce::jlimit (narrowestStrip, widestStrip, width);
+    viewChanged();
+}
+
+void MixerView::setAllWidths (int width)
+{
+    if (session == nullptr)
+        return;
+    usualWidth = juce::jlimit (narrowestStrip, widestStrip, width);
+    for (auto& [group, view] : session->groupViews)
+        view.width = 0;
+    viewChanged();
+}
+
+/** Makes all strips wider or narrower, while what is at this place of the strips stays under the mouse. */
+void MixerView::zoomAt (int x, float factor)
+{
+    if (exactWidth <= 0)
+        exactWidth = (float) usualWidth;
+    exactWidth = juce::jlimit ((float) narrowestStrip, (float) widestStrip, exactWidth * factor);
+    // By the strip that it is on, as the space between the buses doesn't grow.
+    const auto* at = strips->getComponentAt (juce::jlimit (0, juce::jmax (0, strips->getWidth() - 1), x), headingHeight + 60);
+    const auto* strip = dynamic_cast<const Strip*> (at);
+    const auto onScreen = x - viewport.getViewPositionX();
+    const auto part = strip != nullptr ? (float) (x - strip->getX()) / (float) strip->getWidth() : 0.0f;
+    setAllWidths (juce::roundToInt (exactWidth));
+    if (strip != nullptr)
+        viewport.setViewPosition (strip->getX() + juce::roundToInt (part * (float) strip->getWidth()) - onScreen, 0);
+}
+
+void MixerView::scrollTo (int file, bool unfold)
+{
+    if (session == nullptr || file < 0 || file >= (int) session->files.size())
+        return;
+    if (const auto& group = session->files[(size_t) file].name.group; isFolded (group))
+    {
+        if (! unfold)
+            return scrollToGroup (group);
+        setFolded (group, false);
+    }
     for (auto& s : strips->stems)
         if (s->index == file)
         {
@@ -982,6 +1208,7 @@ void MixerView::select (int file, juce::ModifierKeys mods)
         for (int i = juce::jmin (anchor, file); i <= juce::jmax (anchor, file); ++i)
             if (session->files[(size_t) i].audio.readable)
                 selected.push_back (i);
+        forgetHidden();
     }
     else if (mods.isCommandDown())
     {
@@ -1010,9 +1237,15 @@ bool MixerView::keyPressed (const juce::KeyPress& key)
     const auto& all = strips->stems;
     if (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey)
     {
-        const auto at = std::find_if (all.begin(), all.end(), [this] (auto& s) { return ! selected.empty() && s->index == selected.front(); });
-        const auto now = at == all.end() ? 0 : (int) (at - all.begin()) + (code == juce::KeyPress::rightKey ? 1 : -1);
-        const auto file = all[(size_t) juce::jlimit (0, (int) all.size() - 1, now)]->index;
+        std::vector<int> shown;
+        for (auto& s : all)
+            if (s->isVisible())
+                shown.push_back (s->index);
+        if (shown.empty())
+            return true;
+        const auto at = std::find_if (shown.begin(), shown.end(), [this] (int f) { return ! selected.empty() && f == selected.front(); });
+        const auto now = at == shown.end() ? 0 : (int) (at - shown.begin()) + (code == juce::KeyPress::rightKey ? 1 : -1);
+        const auto file = shown[(size_t) juce::jlimit (0, (int) shown.size() - 1, now)];
         select (file, {});
         scrollTo (file);
         return true;
@@ -1021,13 +1254,27 @@ bool MixerView::keyPressed (const juce::KeyPress& key)
     {
         selected.clear();
         for (auto& s : all)
-            if (session->files[(size_t) s->index].audio.readable)
+            if (s->isVisible())
                 selected.push_back (s->index);
         std::sort (selected.begin(), selected.end());
         if (onSelectionChange)
             onSelectionChange();
         repaint();
         return true;
+    }
+    if (key.getModifiers().isCommandDown() && ! key.getModifiers().isAltDown())
+    {
+        const auto sign = key.getTextCharacter();
+        const bool more = sign == '+' || sign == '=' || code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd;
+        const bool less = sign == '-' || code == '-' || code == juce::KeyPress::numberPadSubtract;
+        if (more || less || code == '0' || code == juce::KeyPress::numberPad0)
+        {
+            if (more || less)
+                setAllWidths (usualWidth + (more ? 12 : -12));
+            else
+                setAllWidths (normalWidth);
+            return true;
+        }
     }
     if (selected.empty() || ! editable)
         return false;

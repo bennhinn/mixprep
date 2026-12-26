@@ -229,6 +229,7 @@ private:
     PlayButton playButton;
     LoopButton loopButton;
     VolumeControl volume;
+    FoldButton waveFold { "Song" };         // in the mixer: away with the waveform, for longer faders
     bool toldTooLoud = false;
     ThemeSwitch themeSwitch;
     MenuButton menuButton;

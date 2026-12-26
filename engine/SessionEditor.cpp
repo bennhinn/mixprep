@@ -216,7 +216,7 @@ int moveStems (Session& session, std::vector<int> indices, const String& group, 
     return (int) place;
 }
 
-String editsToJson (const Session& session, bool withMix)
+String editsToJson (const Session& session, bool withMix, bool withView)
 {
     juce::Array<juce::var> stems;
     for (auto& s : session.files)
@@ -282,6 +282,21 @@ String editsToJson (const Session& session, bool withMix)
             root->setProperty ("mainFader", session.mainFader);
         if (! session.fine.isEmpty())
             root->setProperty ("fine", juce::var (session.fine));
+    }
+    if (withView)
+    {
+        auto* views = new juce::DynamicObject();
+        const juce::var held (views);
+        for (auto& [group, view] : session.groupViews)
+            if (! (view == GroupView()))
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("width", view.width);
+                o->setProperty ("folded", view.folded);
+                views->setProperty (keyFor (group), juce::var (o));
+            }
+        if (views->getProperties().size() > 0)
+            root->setProperty ("view", held);
     }
     return juce::JSON::toString (juce::var (root));
 }
@@ -356,6 +371,15 @@ bool applyEdits (Session& session, const String& json)
                 session.buses[group] = { numberFrom (b.value["fader"], faderOff, faderTop), (bool) b.value["mute"], numberFrom (b.value["pan"], -1.0f, 1.0f) };
         }
     session.mainFader = numberFrom (root["mainFader"], faderOff, faderTop);
+    session.groupViews.clear();
+    if (auto* views = root["view"].getDynamicObject())
+        for (auto& v : views->getProperties())
+        {
+            const auto group = v.name == keyFor ({}) ? String() : v.name.toString();
+            const auto width = (int) numberFrom (v.value["width"], 0.0f, (float) widestStrip);
+            if (group.isEmpty() || session.groups.contains (group))
+                session.groupViews[group] = { width < narrowestStrip ? 0 : width, (bool) v.value["folded"] };
+        }
     session.fine.clear();
     if (auto* fine = root["fine"].getArray())
         for (auto& id : *fine)

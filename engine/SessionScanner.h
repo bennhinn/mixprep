@@ -77,6 +77,14 @@ struct StemFile
     std::vector<juce::Range<double>> parts;     // in seconds, what the cut leaves; none = all of it. Follows from the cut: see Cuts.h
 };
 
+/** How the mixer shows a group. It has nothing to do with how the mix sounds. */
+struct GroupView
+{
+    int width = 0;              // of each of its strips; 0 = as wide as usual
+    bool folded = false;        // only its bus
+    bool operator== (const GroupView& o) const      { return width == o.width && folded == o.folded; }
+};
+
 struct Session
 {
     juce::File folder;
@@ -89,6 +97,7 @@ struct Session
     std::map<juce::String, BusSettings> buses;      // by group
     float mainFader = 0;
     std::map<juce::String, juce::String> groupColours;      // "#rrggbb" by group; only those the user chose
+    std::map<juce::String, GroupView> groupViews;           // by group
     juce::StringArray fine;         // what the final check found and the user is fine with, by CheckPoint::id
     CutSettings cutting;
     int otherFiles = 0;             // non-audio files that were skipped
