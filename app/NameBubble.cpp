@@ -19,6 +19,11 @@ NameBubble::NameBubble (const juce::String& t, const juce::String& name, const j
     field.setSelectAllWhenFocused (true);
     field.setText (name, false);
     field.onReturnKey = [this] { finish(); };
+    field.onEscapeKey = [this]
+    {
+        if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+            box->dismiss();
+    };
     addAndMakeVisible (field);
     button.setPaintingIsUnclipped (true);
     button.setColour (juce::TextButton::buttonColourId, look::mint);
@@ -39,6 +44,17 @@ void NameBubble::parentHierarchyChanged()
             safe->field.grabKeyboardFocus();
             safe->field.selectAll();
         }
+    });
+}
+
+NameBubble::~NameBubble()
+{
+    // The window itself has it now, where keys do nothing.
+    juce::MessageManager::callAsync ([before = hadKeyboard]
+    {
+        const auto* now = getCurrentlyFocusedComponent();
+        if (before != nullptr && before->isShowing() && (now == nullptr || now->isParentOf (before)))
+            before->grabKeyboardFocus();
     });
 }
 

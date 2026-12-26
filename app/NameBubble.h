@@ -9,6 +9,7 @@ public:
                       const juce::String& button, std::function<void (const juce::String&)> onDone);
 
     NameBubble (const juce::String& title, const juce::String& name, const juce::String& button, std::function<void (const juce::String&)> onDone);
+    ~NameBubble() override;
     void paint (juce::Graphics&) override;
     void resized() override;
     void lookAndFeelChanged() override;
@@ -21,5 +22,6 @@ private:
     juce::TextEditor field;
     juce::TextButton button;
     bool shown = false;
+    const SafePointer<juce::Component> hadKeyboard { getCurrentlyFocusedComponent() };
     std::function<void (const juce::String&)> onDone;
 };

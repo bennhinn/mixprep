@@ -618,15 +618,17 @@ void AlignTool::lineUpAll()
     if (session == nullptr || hearsBefore())
         return;
     changing (-1);
-    for (auto& t : pairs)
-        if (! needsNothing (t))
-        {
-            auto& s = stem (indexOf (t.moves));
-            const auto& other = stem (indexOf (t.stays));
-            s.shift = shiftToFit (t, other, s);
-            if (needsFlip (t, other, s))
-                flip (s);
-        }
+    // Again when one of them lines up with another that moved too, but not for ever when they go around in a circle.
+    for (int round = 0; round < 4; ++round)
+        for (auto& t : pairs)
+            if (! needsNothing (t))
+            {
+                auto& s = stem (indexOf (t.moves));
+                const auto& other = stem (indexOf (t.stays));
+                s.shift = shiftToFit (t, other, s);
+                if (needsFlip (t, other, s))
+                    flip (s);
+            }
     changed();
 }
 
@@ -832,7 +834,7 @@ AlignPanel::State AlignTool::stateNow()
         }
 
     if (t.distant)
-        p.words = "This microphone is further away. Its delay is what makes the room sound large, so it is often best as it is. Try both, and trust your ears.";
+        p.words = String (t.delay < 0 ? "The other" : "This") + " microphone is further away. Its delay is what makes the room sound large, so it is often best as it is. Try both, and trust your ears.";
     else if (! t.clear)
         p.words = "They heard different things, so this goes by when the hits arrive. It is a start: check it with your ears.";
     else if (std::abs (gain) < 0.1)
@@ -886,9 +888,6 @@ void AlignTool::updateAll()
     }
     else
         timeline.setMark ({});
-    const auto seconds = timeline.getSeen().getLength();
-    timeline.setHint (seconds < 1.0 ? "Drag a wave to move its sound. With Shift it goes sample by sample."
-                                    : "Click to listen from there. Zoom with Ctrl and the wheel.");
     timeline.update (hearsBefore());
     panel.setState (stateNow());
 }

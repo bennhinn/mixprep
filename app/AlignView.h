@@ -30,7 +30,7 @@ public:
     void show (juce::Range<double>);
     void showAll();
     bool isAll() const                          { return seen.getLength() >= length * 0.999; }
-    void setHint (const juce::String&);
+
     void setTimeGrid (bool);
     bool showsTime() const                      { return timeButton.getToggleState(); }
     /** The loudest sample in this part of a file. Nothing when that isn't known yet; then onLoaded follows. */
@@ -68,6 +68,7 @@ private:
     void chooseTempo();
     void setTempo (mixprep::Tempo);
     void updateTools();
+    void setHint (const juce::String&);
     void glided();
     void layOutLanes();
     void scrollToSelected();

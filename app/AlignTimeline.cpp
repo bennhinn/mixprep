@@ -734,8 +734,11 @@ AlignTimeline::AlignTimeline()
         b->getProperties().set ("tab", true);
         b->setRadioGroupId (1);
         b->setClickingTogglesState (true);
-        b->onClick = [this]
+        b->onClick = [this, b]
         {
+            // The one that goes off is told as well, and before the other one is on.
+            if (! b->getToggleState())
+                return;
             if (! showsTime() && session != nullptr && ! session->tempo.isKnown())
             {
                 setTimeGrid (true);
@@ -1030,10 +1033,11 @@ void AlignTimeline::setTempo (Tempo t)
     if (session == nullptr)
         return;
     session->tempo = legalTempo (t);
-    if (session->tempo.isKnown())
-        barsButton.setToggleState (true, juce::dontSendNotification);
+    setTimeGrid (false);
     updateTools();
     repaint();
+    if (session->tempo.isKnown() && onGrid)
+        onGrid();
     if (onTempo)
         onTempo();
 }
@@ -1117,6 +1121,7 @@ void AlignTimeline::updateTools()
     slider->repaint();
     outButton.setEnabled (! isAll());
     inButton.setEnabled (length > 0 && seen.getLength() > shortest * 1.001);
+    setHint (seen.getLength() < 1.0 ? "Drag a wave to move its sound. With Shift it goes sample by sample." : "Click to listen from there. Zoom with Ctrl and the wheel.");
 }
 
 //==============================================================================
