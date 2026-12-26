@@ -25,7 +25,7 @@ void LoadProgress::add (double now, const LoadSample& s)
         if (! s.open)
             return;
         phase = Phase::reading;
-        started = lastBusy = now;
+        started = lastBusy = lastOpen = now;
     }
     if (phase == Phase::gone)
         return;
@@ -39,6 +39,10 @@ void LoadProgress::add (double now, const LoadSample& s)
     // A program that puts the audio in a folder of its own is as far as what it wrote. The others only read.
     const auto taken = s.written > s.read / 4 ? s.written : s.read;
     bytes = juce::jlimit (bytes, size, taken);
+    if (s.open)
+        lastOpen = now;
+    else if (s.frozen && now - lastOpen > 0.8 && getShare() > 0.8)
+        bytes = size;       // it closed the file, so it has everything. What it read before the first look wasn't counted
 
     points.push_back ({ now, s.read + s.written, bytes });
     while (points.size() > 2 && points[1].time < now - memory)

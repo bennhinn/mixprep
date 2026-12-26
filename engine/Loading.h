@@ -75,7 +75,7 @@ private:
     juce::int64 size;
     Phase phase = Phase::waiting;
     juce::int64 bytes = 0;
-    double started = 0, lastTime = 0, lastBusy = 0;
+    double started = 0, lastTime = 0, lastBusy = 0, lastOpen = 0;
     bool working = false;
     std::vector<Point> points;      // of the last seconds
 };

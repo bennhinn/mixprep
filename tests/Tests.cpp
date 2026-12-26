@@ -3817,6 +3817,27 @@ struct LoadingTests final : juce::UnitTest
             d.go (4.5);
             expect (d.progress.getPhase() == Phase::done, "also when it keeps the file open");
         }
+        beginTest ("One whose start was missed");
+        {
+            Daw d (1000 * mega);
+            d.open (true);
+            d.go (9, 100, 100);
+            expectWithinAbsoluteError (d.progress.getShare(), 0.9, 0.01);
+            d.go (2);
+            expect (d.progress.getPhase() == Phase::reading, "the file is still open");
+            d.s.open = false;
+            d.go (1.2);
+            expect (d.progress.getPhase() == Phase::finishing);
+            expectEquals (d.progress.getBytes(), 1000 * mega);
+        }
+        {
+            Daw d (1000 * mega);
+            d.open (true);
+            d.go (3, 100, 100);
+            d.s.open = false;
+            d.go (3);
+            expect (d.progress.getPhase() == Phase::reading, "it opens the file for every stem");
+        }
         beginTest ("One that asks something first");
         {
             Daw d (1000 * mega);
